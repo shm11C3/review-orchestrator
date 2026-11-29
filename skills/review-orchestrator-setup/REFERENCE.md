@@ -1,0 +1,61 @@
+# Choosing levels for path rules
+
+| level | meaning                                 | typical paths                                                        |
+| ----- | --------------------------------------- | -------------------------------------------------------------------- |
+| L0    | trivial; CI alone is enough             | docs, translations, comments-only areas                              |
+| L1    | low; a quick automated review is enough | UI components, styles, examples                                      |
+| L2    | medium; ordinary logic (the default)    | most application code, dependency manifests                          |
+| L3    | high; mistakes are costly or subtle     | core domain logic, concurrency, persistence, migrations, public APIs |
+| L4    | critical; a human must approve          | auth, permissions, crypto, signing, release, CI/CD, infrastructure   |
+
+How a policy is evaluated:
+
+- For each file, the strictest matching rule wins; a file matching no rule gets
+  `default_level`. The PR's level is the highest over its files.
+- `floor` is a hard lower bound: nothing, including downgrade classes, goes below it.
+  Give L3/L4 areas a floor (L3 core → `floor: L2`; L4 → `floor: L4`).
+- `require_human: true` needs approval from a maintainer listed under a `human` reviewer.
+- A renamed file is matched on both its old and new path.
+
+Patterns are globs (`**` crosses directories). A pattern without `/` matches the file
+name anywhere (`Cargo.lock` matches `crates/x/Cargo.lock`).
+
+## Example
+
+```yaml
+rules:
+  - name: docs
+    paths: ["**/*.md", "docs/**"]
+    level: L0
+  - name: web-ui
+    paths: ["apps/web/src/components/**", "apps/web/**/*.css"]
+    level: L1
+  - name: api-core
+    paths: ["apps/api/src/**"]
+    level: L3
+    floor: L2
+  - name: database
+    paths: ["packages/db/migrations/**"]
+    level: L3
+    floor: L3
+  - name: security-and-release
+    paths: [".github/workflows/**", "packages/auth/**", "infra/**"]
+    level: L4
+    floor: L4
+    require_human: true
+```
+
+## Signs a rule needs work
+
+- Many PRs land on L2 only because no rule matched (`Matched rules: none` in `explain`):
+  add rules for the main directories.
+- Docs-only PRs come out above L0: a docs path is also matched by a stricter rule.
+- A sensitive area comes out below L3: add a rule with a `floor`.
+
+## Tuning the triage model (optional)
+
+If the user has repository-specific risk knowledge ("billing is always high risk",
+"snapshot updates are trivial"), put it in `triage.prompt` rather than in more rules:
+`levels` replaces the description of a level, `instructions` adds guidance, and
+`instructions_path` points to a longer file read from the base branch. Guidance changes
+the model's judgment only; it never makes a downgrade apply.

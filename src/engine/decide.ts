@@ -1,0 +1,125 @@
+import { runCheckers } from "../checkers/index.js";
+import { auditLevel, resolveLevel } from "../core/resolve.js";
+import { evaluateRules } from "../core/rules.js";
+import { planSteps } from "../core/strategy.js";
+import type { Decision, PullRequestContext } from "../core/types.js";
+import type { GitHubPort, RepoRef } from "../github/port.js";
+import type { LlmClient } from "../llm/client.js";
+import { createLlmClient } from "../llm/index.js";
+import type { LoadedPolicy } from "../policy/load.js";
+import type { LlmConfig, Policy } from "../policy/schema.js";
+import { runTriage } from "../triage/index.js";
+
+export interface DecideOptions {
+  gh: GitHubPort;
+  repo: RepoRef;
+  ctx: PullRequestContext;
+  loaded: LoadedPolicy;
+  env: Record<string, string | undefined>;
+  /** Contents of `triage.prompt.instructions_path`, already loaded. */
+  triageInstructions?: string;
+  /** Skip the triage LLM call (replay without spending tokens). */
+  noLlm?: boolean;
+  llmFactory?: (c: LlmConfig) => LlmClient;
+  now?: () => Date;
+  log?: (m: string) => void;
+}
+
+export function missQuery(repo: RepoRef, className: string, since: Date): string {
+  const day = since.toISOString().slice(0, 10);
+  return `repo:${repo.owner}/${repo.repo} is:pr label:review-miss label:"rv:class:${className}" updated:>=${day}`;
+}
+
+async function countMisses(
+  gh: GitHubPort,
+  repo: RepoRef,
+  policy: Policy,
+  now: Date,
+  log: (m: string) => void,
+): Promise<Record<string, number>> {
+  const dg = policy.downgrade;
+  if (!dg) return {};
+  const since = new Date(now.getTime() - dg.miss_window_days * 86_400_000);
+  const out: Record<string, number> = {};
+  for (const c of dg.classes) {
+    if (c.stage === "off" || c.stage === "shadow") continue;
+    try {
+      out[c.name] = await gh.countPulls(missQuery(repo, c.name, since));
+    } catch (e) {
+      // Fail closed: if misses cannot be counted, treat the class as having one.
+      log(`could not count misses for ${c.name}: ${(e as Error).message}`);
+      out[c.name] = 1;
+    }
+  }
+  return out;
+}
+
+/** Steps 2–5 of the flow (spec §5): rules, triage, checkers, level resolution, plan. */
+export async function decide(opts: DecideOptions): Promise<Decision> {
+  const { gh, repo, ctx, loaded, env } = opts;
+  const { policy, hash } = loaded;
+  const now = opts.now ?? (() => new Date());
+  const log = opts.log ?? (() => {});
+
+  const rule = evaluateRules(ctx, policy);
+
+  let client: LlmClient | null = null;
+  let clientError: string | null = null;
+  if (policy.triage && !opts.noLlm) {
+    try {
+      client = (opts.llmFactory ?? ((c) => createLlmClient(c, env)))(policy.triage);
+    } catch (e) {
+      clientError = (e as Error).message;
+    }
+  }
+  const triage = clientError
+    ? { ok: false, proposedLevel: rule.level, reasons: [], error: clientError }
+    : await runTriage(client, ctx, rule, policy.triage?.max_patch_chars ?? 60_000, {
+        ...(policy.triage?.prompt?.levels ? { levels: policy.triage.prompt.levels } : {}),
+        instructions: [policy.triage?.prompt?.instructions, opts.triageInstructions].filter(
+          (t): t is string => Boolean(t),
+        ),
+      });
+  if (opts.noLlm && policy.triage) triage.error = "triage skipped (--no-llm)";
+
+  const checkers = runCheckers(ctx, policy);
+  const missCounts = await countMisses(gh, repo, policy, now(), log);
+  const resolution = resolveLevel({
+    ctx,
+    policy,
+    policyHash: hash,
+    rule,
+    triage,
+    checkers,
+    missCounts,
+  });
+  const steps = planSteps(policy, resolution.finalLevel, auditLevel(rule, resolution));
+  const at = now().toISOString();
+
+  return {
+    schema: 1,
+    repo: `${repo.owner}/${repo.repo}`,
+    pr: ctx.number,
+    headSha: ctx.headSha,
+    baseSha: ctx.baseSha,
+    policyHash: hash,
+    mode: policy.mode,
+    author: { login: ctx.author.login, association: ctx.author.association },
+    rule,
+    triage,
+    checkers,
+    resolution,
+    strategyLevel: resolution.finalLevel,
+    steps,
+    gate: {
+      conclusion: "pending",
+      enforcedConclusion: "pending",
+      reasons: ["not evaluated yet"],
+      humanRequired: false,
+      humanApproved: false,
+    },
+    missCandidate: false,
+    decidedAt: at,
+    updatedAt: at,
+  };
+}

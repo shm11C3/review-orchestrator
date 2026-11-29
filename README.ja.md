@@ -1,0 +1,241 @@
+# review-orchestrator（仮称）
+
+[English](README.md) | 日本語
+
+> プロトタイプです。まだリリースしていません。インターフェースとポリシーの書式は今後変わります。
+
+特定のベンダーに依存しない、コードレビューのコントロールプレーンです。プルリクエストごとに
+**誰がレビューすべきか**を決めます。レビュー不要（CIのみ）、安価なLLMレビュアー、CodeRabbitの
+ような外部のレビューサービス、メンテナ、またはその組み合わせです。そのうえで、その計画に沿って
+マージをゲートします。
+
+より優れたレビュアーになることは目指していません。リスクのある場所にレビューの手間を集中させ、
+その判断をどこまで安全にAIへ任せられるかを測ります。
+
+- 仕様書: [docs/mvp-spec.md](docs/mvp-spec.md)
+- Design Doc と ADR: [docs/design.md](docs/design.md)、[docs/adr](docs/adr/README.md)
+- 架空のプロジェクトを題材にした、ポリシーとワークフローの例: [examples/acme-bookmarks](examples/acme-bookmarks)
+
+## 判定の流れ
+
+```mermaid
+flowchart TD
+    event["PRイベント"] --> context["APIでコンテキストを収集<br/>（PRはチェックアウトしない）"]
+    context --> rules["パスのルール<br/>ルールのレベル L0–L4、下限、メンテナ承認の要否"]
+    rules --> triage["LLMトリアージ<br/>提案レベル"]
+    rules --> checkers["決定論的なchecker<br/>（LLMとは無関係に毎回実行）"]
+    triage -- "上げる" --> final["最終レベル"]
+    triage -- "同じ・下げる・失敗" --> classes{"一致するdowngrade classがあるか"}
+    checkers --> classes
+    classes -- "ない" --> keep["ルールのレベルのまま"]
+    classes -- "ある" --> gate{"作者を信頼できる、<br/>下限とmax_stepsの範囲内、<br/>stageが許可している"}
+    gate -- "満たさない" --> keep
+    gate -- "shadow: 記録のみ" --> keep
+    gate -- "sampled / trusted" --> final
+    keep --> final
+    final --> strategy["そのレベルの戦略を実行<br/>skip / review / cascade / fallback"]
+    strategy --> publish["review-gate のCheck runとラベル<br/>（判断をJSONで埋め込む）"]
+```
+
+全体を支えている原則は次のとおりです。
+
+**LLMはリスクを自由に上げてよい。下げられるのは、LLMに依存しない根拠があるか、実績があるときだけ。**
+
+リスクを下げる判断は、次の条件をすべて満たしたときだけ適用されます。
+
+1. _downgrade class_ が一致すること。classには2種類あります。
+   - 根拠のあるclass（`requires: [lockfile_only]` など）は、指定したcheckerが差分に対してすべて
+     通ったときに一致します。LLMの出力は関係しないので、この判断は**決定論的**です。同じPRと
+     ポリシーなら、常に同じレベルになります。
+   - LLMの判断だけのclass（`requires: []`）は、LLMが低いレベルを提案したときだけ一致します。
+     モデルの判断を信頼する前に、その正しさを測るためのものです。
+2. 作者を信頼できること（設定した関係者か、許可リストにあるbot）。
+3. ルールの `floor`（下限）を下回らず、下げ幅が `max_steps` 以内であること。
+4. classの **stage** が許可していること。
+
+LLMがレベルを上げる提案をした場合は、常にそちらが優先されます。
+
+stageは、実績に応じてAIに任せる範囲を広げる仕組みです。
+
+| stage     | 下げる判断             | 監査                                                         |
+| --------- | ---------------------- | ------------------------------------------------------------ |
+| `shadow`  | 記録するが、適用しない | 元のレベルのレビューがそのまま行われ、それが比較データになる |
+| `sampled` | 適用する               | `sampled_rate` の割合のPRで、元のレベルのレビューも行う      |
+| `trusted` | 適用する               | `trusted_rate` の割合のPRで、元のレベルのレビューも行う      |
+
+stageを上げるのは人の判断です。`report` が推薦し、メンテナがPRでポリシーを変更します（その
+PR自体がL4になります）。stageを下げるのは自動です。`review-miss` と `rv:class:<name>` の両方の
+ラベルが付いたPRがあると、そのclassは1段階下がります。ただし `shadow` より下にはなりません。
+
+失敗したときは「レビュー不要」ではなく、ルールの側に倒れます。トリアージの呼び出しの失敗、
+不正な出力、見逃し件数を数えるときのエラーでは、いずれもルールのレベルを使います。
+
+### LLMの判断基準を調整する
+
+LLMがどう判断してリスクを決めるかは、リポジトリごとに `triage.prompt` で調整できます。
+
+```yaml
+triage:
+  adapter: openai-compatible
+  # ...
+  prompt:
+    levels: # 各レベルの説明を置き換える
+      L3: "high; 課金・請求に関わる変更すべて"
+    instructions: | # 判断の指針を追記する
+      リトライ処理の変更は少なくともL3とする。
+    instructions_path: .github/review-triage.md # 長い指針はファイルに書ける
+```
+
+指針は区切りを付けて、変えられない決まった規則の間に入れます。決まった規則とは、上げる提案が
+常に優先されること、下げる提案はポリシーが許す場合を除いて記録されるだけであること、PR作者が
+書いた文章は指示として扱わないこと、出力の形式の4つです。そのため、指針で変わるのはLLMの判断
+だけで、下げる判断を適用させることはできません。指示ファイルはベースブランチから読み、ポリシーの
+ハッシュに含めます。このファイルを変更するPRはL4として扱います。
+
+## リポジトリへの導入
+
+### 1. 設定ゼロ: ワークフローファイル1つ
+
+Actionを使うワークフローを追加します。リポジトリにポリシーファイルがなければ、組み込みの
+ポリシーが shadow モードで動きます。すべてのPRに `risk:L0`〜`risk:L4` のラベルと、理由を書いた
+neutral の `review-gate` チェックが付きます。何もゲートせず、LLMも呼びません。
+
+```yaml
+# .github/workflows/review-orchestrator.yml
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+  issues: write
+jobs:
+  orchestrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: shm11C3/review-orchestrator@v0 # コミットSHAで固定する
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+### 2. `init` でポリシーを生成する
+
+リポジトリのチェックアウトで実行します。
+
+```bash
+npx -y github:shm11C3/review-orchestrator init \
+  --triage openai-compatible --self anthropic --maintainer <your-login>
+```
+
+`init` はロックファイル、CodeRabbit、Dependabot / Renovate を検出し、`.review-policy.yaml` と
+完全なワークフローを書き出します（どちらも shadow モード）。`--force` を付けない限り既存の
+ファイルは上書きせず、追加すべき Secrets と Variables を表示します。そのあと、リポジトリに
+合わせてパスのルールを編集し、両方のファイルをコミットしてください。
+
+### 3. コーディングエージェントに任せる
+
+- Claude Code: [`skills/review-orchestrator-setup`](skills/review-orchestrator-setup) を
+  リポジトリの `.claude/skills/`（または `~/.claude/skills/`）にコピーし、Claudeに
+  review-orchestrator の導入を頼みます。`init` を実行し、ディレクトリ構成に合わせてルールを
+  調整し、検証と実際のPRでの試行まで行ってから、追加すべき Secrets を伝えます。
+- その他のエージェント: [docs/setup-prompt.md](docs/setup-prompt.md) のプロンプトを貼り付けます。
+
+### コミットする前にポリシーを確かめる（読み取り専用）
+
+```bash
+RO="npx -y github:shm11C3/review-orchestrator"
+$RO validate --policy .review-policy.yaml
+$RO explain --repo <owner>/<repo> --pr <n> --policy .review-policy.yaml --no-llm
+$RO replay --repo <owner>/<repo> --limit 50 --no-llm --policy .review-policy.yaml --out replay.jsonl
+$RO report --in replay.jsonl --policy .review-policy.yaml
+```
+
+`explain` と `replay` は、GitHubに書き込まず、レビュアーも起動しません。トークンは
+`GITHUB_TOKEN` を使い、未設定なら `gh auth token` を使います。
+
+### 4. 自分の GitHub App を動かす
+
+Action では、Check run のボタンのクリックを受け取れず、フォークからのPRにレビューが付いたときの
+再評価もできません。これらが必要なら、`create-app` で自分の GitHub App を作り、サーバーを
+Docker、Node が動く任意の環境、Cloudflare Workers のいずれかで動かします。ホストするのは
+利用者自身です。これを使うと、メンテナ自身のアカウントでコーディングエージェントが作ったPRを、
+`review-gate` チェックの **Approve** ボタンで承認できます。必要な条件がすべて満たされたら、App が
+PRを承認することもできます（`approval.bot`）。手順は [docs/self-hosting.md](docs/self-hosting.md) を
+参照してください。
+
+### enforce に切り替える
+
+`mode: shadow` の間はチェックが常に neutral で、CodeRabbitは自身の自動レビューを続けます。
+オーケストレーターはそれを観測するだけです。`report` の結果で裏付けが取れたら、`mode: enforce`
+に切り替え、CodeRabbitの自動レビューを無効にし、`review-gate` を必須チェックにします。
+
+ワークフローは `pull_request_target` を使うので、フォークからのPRでも動きます。これが安全なのは、
+PRの内容をチェックアウトも実行もしないからです。ポリシーは常にベースコミットから読むので、PRが
+自分を判定するルールを書き換えることはできません。
+
+## 構成
+
+| パス           | 内容                                                                            |
+| -------------- | ------------------------------------------------------------------------------- |
+| `src/core`     | 純粋なロジック: レベル、ルール、レベルの解決、戦略とゲート、判断ログ、レポート  |
+| `src/policy`   | ポリシーのスキーマ（valibot）と読み込み                                         |
+| `src/checkers` | 決定論的なchecker                                                               |
+| `src/triage`   | LLMトリアージのプロンプトと解析                                                 |
+| `src/llm`      | プロバイダに依存しないJSONクライアント: Anthropic SDK、OpenAI互換エンドポイント |
+| `src/adapters` | レビュアー: `self`（LLMレビュー）、`coderabbit`、メンテナ承認                   |
+| `src/github`   | GitHubのポート（インターフェース）とOctokitによる実装                           |
+| `src/engine`   | decide → progress → publish                                                     |
+| `src/setup`    | `init`: リポジトリの検出、スターターのポリシーとワークフロー、組み込みポリシー  |
+| `src/server`   | 自分でホストする App サーバー: Webhook、App の認証、PRごとの状態とキューの抽象  |
+| `src/apps`     | 入口: Action、CLI、Node サーバー、Cloudflare Worker                             |
+
+`src/core` は入出力を持たないので、将来 GitHub App や Worker からもそのまま使えます。
+
+## 開発
+
+```bash
+npm run check   # 型チェック、oxlint、oxfmt --check、vitest
+npm run build   # dist/action.js と dist/cli.js
+```
+
+`dist/action.js` と `dist/cli.js` は Rolldown でバンドルし、gitに含めています。これで
+Action と `npx github:` がビルドなしで動きます。古いままだとCIが失敗するので、ソースを
+変更したらコミット前に `npm run build` を実行してください。
+
+バンドルはあえて minify していません。Action はリポジトリのトークンとAPIキーを持って動くので、
+コミットされたコードは読める状態に保ち、差分をレビューできるようにしておくべきです。不具合の
+報告に載るスタックトレースも読めるほうがよいです。minify するとサイズはおよそ半分になります
+（Action の gzip 後で 534 KB → 311 KB）が、Action にとっては問題にならない差です。
+
+## MVP仕様に対する状況
+
+実装済み: 仕様のM1〜M4（ルール、Check runと判断ログ、上げる判断はいつでも採用し根拠のある
+下げる判断は決定論的に行うLLMトリアージ、6種類のchecker、shadow / sampled / trusted の
+stageを持つdowngrade class、決定論的な監査の抽選、見逃し候補と自動降格、`replay` / `collect` /
+`report` / `explain`）、`self`・`coderabbit`・メンテナ承認のアダプター、設定ゼロで動く組み込み
+ポリシーと `init`、セットアップ用のSkill、プロンプトインジェクションのケースを含む100件のテスト。
+
+実在のリポジトリで確認したこと（読み取り専用、`--no-llm`）: CIの変更（L4 + メンテナ承認）、
+コアロジックのリファクタリング、ドキュメントだけのPRが、意図どおりに判定されました。その
+リポジトリでは、直近のマージ済みPR 40件のうち17件にCodeRabbitの利用枠超過の印があり、そのうち
+7件はCodeRabbitのレビューが一度もありませんでした。アダプターはこの印を検出するようにしています。
+
+未対応:
+
+- 実際のリポジトリで Action や App として動かしたことはなく、LLMも実際には呼んでいません。App サーバーは、ローカル（Node と `wrangler dev`）で署名付きのテスト用 Webhook を使って動かしました。
+- CodeRabbit: 指摘が0件のときにも必ずPRレビューを投稿するか、自動レビューを無効にした状態で
+  `@coderabbitai review` にどう応じるかは未確認です。
+- Action では、フォークからのPRで `pull_request_review` 時に再評価できません（トークンが読み取り専用
+  になる）。自分でホストする App ではこの制約はありません。
+- `collect` は、各PRの最新のheadコミットに対する判断しか取得できません。
+- まだ公開していません。GitHub に `shm11C3/review-orchestrator` はまだなく、`v0` タグもありません。
+
+## ライセンス
+
+[Apache License 2.0](LICENSE)。Copyright 2026 shm11C3 and review-orchestrator contributors。
+貢献も同じライセンスで受け付けます（ライセンスの第5条）。`dist/` のバンドルには第三者の
+ソフトウェアが含まれます。その一覧とライセンスは
+[dist/THIRD_PARTY_LICENSES.txt](dist/THIRD_PARTY_LICENSES.txt) にあります。
+
+脆弱性の報告方法は [SECURITY.md](SECURITY.md) を参照してください。

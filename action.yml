@@ -1,0 +1,28 @@
+name: review-orchestrator
+description: Route pull requests to the right reviewers by risk, and gate merges on the result.
+inputs:
+  github-token:
+    description: Token with pull-requests, checks and issues write access.
+    required: true
+  policy-path:
+    description: Path of the policy file, read from the base branch.
+    default: .review-policy.yaml
+  builtin-policy-when-missing:
+    description: Without a policy file, label risk with a built-in policy instead of failing. Nothing is gated.
+    default: "true"
+  dry-run:
+    description: Compute and log the decision without writing to GitHub or calling paid reviewers.
+    default: "false"
+outputs:
+  level:
+    description: Final risk level (L0-L4).
+  gate:
+    description: Gate result as it would be enforced (success, pending, action_required).
+  downgrade:
+    description: Why the level was or was not lowered.
+runs:
+  using: node24
+  main: dist/action.js
+branding:
+  icon: shield
+  color: blue

@@ -1,0 +1,74 @@
+import Anthropic, {
+  APIError,
+  AuthenticationError,
+  BadRequestError,
+  PermissionDeniedError,
+} from "@anthropic-ai/sdk";
+import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
+import * as v from "valibot";
+import type { LlmConfig } from "../policy/schema.js";
+import { type JsonRequest, type LlmClient, LlmError, outputJsonSchema } from "./client.js";
+
+type AnthropicConfig = Extract<LlmConfig, { adapter: "anthropic" }>;
+
+/** Claude via the official SDK, using structured outputs for schema-valid JSON. */
+export class AnthropicClient implements LlmClient {
+  readonly id = "anthropic";
+  readonly model: string;
+  private readonly client: Anthropic;
+  private readonly effort: AnthropicConfig["effort"];
+
+  constructor(config: AnthropicConfig, env: Record<string, string | undefined>) {
+    const apiKey = env[config.api_key_secret];
+    if (!apiKey)
+      throw new LlmError(`environment variable ${config.api_key_secret} is not set`, "config");
+    this.client = new Anthropic({ apiKey });
+    this.model = config.model;
+    this.effort = config.effort;
+  }
+
+  async generateJson<T>(req: JsonRequest<T>): Promise<T> {
+    let response: Awaited<ReturnType<Anthropic["messages"]["parse"]>>;
+    try {
+      response = await this.client.messages.parse({
+        model: this.model,
+        max_tokens: req.maxTokens ?? 16000,
+        system: req.system,
+        messages: [{ role: "user", content: req.user }],
+        output_config: {
+          // The schema is only known at runtime, so the helper's static typing is bypassed;
+          // the output is validated with valibot below.
+          format: jsonSchemaOutputFormat(
+            outputJsonSchema(req.schema) as Parameters<typeof jsonSchemaOutputFormat>[0],
+          ),
+          ...(this.effort ? { effort: this.effort } : {}),
+        },
+      });
+    } catch (e) {
+      if (e instanceof BadRequestError) {
+        throw new LlmError(`Anthropic rejected the request: ${e.message}`, "config");
+      }
+      if (e instanceof AuthenticationError || e instanceof PermissionDeniedError) {
+        throw new LlmError(`Anthropic authentication failed: ${e.message}`, "config");
+      }
+      if (e instanceof APIError) {
+        throw new LlmError(`Anthropic API error ${e.status}: ${e.message}`, "unavailable");
+      }
+      throw new LlmError(`Anthropic request failed: ${(e as Error).message}`, "unavailable");
+    }
+    if (response.stop_reason === "refusal") {
+      throw new LlmError("model declined the request", "refused");
+    }
+    if (response.stop_reason === "max_tokens") {
+      throw new LlmError("model output was cut off at max_tokens", "invalid_output");
+    }
+    const parsed = v.safeParse(req.schema, response.parsed_output);
+    if (!parsed.success) {
+      throw new LlmError(
+        `model output failed schema validation: ${v.summarize(parsed.issues)}`,
+        "invalid_output",
+      );
+    }
+    return parsed.output;
+  }
+}

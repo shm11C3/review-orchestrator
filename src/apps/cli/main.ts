@@ -1,0 +1,371 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { parseArgs } from "node:util";
+import { extractDecision, renderSummary } from "../../core/decision.js";
+import { buildReport, type DecisionRecord, renderReport } from "../../core/report.js";
+import { handlePullRequest } from "../../engine/handle.js";
+import { CHECK_NAME } from "../../engine/publish.js";
+import { OctokitPort } from "../../github/octokit.js";
+import type { RepoRef } from "../../github/port.js";
+import { loadPolicy, referencedEnv } from "../../policy/load.js";
+import { detectRepository } from "../../setup/detect.js";
+import { appManifest, createAppInteractively } from "../../setup/github-app.js";
+import {
+  DEFAULT_ACTION_REF,
+  type LlmChoice,
+  renderStarterPolicy,
+  renderWorkflow,
+  requiredEnv,
+} from "../../setup/starter.js";
+
+const USAGE = `review-orchestrator <command> [options]
+
+Commands:
+  init     [--dir <path>] [--triage none|anthropic|openai-compatible]
+           [--self none|anthropic|openai-compatible] [--coderabbit auto|yes|no]
+           [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
+      Write a starter .review-policy.yaml and workflow into a repository checkout.
+  create-app --webhook-url <url> [--name <name>] [--org <org>] [--out <file>] [--force]
+      Create your own GitHub App for the self-hosted server, in your browser, and save
+      its credentials to a file only you can read (default .env.review-orchestrator).
+  app-manifest --webhook-url <url> [--name <name>]
+      Print the App manifest (permissions and events) to create the App by hand.
+  validate --policy <file>
+      Validate a policy file.
+  explain  --repo <owner/name> --pr <n> [--policy <file>] [--no-llm]
+      Compute the decision for one PR without side effects and print it.
+  replay   --repo <owner/name> [--since <YYYY-MM-DD>] [--limit <n>] [--state closed|all]
+           [--policy <file>] [--no-llm] [--out <file.jsonl>]
+      Compute decisions for past PRs without side effects (spec §12).
+  collect  --repo <owner/name> [--since <YYYY-MM-DD>] [--limit <n>] [--out <file.jsonl>]
+      Read the decisions the action recorded in review-gate check runs.
+  report   --in <file.jsonl> [--policy <file>] [--external <reviewer,...>]
+      Summarise decisions: levels, downgrade classes and promotion recommendations.
+
+Without --policy, the policy is read from each PR's base commit.
+The GitHub token is taken from GITHUB_TOKEN, or from \`gh auth token\`.`;
+
+function token(): string {
+  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
+  try {
+    return execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim();
+  } catch {
+    throw new Error("set GITHUB_TOKEN or sign in with `gh auth login`");
+  }
+}
+
+function repoArg(v: string | undefined): RepoRef {
+  const [owner, repo] = (v ?? "").split("/");
+  if (!owner || !repo) throw new Error("--repo owner/name is required");
+  return { owner, repo };
+}
+
+function intArg(v: string | undefined, dflt: number): number {
+  if (v === undefined) return dflt;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`expected a positive integer, got ${v}`);
+  return n;
+}
+
+function writeJsonl(path: string | undefined, records: DecisionRecord[]): void {
+  const text = records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : "");
+  if (path) writeFileSync(path, text);
+  else process.stdout.write(text);
+}
+
+/**
+ * Unset ${VAR} references get placeholders, so a policy can be validated, or run with
+ * --no-llm, without the triage endpoint configured locally.
+ */
+function placeholderEnv(
+  text: string,
+  note: (m: string) => void,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env };
+  const unset = referencedEnv(text).filter((v) => !env[v]);
+  for (const v of unset)
+    env[v] = v.endsWith("_URL") ? "https://placeholder.invalid" : "placeholder";
+  if (unset.length) note(`unset variables replaced with placeholders: ${unset.join(", ")}`);
+  return env;
+}
+
+const log = (m: string) => console.error(`[review-orchestrator] ${m}`);
+
+function llmChoice(v: string | undefined, name: string): LlmChoice {
+  const c = v ?? "none";
+  if (c !== "none" && c !== "anthropic" && c !== "openai-compatible") {
+    throw new Error(`--${name} must be none, anthropic or openai-compatible`);
+  }
+  return c;
+}
+
+function initRepository(values: {
+  dir?: string;
+  triage?: string;
+  self?: string;
+  coderabbit?: string;
+  maintainer?: string[];
+  mode?: string;
+  "action-ref"?: string;
+  force?: boolean;
+}): void {
+  const dir = values.dir ?? ".";
+  const found = detectRepository(dir);
+  const cr = values.coderabbit ?? "auto";
+  if (!["auto", "yes", "no"].includes(cr)) throw new Error("--coderabbit must be auto, yes or no");
+  const mode = values.mode ?? "shadow";
+  if (mode !== "shadow" && mode !== "enforce") throw new Error("--mode must be shadow or enforce");
+  const opts = {
+    mode,
+    triage: llmChoice(values.triage, "triage"),
+    self: llmChoice(values.self, "self"),
+    coderabbit: cr === "auto" ? found.coderabbit : cr === "yes",
+    maintainers: (values.maintainer ?? []).map((m) => m.replace(/^@/, "")),
+    lockfiles: found.lockfiles,
+    bots: found.bots,
+  } as const;
+  const actionRef = values["action-ref"] ?? DEFAULT_ACTION_REF;
+
+  const policy = renderStarterPolicy(opts);
+  // Never write a policy that would fail to load.
+  const env = Object.fromEntries(
+    referencedEnv(policy).map((v) => [v, v.endsWith("_URL") ? "https://placeholder.invalid" : "x"]),
+  );
+  loadPolicy(policy, env);
+
+  const files: [string, string][] = [
+    [".review-policy.yaml", policy],
+    [".github/workflows/review-orchestrator.yml", renderWorkflow(actionRef, opts)],
+  ];
+  for (const [rel, text] of files) {
+    const path = join(dir, rel);
+    if (existsSync(path) && !values.force) {
+      console.log(`skip   ${rel} (exists; use --force to overwrite)`);
+      continue;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    console.log(`write  ${rel}`);
+  }
+
+  const { secrets, variables } = requiredEnv(opts);
+  console.log("");
+  console.log(
+    `Detected: lockfiles ${found.lockfiles.join(", ") || "none"}; CodeRabbit ${found.coderabbit ? "yes" : "no"}; bots ${found.bots.join(", ") || "none"}`,
+  );
+  const steps = [
+    "Edit the rules in .review-policy.yaml to match where risk lives in this repository.",
+  ];
+  if (secrets.length) steps.push(`Add repository secrets: ${secrets.join(", ")}`);
+  if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
+  steps.push(`Pin ${actionRef} in the workflow to a commit SHA once you have tried it.`);
+  steps.push(
+    "Commit both files to the default branch. The policy is read from the base branch, so it applies to pull requests opened after the merge.",
+  );
+  console.log("Next:");
+  steps.forEach((step, i) => console.log(`  ${i + 1}. ${step}`));
+}
+
+async function main(argv: string[]): Promise<void> {
+  const [command, ...rest] = argv;
+  const { values } = parseArgs({
+    args: rest,
+    options: {
+      repo: { type: "string" },
+      pr: { type: "string" },
+      policy: { type: "string" },
+      "no-llm": { type: "boolean", default: false },
+      since: { type: "string" },
+      limit: { type: "string" },
+      state: { type: "string" },
+      out: { type: "string" },
+      in: { type: "string" },
+      external: { type: "string" },
+      dir: { type: "string" },
+      triage: { type: "string" },
+      self: { type: "string" },
+      coderabbit: { type: "string" },
+      maintainer: { type: "string", multiple: true },
+      mode: { type: "string" },
+      "action-ref": { type: "string" },
+      force: { type: "boolean", default: false },
+      "webhook-url": { type: "string" },
+      name: { type: "string" },
+      org: { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+    allowPositionals: false,
+  });
+  if (!command || values.help || command === "help") {
+    console.log(USAGE);
+    return;
+  }
+  const policyText = values.policy ? readFileSync(values.policy, "utf8") : undefined;
+  // With a local policy, the files it refers to are read next to it.
+  const policyDir = values.policy ? dirname(values.policy) : ".";
+  const readLocalFile = (path: string) => {
+    const full = join(policyDir, path);
+    return existsSync(full) ? readFileSync(full, "utf8") : null;
+  };
+  const noLlm = values["no-llm"] ?? false;
+  const runEnv = noLlm && policyText ? placeholderEnv(policyText, log) : process.env;
+
+  switch (command) {
+    case "create-app": {
+      const webhookUrl = values["webhook-url"];
+      if (!webhookUrl)
+        throw new Error(
+          "--webhook-url is required (where your server receives webhooks, ending in /webhook)",
+        );
+      const out = values.out ?? ".env.review-orchestrator";
+      const app = await createAppInteractively({
+        name: values.name ?? "review-orchestrator",
+        webhookUrl,
+        ...(values.org ? { org: values.org } : {}),
+        out,
+        force: values.force ?? false,
+        log: (m) => console.log(m),
+      });
+      console.log(`\nCreated ${app.slug} (id ${app.id}). Credentials saved to ${out} (mode 600).`);
+      console.log("Next:");
+      console.log(`  1. Install it on your repositories: ${app.html_url}/installations/new`);
+      console.log(
+        `  2. Set ALLOWED_REPOS in ${out}, then give these values to your server as environment variables or secrets.`,
+      );
+      console.log(`  3. Keep ${out} out of git.`);
+      return;
+    }
+    case "app-manifest": {
+      const webhookUrl = values["webhook-url"];
+      if (!webhookUrl) throw new Error("--webhook-url is required");
+      console.log(
+        JSON.stringify(
+          appManifest({ name: values.name ?? "review-orchestrator", webhookUrl }),
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    case "init": {
+      initRepository(values);
+      return;
+    }
+    case "validate": {
+      if (!policyText) throw new Error("--policy is required");
+      const { policy, hash } = loadPolicy(policyText, placeholderEnv(policyText, console.log));
+      const instructionsPath = policy.triage?.prompt?.instructions_path;
+      if (instructionsPath && readLocalFile(instructionsPath) === null) {
+        throw new Error(
+          `triage.prompt.instructions_path: ${instructionsPath} does not exist next to the policy`,
+        );
+      }
+      console.log(
+        `ok: ${hash}\nmode ${policy.mode}, ${policy.rules.length} rules, ${Object.keys(policy.reviewers).length} reviewers, ${policy.downgrade?.classes.length ?? 0} downgrade classes`,
+      );
+      return;
+    }
+    case "explain": {
+      const gh = new OctokitPort(token());
+      const result = await handlePullRequest({
+        gh,
+        repo: repoArg(values.repo),
+        number: intArg(values.pr, 0),
+        env: runEnv,
+        ...(policyText ? { policyText, readLocalFile } : {}),
+        dryRun: true,
+        noLlm,
+        log,
+      });
+      console.log(
+        renderSummary(result.decision).replace(/\n<!-- review-orchestrator:decision:.*-->$/, ""),
+      );
+      return;
+    }
+    case "replay": {
+      const gh = new OctokitPort(token());
+      const repo = repoArg(values.repo);
+      const state = (values.state ?? "closed") as "closed" | "all";
+      const numbers = await gh.listPullNumbers(repo, {
+        state,
+        limit: intArg(values.limit, 50),
+        ...(values.since ? { since: values.since } : {}),
+      });
+      const records: DecisionRecord[] = [];
+      for (const number of numbers) {
+        try {
+          const pull = await gh.getPull(repo, number);
+          const r = await handlePullRequest({
+            gh,
+            repo,
+            number,
+            env: runEnv,
+            ...(policyText ? { policyText, readLocalFile } : {}),
+            dryRun: true,
+            noLlm,
+            log,
+          });
+          records.push({
+            decision: r.decision,
+            labels: pull.labels,
+            merged: pull.mergedAt !== null,
+            source: "replay",
+          });
+          log(
+            `#${number}: ${r.decision.rule.level} -> ${r.decision.resolution.finalLevel} (${r.decision.resolution.downgrade.reason})`,
+          );
+        } catch (e) {
+          log(`#${number}: skipped (${(e as Error).message})`);
+        }
+      }
+      writeJsonl(values.out, records);
+      return;
+    }
+    case "collect": {
+      const gh = new OctokitPort(token());
+      const repo = repoArg(values.repo);
+      const numbers = await gh.listPullNumbers(repo, {
+        state: "all",
+        limit: intArg(values.limit, 200),
+        ...(values.since ? { since: values.since } : {}),
+      });
+      const records: DecisionRecord[] = [];
+      for (const number of numbers) {
+        const pull = await gh.getPull(repo, number);
+        const run = await gh.findCheckRun(repo, pull.headSha, CHECK_NAME);
+        const decision = extractDecision(run?.summary);
+        if (!decision) continue;
+        records.push({
+          decision,
+          labels: pull.labels,
+          merged: pull.mergedAt !== null,
+          source: "check_run",
+        });
+      }
+      log(
+        `collected ${records.length} decisions from ${numbers.length} PRs (latest head commit only)`,
+      );
+      writeJsonl(values.out, records);
+      return;
+    }
+    case "report": {
+      if (!values.in) throw new Error("--in is required");
+      const records = readFileSync(values.in, "utf8")
+        .split("\n")
+        .filter((l) => l.trim())
+        .map((l) => JSON.parse(l) as DecisionRecord);
+      const policy = policyText ? loadPolicy(policyText).policy : undefined;
+      const external = (values.external ?? "coderabbit").split(",").filter(Boolean);
+      console.log(renderReport(buildReport(records, policy), external));
+      return;
+    }
+    default:
+      throw new Error(`unknown command "${command}"\n\n${USAGE}`);
+  }
+}
+
+main(process.argv.slice(2)).catch((e: unknown) => {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exitCode = 1;
+});

@@ -1,0 +1,199 @@
+import type { ChangedFile, PullRequestContext } from "../src/core/types.js";
+import type {
+  CheckRunInfo,
+  CheckRunWrite,
+  CommentInfo,
+  GitHubPort,
+  PullInfo,
+  RepoRef,
+  ReviewInfo,
+} from "../src/github/port.js";
+import * as v from "valibot";
+import type { JsonRequest, LlmClient } from "../src/llm/client.js";
+
+export const REPO: RepoRef = { owner: "acme", repo: "app" };
+
+export function file(path: string, extra: Partial<ChangedFile> = {}): ChangedFile {
+  return {
+    path,
+    status: "modified",
+    additions: 1,
+    deletions: 1,
+    changes: 2,
+    patch: "@@\n-a\n+b",
+    ...extra,
+  };
+}
+
+export function prContext(
+  files: ChangedFile[],
+  extra: Partial<PullRequestContext> = {},
+): PullRequestContext {
+  return {
+    repo: { owner: REPO.owner, name: REPO.repo },
+    number: 1,
+    title: "Change",
+    body: "",
+    author: { login: "alice", association: "MEMBER", isBot: false },
+    headSha: "head000",
+    baseSha: "base000",
+    baseRef: "main",
+    isFork: false,
+    draft: false,
+    labels: [],
+    files,
+    filesTruncated: false,
+    ...extra,
+  };
+}
+
+interface FakePr {
+  pull: PullInfo;
+  files: ChangedFile[];
+  reviews: ReviewInfo[];
+  reviewComments: Record<number, number>;
+  comments: CommentInfo[];
+}
+
+/** In-memory GitHub with just enough behaviour for the engine. */
+export class FakeGitHub implements GitHubPort {
+  prs = new Map<number, FakePr>();
+  files = new Map<string, string>();
+  checkRuns: (CheckRunWrite & { id: number })[] = [];
+  missCount = 0;
+  queries: string[] = [];
+  private nextId = 1;
+
+  addPr(number: number, files: ChangedFile[], extra: Partial<PullInfo> = {}): FakePr {
+    const pr: FakePr = {
+      pull: {
+        number,
+        title: "Change",
+        body: "",
+        authorLogin: "alice",
+        authorType: "User",
+        association: "MEMBER",
+        headSha: `head${number}`,
+        headRepoFullName: "acme/app",
+        baseSha: "base",
+        baseRef: "main",
+        baseRepoFullName: "acme/app",
+        draft: false,
+        labels: [],
+        state: "open",
+        mergedAt: null,
+        createdAt: "2026-11-01T00:00:00Z",
+        updatedAt: "2026-11-01T00:00:00Z",
+        ...extra,
+      },
+      files,
+      reviews: [],
+      reviewComments: {},
+      comments: [],
+    };
+    this.prs.set(number, pr);
+    return pr;
+  }
+
+  private pr(number: number): FakePr {
+    const pr = this.prs.get(number);
+    if (!pr) throw Object.assign(new Error("not found"), { status: 404 });
+    return pr;
+  }
+
+  async getPull(_r: RepoRef, number: number) {
+    return { ...this.pr(number).pull, labels: [...this.pr(number).pull.labels] };
+  }
+  async listFiles(_r: RepoRef, number: number) {
+    return { files: this.pr(number).files, truncated: false };
+  }
+  async getFileText(_r: RepoRef, path: string, ref: string) {
+    return this.files.get(`${ref}:${path}`) ?? null;
+  }
+  async listReviews(_r: RepoRef, number: number) {
+    return this.pr(number).reviews;
+  }
+  async countReviewComments(_r: RepoRef, number: number, reviewId: number) {
+    return this.pr(number).reviewComments[reviewId] ?? 0;
+  }
+  async listIssueComments(_r: RepoRef, number: number, since?: string) {
+    return this.pr(number).comments.filter((c) => !since || c.createdAt >= since);
+  }
+  async createIssueComment(_r: RepoRef, number: number, body: string) {
+    this.pr(number).comments.push({
+      userLogin: "github-actions[bot]",
+      body,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  async addLabels(_r: RepoRef, number: number, labels: string[]) {
+    const pull = this.pr(number).pull;
+    for (const l of labels) if (!pull.labels.includes(l)) pull.labels.push(l);
+  }
+  async removeLabel(_r: RepoRef, number: number, label: string) {
+    const pull = this.pr(number).pull;
+    pull.labels = pull.labels.filter((l) => l !== label);
+  }
+  async findCheckRun(_r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null> {
+    const run = this.checkRuns.toReversed().find((c) => c.headSha === headSha && c.name === name);
+    return run ? { id: run.id, summary: run.summary } : null;
+  }
+  async writeCheckRun(_r: RepoRef, run: CheckRunWrite) {
+    if (run.id) {
+      const i = this.checkRuns.findIndex((c) => c.id === run.id);
+      this.checkRuns[i] = { ...run, id: run.id };
+      return run.id;
+    }
+    const id = this.nextId++;
+    this.checkRuns.push({ ...run, id });
+    return id;
+  }
+  async countPulls(query: string) {
+    this.queries.push(query);
+    return this.missCount;
+  }
+  permissions = new Map<string, string>();
+  createdReviews: { number: number; body: string; commitId: string }[] = [];
+  dismissed: number[] = [];
+  async getPermission(_r: RepoRef, login: string) {
+    return this.permissions.get(login) ?? "write";
+  }
+  async createReview(
+    _r: RepoRef,
+    number: number,
+    review: { event: "APPROVE"; body: string; commitId: string },
+  ) {
+    this.createdReviews.push({ number, body: review.body, commitId: review.commitId });
+    this.pr(number).reviews.push({
+      id: 1000 + this.createdReviews.length,
+      userLogin: this.botLogin,
+      state: "APPROVED",
+      commitId: review.commitId,
+      submittedAt: new Date().toISOString(),
+    });
+  }
+  async dismissReview(_r: RepoRef, number: number, reviewId: number) {
+    this.dismissed.push(reviewId);
+    const review = this.pr(number).reviews.find((r) => r.id === reviewId);
+    if (review) review.state = "DISMISSED";
+  }
+  botLogin = "github-actions[bot]";
+  async listPullNumbers() {
+    return [...this.prs.keys()];
+  }
+}
+
+/** LLM stub that returns canned objects per schema name. */
+export class FakeLlm implements LlmClient {
+  readonly id = "fake";
+  readonly model = "fake-model";
+  calls: JsonRequest<unknown>[] = [];
+  constructor(private readonly responses: Record<string, unknown | Error>) {}
+  async generateJson<T>(req: JsonRequest<T>): Promise<T> {
+    this.calls.push(req as JsonRequest<unknown>);
+    const r = this.responses[req.schemaName];
+    if (r instanceof Error) throw r;
+    if (r === undefined) throw new Error(`no fake response for ${req.schemaName}`);
+    return v.parse(req.schema, r);
+  }
+}

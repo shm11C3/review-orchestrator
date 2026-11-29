@@ -1,0 +1,181 @@
+import type { Level } from "./levels.js";
+
+export type FileStatus =
+  | "added"
+  | "modified"
+  | "removed"
+  | "renamed"
+  | "copied"
+  | "changed"
+  | "unchanged";
+
+export interface ChangedFile {
+  path: string;
+  previousPath?: string;
+  status: FileStatus;
+  additions: number;
+  deletions: number;
+  changes: number;
+  /** Unified diff hunk text. Missing for binary files or very large diffs. */
+  patch?: string;
+}
+
+export type AuthorAssociation =
+  | "OWNER"
+  | "MEMBER"
+  | "COLLABORATOR"
+  | "CONTRIBUTOR"
+  | "FIRST_TIME_CONTRIBUTOR"
+  | "FIRST_TIMER"
+  | "MANNEQUIN"
+  | "NONE";
+
+export interface PullRequestContext {
+  repo: { owner: string; name: string };
+  number: number;
+  /** Untrusted: written by the PR author. */
+  title: string;
+  /** Untrusted: written by the PR author. */
+  body: string;
+  author: { login: string; association: AuthorAssociation; isBot: boolean };
+  headSha: string;
+  baseSha: string;
+  baseRef: string;
+  isFork: boolean;
+  draft: boolean;
+  labels: string[];
+  files: ChangedFile[];
+  /** True when GitHub did not return every changed file. */
+  filesTruncated: boolean;
+}
+
+export type Stage = "off" | "shadow" | "sampled" | "trusted";
+export const STAGES: readonly Stage[] = ["off", "shadow", "sampled", "trusted"];
+
+export type Severity = "info" | "low" | "medium" | "high" | "critical";
+export const SEVERITIES: readonly Severity[] = ["info", "low", "medium", "high", "critical"];
+
+export function severityAtLeast(s: Severity, min: Severity): boolean {
+  return SEVERITIES.indexOf(s) >= SEVERITIES.indexOf(min);
+}
+
+export interface Finding {
+  path: string;
+  line?: number;
+  severity?: Severity;
+  title: string;
+  body: string;
+}
+
+export interface RuleResult {
+  level: Level;
+  floor: Level;
+  matched: string[];
+  requireHuman: boolean;
+  /** Files that matched no rule and fell back to the default level. */
+  unmatchedFiles: number;
+}
+
+export interface TriageResult {
+  ok: boolean;
+  proposedLevel: Level;
+  reasons: string[];
+  confidence?: number;
+  model?: string;
+  inputHash?: string;
+  error?: string;
+}
+
+export type DowngradeReason =
+  | "not_a_downgrade"
+  | "author_not_eligible"
+  | "blocked_by_floor"
+  | "no_matching_class"
+  | "stage_off"
+  | "shadow"
+  | "applied";
+
+export interface DowngradeOutcome {
+  className: string | null;
+  stage: Stage | null;
+  /** Stage after automatic demotion was applied. */
+  effectiveStage: Stage | null;
+  reason: DowngradeReason;
+  /** The level the downgrade would have produced (recorded in shadow too). */
+  targetLevel: Level | null;
+}
+
+export interface Resolution {
+  finalLevel: Level;
+  /** False when a downgrade was computed but only recorded (shadow). */
+  applied: boolean;
+  audit: boolean;
+  downgrade: DowngradeOutcome;
+}
+
+export type StepRole = "primary" | "cascade" | "fallback" | "audit";
+export type StepState =
+  | "planned"
+  | "triggered"
+  | "completed"
+  | "unavailable"
+  | "failed"
+  | "skipped";
+
+export interface ReviewStep {
+  reviewer: string;
+  role: StepRole;
+  state: StepState;
+  triggeredAt?: string;
+  completedAt?: string;
+  findingsCount?: number;
+  maxSeverity?: Severity;
+  /** True when the reviewer cannot report severity. */
+  severityUnknown?: boolean;
+  /** Observed only: the service runs on its own (shadow mode) and was not triggered. */
+  passive?: boolean;
+  note?: string;
+}
+
+export type GateConclusion = "success" | "pending" | "action_required" | "neutral";
+
+export interface HumanApproval {
+  by: string;
+  method: "review" | "button" | "comment";
+  at: string;
+  headSha: string;
+}
+
+export interface GateState {
+  conclusion: GateConclusion;
+  /** What the gate would be in enforce mode (equal to conclusion in enforce). */
+  enforcedConclusion: Exclude<GateConclusion, "neutral">;
+  reasons: string[];
+  humanRequired: boolean;
+  humanApproved: boolean;
+  /** Approvals that satisfied the human requirement for this head commit. */
+  approvals?: HumanApproval[];
+}
+
+export interface Decision {
+  schema: 1;
+  repo: string;
+  pr: number;
+  headSha: string;
+  baseSha: string;
+  policyHash: string;
+  /** "builtin" when the repository had no policy file. */
+  policySource?: "file" | "builtin";
+  mode: "shadow" | "enforce";
+  author: { login: string; association: AuthorAssociation };
+  rule: RuleResult;
+  triage: TriageResult;
+  checkers: Record<string, boolean>;
+  resolution: Resolution;
+  strategyLevel: Level;
+  steps: ReviewStep[];
+  gate: GateState;
+  missCandidate: boolean;
+  decidedAt: string;
+  updatedAt: string;
+}

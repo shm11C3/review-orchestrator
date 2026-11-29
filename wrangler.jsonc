@@ -1,0 +1,23 @@
+// Cloudflare Workers deployment of the self-hosted App server (spec §18).
+// Secrets (set with `wrangler secret put <NAME>`):
+//   GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, and the LLM API keys your policy uses
+//   (for example ANTHROPIC_API_KEY, TRIAGE_API_KEY).
+// `review-orchestrator create-app` writes the GitHub values to .env.review-orchestrator.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "review-orchestrator",
+  "main": "src/apps/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "GITHUB_APP_ID": "",
+    "GITHUB_APP_SLUG": "",
+    // Comma separated owner/repo list this server may act on.
+    "ALLOWED_REPOS": "",
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "PULL_REQUESTS", "class_name": "PullRequestObject" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PullRequestObject"] }],
+  "observability": { "enabled": true },
+}

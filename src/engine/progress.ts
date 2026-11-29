@@ -1,0 +1,112 @@
+import { evaluateHumanApproval } from "../adapters/human.js";
+import type { ReviewerAdapter, RunContext } from "../adapters/types.js";
+import { advance, evaluateGate, isMissCandidate, strategyFor } from "../core/strategy.js";
+import type { Decision, ReviewStep } from "../core/types.js";
+
+const MAX_ROUNDS = 10;
+
+/**
+ * Observe triggered reviewers, trigger what the plan needs next, and re-evaluate the
+ * gate. Safe to call repeatedly (on every review event) for the same decision.
+ */
+export async function progress(
+  decision: Decision,
+  run: RunContext,
+  adapters: Map<string, ReviewerAdapter>,
+): Promise<Decision> {
+  const strategy = strategyFor(run.policy, decision.strategyLevel);
+  let steps: ReviewStep[] = decision.steps.map((s) => ({ ...s }));
+  const shadow = run.policy.mode === "shadow";
+
+  // Steps that asked to wait (debounce) are not triggered again in this run.
+  const deferred = new Set<number>();
+  if (!run.ctx.draft) {
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      for (const [i, s] of steps.entries()) {
+        if (s.state !== "triggered") continue;
+        const adapter = adapters.get(s.reviewer);
+        if (!adapter) continue;
+        try {
+          steps[i] = { ...s, ...(await adapter.observe(run, s)) };
+        } catch (e) {
+          run.log(`observe ${s.reviewer} failed: ${(e as Error).message}`);
+        }
+      }
+
+      const next = advance(steps, strategy);
+      steps = next.steps;
+      const toTrigger = next.toTrigger.filter((i) => !deferred.has(i));
+      if (toTrigger.length === 0) break;
+
+      for (const i of toTrigger) {
+        const s = steps[i] as ReviewStep;
+        const adapter = adapters.get(s.reviewer);
+        if (!adapter) {
+          steps[i] = {
+            ...s,
+            state: "unavailable",
+            note: "reviewer not configured or missing credentials",
+          };
+          continue;
+        }
+        if (shadow && adapter.capabilities.costHint === "quota") {
+          // In shadow mode the service keeps its own auto review; only observe it.
+          steps[i] = {
+            ...s,
+            state: "triggered",
+            passive: true,
+            triggeredAt: decision.decidedAt,
+            note: "shadow: observing the service's own review",
+          };
+          continue;
+        }
+        try {
+          const update = await adapter.trigger(run, s);
+          steps[i] = { ...s, ...update };
+          if ((steps[i] as ReviewStep).state === "planned") deferred.add(i);
+        } catch (e) {
+          steps[i] = { ...s, state: "failed", note: (e as Error).message.slice(0, 200) };
+        }
+      }
+    }
+  }
+
+  const humanRequired =
+    decision.rule.requireHuman || Boolean("require_human" in strategy && strategy.require_human);
+  const human = humanRequired
+    ? await evaluateHumanApproval({
+        gh: run.gh,
+        repo: run.repo,
+        ctx: run.ctx,
+        policy: run.policy,
+        matchedRules: decision.rule.matched,
+        recorded: decision.gate.approvals ?? [],
+        clicks: run.clicks ?? [],
+        buttonsAvailable: run.buttonsAvailable ?? false,
+      })
+    : { approved: false, approvals: [] };
+
+  const gate = evaluateGate({
+    level: decision.resolution.finalLevel,
+    strategy,
+    steps,
+    humanRequired,
+    humanApproved: human.approved,
+    approvals: human.approvals,
+    ...(human.reason ? { humanReason: human.reason } : {}),
+    mode: run.policy.mode,
+  });
+  if (run.ctx.draft) {
+    gate.reasons.unshift("draft pull request: reviewers are not started until it is ready");
+  }
+
+  return {
+    ...decision,
+    steps,
+    gate,
+    missCandidate:
+      decision.missCandidate ||
+      isMissCandidate(decision.resolution.downgrade.reason, decision.resolution.audit, steps),
+    updatedAt: run.now().toISOString(),
+  };
+}

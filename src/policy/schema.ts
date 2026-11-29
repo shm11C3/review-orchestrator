@@ -1,0 +1,250 @@
+import * as v from "valibot";
+import { LEVELS } from "../core/levels.js";
+
+const level = v.picklist(LEVELS);
+const severity = v.picklist(["info", "low", "medium", "high", "critical"]);
+const stage = v.picklist(["off", "shadow", "sampled", "trusted"]);
+const nonEmpty = v.pipe(v.string(), v.minLength(1));
+const positiveInt = v.pipe(v.number(), v.integer(), v.minValue(1));
+
+export const CHECKER_IDS = [
+  "docs_only",
+  "lockfile_only",
+  "rename_only",
+  "whitespace_only",
+  "test_only",
+  "small_diff",
+] as const;
+export type CheckerId = (typeof CHECKER_IDS)[number];
+
+const ruleSchema = v.strictObject({
+  name: nonEmpty,
+  paths: v.pipe(v.array(nonEmpty), v.minLength(1)),
+  level,
+  floor: v.optional(level),
+  require_human: v.optional(v.boolean(), false),
+});
+
+const strategySchema = v.variant("type", [
+  v.strictObject({
+    type: v.literal("skip"),
+    require_human: v.optional(v.boolean(), false),
+  }),
+  v.strictObject({
+    type: v.literal("review"),
+    reviewers: v.pipe(v.array(v.string()), v.minLength(1)),
+    fallback: v.optional(v.string()),
+    require_human: v.optional(v.boolean(), false),
+  }),
+  v.strictObject({
+    type: v.literal("cascade"),
+    reviewers: v.pipe(v.array(v.string()), v.minLength(2)),
+    escalate_on: v.optional(v.strictObject({ min_severity: v.optional(severity, "high") }), () => ({
+      min_severity: "high" as const,
+    })),
+    fallback: v.optional(v.string()),
+    require_human: v.optional(v.boolean(), false),
+  }),
+]);
+export type StrategyConfig = v.InferOutput<typeof strategySchema>;
+
+const openAiCompatibleConfig = v.strictObject({
+  adapter: v.literal("openai-compatible"),
+  base_url: v.pipe(v.string(), v.url()),
+  model: nonEmpty,
+  api_key_secret: nonEmpty,
+  max_patch_chars: v.optional(positiveInt, 60_000),
+});
+
+const anthropicConfig = v.strictObject({
+  adapter: v.literal("anthropic"),
+  model: nonEmpty,
+  api_key_secret: v.optional(nonEmpty, "ANTHROPIC_API_KEY"),
+  effort: v.optional(v.picklist(["low", "medium", "high", "xhigh", "max"])),
+  max_patch_chars: v.optional(positiveInt, 200_000),
+});
+
+const llmConfig = v.variant("adapter", [openAiCompatibleConfig, anthropicConfig]);
+export type LlmConfig = v.InferOutput<typeof llmConfig>;
+
+/**
+ * Repository-specific guidance for triage. It shapes the model's judgment only: the
+ * safety rules (raising always wins, lowering needs evidence or a stage) do not change.
+ */
+const triagePromptSchema = v.strictObject({
+  /** Replaces the default description of individual levels. */
+  levels: v.optional(
+    v.strictObject({
+      L0: v.optional(nonEmpty),
+      L1: v.optional(nonEmpty),
+      L2: v.optional(nonEmpty),
+      L3: v.optional(nonEmpty),
+      L4: v.optional(nonEmpty),
+    }),
+  ),
+  /** Extra guidance, inline. */
+  instructions: v.optional(nonEmpty),
+  /** Extra guidance from a file, read from the base branch like the policy. */
+  instructions_path: v.optional(
+    v.pipe(nonEmpty, v.regex(/^[^/]/, "must be relative to the repository root")),
+  ),
+});
+export type TriagePrompt = v.InferOutput<typeof triagePromptSchema>;
+
+const triageConfig = v.variant("adapter", [
+  v.strictObject({ ...openAiCompatibleConfig.entries, prompt: v.optional(triagePromptSchema) }),
+  v.strictObject({ ...anthropicConfig.entries, prompt: v.optional(triagePromptSchema) }),
+]);
+export type TriageConfig = v.InferOutput<typeof triageConfig>;
+
+const reviewerSchema = v.variant("adapter", [
+  openAiCompatibleConfig,
+  anthropicConfig,
+  v.strictObject({
+    adapter: v.literal("coderabbit"),
+    trigger: v.optional(v.picklist(["comment", "label"]), "comment"),
+    label: v.optional(v.string(), "coderabbit-review"),
+    bot_login: v.optional(v.string(), "coderabbitai[bot]"),
+    budget: v.optional(
+      v.strictObject({
+        max_per_head: v.optional(positiveInt, 1),
+        debounce_seconds: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0)), 180),
+      }),
+      () => ({ max_per_head: 1, debounce_seconds: 180 }),
+    ),
+  }),
+  v.strictObject({
+    adapter: v.literal("human"),
+    maintainers: v.pipe(v.array(nonEmpty), v.minLength(1)),
+  }),
+]);
+export type ReviewerConfig = v.InferOutput<typeof reviewerSchema>;
+
+const downgradeClass = v.strictObject({
+  name: v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9-]*$/)),
+  requires: v.array(v.picklist(CHECKER_IDS)),
+  allowed_levels: v.pipe(v.array(level), v.minLength(1)),
+  stage: v.optional(stage, "shadow"),
+});
+export type DowngradeClass = v.InferOutput<typeof downgradeClass>;
+
+export const HUMAN_APPROVAL_METHODS = ["review", "button", "comment"] as const;
+export type HumanApprovalMethod = (typeof HUMAN_APPROVAL_METHODS)[number];
+
+/** Spec §17. */
+const approvalSchema = v.strictObject({
+  /** Approve the PR as the orchestrator once the gate passes (enforce mode only). */
+  bot: v.optional(v.picklist(["off", "when_gate_passes"]), "off"),
+  /** Accepted ways for a maintainer to approve. `button` needs the GitHub App. */
+  human: v.optional(v.pipe(v.array(v.picklist(HUMAN_APPROVAL_METHODS)), v.minLength(1)), () => [
+    "review" as const,
+  ]),
+});
+export type ApprovalPolicy = v.InferOutput<typeof approvalSchema>;
+
+const DEFAULT_PATHS = {
+  docs_paths: ["**/*.md", "docs/**"],
+  test_paths: ["**/tests/**", "**/*.test.*", "**/*.spec.*"],
+  lockfiles: [
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+  ],
+};
+const DEFAULT_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"] as const;
+
+const pathsSchema = v.strictObject({
+  docs_paths: v.optional(v.array(v.string()), () => [...DEFAULT_PATHS.docs_paths]),
+  test_paths: v.optional(v.array(v.string()), () => [...DEFAULT_PATHS.test_paths]),
+  lockfiles: v.optional(v.array(v.string()), () => [...DEFAULT_PATHS.lockfiles]),
+});
+
+const downgradeSchema = v.strictObject({
+  max_steps: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(4)), 1),
+  small_diff_lines: v.optional(positiveInt, 20),
+  authors: v.optional(
+    v.strictObject({
+      associations: v.optional(
+        v.array(v.picklist(["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"])),
+        () => [...DEFAULT_ASSOCIATIONS],
+      ),
+      bots: v.optional(v.array(v.string()), () => []),
+      /** Logins coding agents open PRs under; never trusted by association alone. */
+      agents: v.optional(v.array(v.string()), () => []),
+    }),
+    () => ({ associations: [...DEFAULT_ASSOCIATIONS], bots: [], agents: [] }),
+  ),
+  sampling: v.optional(
+    v.strictObject({
+      sampled_rate: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1)), 0.3),
+      trusted_rate: v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(1)), 0.05),
+    }),
+    () => ({ sampled_rate: 0.3, trusted_rate: 0.05 }),
+  ),
+  miss_window_days: v.optional(positiveInt, 30),
+  classes: v.optional(v.array(downgradeClass), () => []),
+});
+
+/**
+ * Checks that span fields. Messages carry their path, since issues added here have none.
+ */
+type PolicyShape = v.InferOutput<typeof policyObject>;
+function crossFieldIssues(p: PolicyShape): string[] {
+  const issues: string[] = [];
+  for (const l of LEVELS) {
+    if (!p.strategies[l]) issues.push(`strategies.${l}: missing strategy ${l}`);
+  }
+  const known = new Set(Object.keys(p.reviewers));
+  for (const [l, s] of Object.entries(p.strategies)) {
+    if (!s || s.type === "skip") continue;
+    for (const r of [...s.reviewers, ...(s.fallback ? [s.fallback] : [])]) {
+      if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
+    }
+  }
+  const hasHuman = Object.values(p.reviewers).some((r) => r.adapter === "human");
+  const needsHuman =
+    p.rules.some((r) => r.require_human) ||
+    Object.values(p.strategies).some((s) => s?.require_human);
+  if (needsHuman && !hasHuman) {
+    issues.push(
+      "reviewers: require_human is used but no reviewer with adapter: human is configured",
+    );
+  }
+  const names = new Set<string>();
+  for (const c of p.downgrade?.classes ?? []) {
+    if (names.has(c.name)) issues.push(`downgrade.classes: duplicate class "${c.name}"`);
+    names.add(c.name);
+  }
+  return issues;
+}
+
+const policyObject = v.strictObject({
+  version: v.literal(1),
+  mode: v.optional(v.picklist(["shadow", "enforce"]), "shadow"),
+  default_level: v.optional(level, "L2"),
+  paths: v.optional(pathsSchema, () => ({
+    docs_paths: [...DEFAULT_PATHS.docs_paths],
+    test_paths: [...DEFAULT_PATHS.test_paths],
+    lockfiles: [...DEFAULT_PATHS.lockfiles],
+  })),
+  rules: v.optional(v.array(ruleSchema), () => []),
+  strategies: v.record(level, strategySchema),
+  triage: v.optional(triageConfig),
+  reviewers: v.optional(v.record(v.string(), reviewerSchema), () => ({})),
+  downgrade: v.optional(downgradeSchema),
+  approval: v.optional(approvalSchema, () => ({ bot: "off" as const, human: ["review" as const] })),
+});
+
+export const policySchema = v.pipe(
+  policyObject,
+  v.rawCheck(({ dataset, addIssue }) => {
+    if (!dataset.typed) return;
+    for (const message of crossFieldIssues(dataset.value)) addIssue({ message });
+  }),
+);
+
+export type Policy = v.InferOutput<typeof policySchema>;
+export type DowngradePolicy = NonNullable<Policy["downgrade"]>;

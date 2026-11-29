@@ -1,0 +1,16 @@
+node_modules/
+# dist/*.js are committed so the Action, `npx` and the server image work from git.
+dist/*.map
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+out/
+
+# Private notes, never committed
+notes/
+
+# Local wrangler state and secrets
+.wrangler/
+.dev.vars

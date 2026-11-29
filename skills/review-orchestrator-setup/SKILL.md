@@ -1,0 +1,58 @@
+---
+name: review-orchestrator-setup
+description: Sets up review-orchestrator in a repository - writes a starter .review-policy.yaml and workflow with `init`, tailors the path rules to the repository's risk levels L0-L4, validates them, and dry-runs them on real pull requests before anything is enforced. Use when the user wants to add review-orchestrator, risk-based review routing, or a review-gate check to a repository, or asks to tune its .review-policy.yaml.
+---
+
+# Set up review-orchestrator
+
+Work in the user's repository checkout. Nothing here is gated until the user switches
+the policy to `mode: enforce`, so start in shadow mode and say so.
+
+`RO` below means the CLI: `npx -y github:shm11C3/review-orchestrator`.
+
+## Workflow
+
+1. **Ask only what you cannot detect.** These answers decide the files:
+   - which LLM runs triage on every PR: `none`, `anthropic`, or `openai-compatible`
+     (Cloudflare Workers AI, OpenAI, a local server);
+   - which LLM does the cheap `self` review: same choices;
+   - GitHub logins whose approval is required for critical (L4) changes.
+
+   Do not ask about CodeRabbit, lockfiles or Dependabot/Renovate; `init` detects them.
+
+2. **Generate the starter files:**
+   ```bash
+   RO init --triage <choice> --self <choice> --maintainer <login>
+   ```
+   It never overwrites existing files without `--force`.
+3. **Tailor the rules.** List the top-level directories and read enough to see where
+   risk lives, then edit `rules:` in `.review-policy.yaml`. Use the level guide in
+   [REFERENCE.md](REFERENCE.md). Keep `ci-and-release` and `policy-self` at L4.
+4. **Validate:** `RO validate --policy .review-policy.yaml`
+5. **Dry-run on real pull requests** (read-only, no LLM cost):
+   ```bash
+   RO explain --repo <owner>/<repo> --pr <n> --policy .review-policy.yaml --no-llm
+   RO replay --repo <owner>/<repo> --limit 30 --no-llm --policy .review-policy.yaml --out replay.jsonl
+   RO report --in replay.jsonl --policy .review-policy.yaml
+   ```
+   Pick a few PRs the user knows well (a docs fix, a core change, a CI change) and check
+   the levels look right. If not, adjust the rules and repeat.
+6. **Hand over.** Tell the user, without doing it for them:
+   - the repository secrets and variables `init` printed;
+   - to replace the action reference in the workflow with a pinned commit SHA;
+   - to commit both files to the default branch (the policy is read from the base
+     branch, so it applies to PRs opened after the merge).
+
+## Rules for the agent
+
+- Do not add secrets, change repository settings, or push. The user does those.
+- Do not add a checkout of the PR head to the workflow; it runs on
+  `pull_request_target` and is safe only because it never executes PR code.
+- Do not lower a `floor` or remove `require_human` without the user asking.
+- Do not move a downgrade class beyond `stage: shadow`; promotion is the user's call,
+  based on `RO report`.
+
+## Done when
+
+- `RO validate` passes and the dry-run levels match the user's expectations.
+- The user has the list of secrets/variables and knows the next step is to commit.

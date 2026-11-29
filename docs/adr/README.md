@@ -1,0 +1,16 @@
+# Architecture Decision Records
+
+決定の経緯を残す。新しい決定は、次の番号で追加する。決定を変えるときは、元のADRのステータスを更新し、新しいADRで理由を書く。
+
+| #                                                        | 決定                                                                           |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| [0001](0001-review-orchestration-not-a-reviewer.md)      | レビュアーではなく、レビューのオーケストレーターを作る                         |
+| [0002](0002-llm-raises-freely-lowers-with-evidence.md)   | LLMはリスクを自由に上げてよく、下げるには根拠か実績が必要                      |
+| [0003](0003-deterministic-evidence-backed-downgrades.md) | 根拠のある下げる判断は、LLMの出力に依存させない                                |
+| [0004](0004-safety-invariants.md)                        | 安全のための不変条件                                                           |
+| [0005](0005-decision-log-in-check-runs.md)               | 判断ログはCheck runに埋め込み、専用のストレージを持たない                      |
+| [0006](0006-tunable-triage-within-fixed-rules.md)        | トリアージの判断基準はリポジトリごとに調整できるが、決まった規則は変えられない |
+| [0007](0007-delivery-action-and-self-hosted-app.md)      | 提供形態は、GitHub Actionと、利用者が自分でホストするGitHub App                |
+| [0008](0008-approval-design.md)                          | 承認の設計（自己承認への対策）                                                 |
+| [0009](0009-toolchain.md)                                | ツールチェーンとリポジトリの運用                                               |
+| [0010](0010-license-apache-2.md)                         | ライセンスはApache License 2.0                                                 |

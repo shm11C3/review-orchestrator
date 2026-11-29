@@ -1,0 +1,240 @@
+# review-orchestrator (working name)
+
+English | [日本語](README.ja.md)
+
+> Prototype. Not released yet; interfaces and the policy format will change.
+
+A vendor-neutral control plane for code review. It decides, per pull request, **who
+needs to review it**: nobody (CI only), a cheap LLM reviewer, an external review service
+such as CodeRabbit, a maintainer, or a combination. It then gates the merge on that plan.
+
+It does not try to be a better reviewer. It spends review capacity where the risk is,
+and it measures whether it can safely hand more of that decision to AI.
+
+- Spec (Japanese): [docs/mvp-spec.md](docs/mvp-spec.md)
+- Design doc and decision records (Japanese): [docs/design.md](docs/design.md), [docs/adr](docs/adr/README.md)
+- Example policy and workflow for a fictional project: [examples/acme-bookmarks](examples/acme-bookmarks)
+
+## How a decision is made
+
+```mermaid
+flowchart TD
+    event["PR event"] --> context["Collect context through the API<br/>(the PR is never checked out)"]
+    context --> rules["Path rules<br/>rule level L0–L4, floor, require_human"]
+    rules --> triage["LLM triage<br/>proposed level"]
+    rules --> checkers["Deterministic checkers<br/>(always run, independent of the LLM)"]
+    triage -- "higher" --> final["Final level"]
+    triage -- "same, lower, or failed" --> classes{"A downgrade class matches?"}
+    checkers --> classes
+    classes -- "no" --> keep["Keep the rule level"]
+    classes -- "yes" --> gate{"Trusted author,<br/>within floor and max_steps,<br/>stage allows it?"}
+    gate -- "no" --> keep
+    gate -- "shadow: record only" --> keep
+    gate -- "sampled / trusted" --> final
+    keep --> final
+    final --> strategy["Run the strategy for that level<br/>skip / review / cascade / fallback"]
+    strategy --> publish["review-gate check run + labels<br/>(decision embedded as JSON)"]
+```
+
+The rule that holds this together:
+
+**The LLM may raise the risk freely. It may lower it only with evidence that does not
+depend on the LLM, or with a track record.**
+
+A downgrade is applied only when all of these hold:
+
+1. a _downgrade class_ matches. There are two kinds:
+   - evidence classes (`requires: [lockfile_only]`, ...) match when every listed checker
+     passes on the diff. The LLM's output plays no part, so these downgrades are
+     **deterministic**: the same PR and policy always give the same level;
+   - the judgment class (`requires: []`) matches only when the LLM proposed a lower level.
+     It exists to measure the model's judgment before trusting it;
+2. the author is trusted (configured associations, or an allow-listed bot);
+3. the level stays at or above the rule's `floor` and drops at most `max_steps`;
+4. the class's **stage** allows it.
+
+An LLM proposal to raise the level always wins over a downgrade.
+
+Stages implement earned autonomy:
+
+| stage     | downgrade             | audit                                                               |
+| --------- | --------------------- | ------------------------------------------------------------------- |
+| `shadow`  | recorded, not applied | the original-level review runs anyway, which is the comparison data |
+| `sampled` | applied               | `sampled_rate` of PRs also get the original-level review            |
+| `trusted` | applied               | `trusted_rate` of PRs also get the original-level review            |
+
+Promotion is a human decision: `report` recommends it, and a maintainer changes the
+policy in a PR (which is itself L4). Demotion is automatic: a PR labelled `review-miss`
+together with `rv:class:<name>` demotes that class one stage, but never below `shadow`.
+
+Failures fail toward the rules, never toward "skip": a broken triage call, invalid output,
+or an error while counting misses keeps the rule level.
+
+### Tuning how the LLM judges risk
+
+Each repository can change how the model judges risk with `triage.prompt`:
+
+```yaml
+triage:
+  adapter: openai-compatible
+  # ...
+  prompt:
+    levels: # replace the description of individual levels
+      L3: "high; anything that touches billing or invoices."
+    instructions: | # add guidance
+      Changes to retry logic are at least L3.
+    instructions_path: .github/review-triage.md # longer guidance in a file
+```
+
+The guidance is inserted, fenced, between fixed rules that it cannot change: a raise
+always wins, a lower proposal is only recorded unless the policy allows it, text from the
+PR author is never instructions, and the output format is fixed. So guidance changes the
+model's judgment, but it cannot make a downgrade apply. The instructions file is read from
+the base branch, is part of the policy hash, and any PR that changes it is treated as L4.
+
+## Set up in a repository
+
+### 1. Zero config: one workflow file
+
+Add a workflow that uses the action. With no policy file in the repository, a built-in
+policy runs in shadow mode: every PR gets a `risk:L0`–`risk:L4` label and a neutral
+`review-gate` check explaining why. Nothing is gated and no LLM is called.
+
+```yaml
+# .github/workflows/review-orchestrator.yml
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+  issues: write
+jobs:
+  orchestrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: shm11C3/review-orchestrator@v0 # pin to a commit SHA
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+### 2. Generate a policy with `init`
+
+In a checkout of the repository:
+
+```bash
+npx -y github:shm11C3/review-orchestrator init \
+  --triage openai-compatible --self anthropic --maintainer <your-login>
+```
+
+`init` detects lockfiles, CodeRabbit and Dependabot/Renovate, writes
+`.review-policy.yaml` and the full workflow (both in shadow mode), never overwrites
+without `--force`, and prints the secrets and variables to add. Then edit the path rules
+for your repository and commit both files.
+
+### 3. Or let a coding agent do it
+
+- Claude Code: copy [`skills/review-orchestrator-setup`](skills/review-orchestrator-setup)
+  to `.claude/skills/` in your repository (or `~/.claude/skills/`) and ask Claude to set
+  up review-orchestrator. It runs `init`, tailors the rules to your directories, validates
+  them and dry-runs them on real PRs, then hands back the secrets to add.
+- Other agents: paste the prompt in [docs/setup-prompt.md](docs/setup-prompt.md).
+
+### Check a policy before committing it (read-only)
+
+```bash
+RO="npx -y github:shm11C3/review-orchestrator"
+$RO validate --policy .review-policy.yaml
+$RO explain --repo <owner>/<repo> --pr <n> --policy .review-policy.yaml --no-llm
+$RO replay --repo <owner>/<repo> --limit 50 --no-llm --policy .review-policy.yaml --out replay.jsonl
+$RO report --in replay.jsonl --policy .review-policy.yaml
+```
+
+`explain` and `replay` never write to GitHub and never trigger reviewers. They use
+`GITHUB_TOKEN`, or `gh auth token` if it is unset.
+
+### 4. Or run your own GitHub App
+
+The Action cannot receive clicks on check-run buttons or re-evaluate fork PRs when reviews
+arrive. For those, create your own GitHub App with `create-app` and run the server on
+Docker, any Node host or Cloudflare Workers. You host it; nobody else does. With it, a
+maintainer can approve a PR their own coding agent opened under their account by pressing
+**Approve** on the `review-gate` check, and the App can approve the PR once every
+requirement is met (`approval.bot`). See [docs/self-hosting.md](docs/self-hosting.md).
+
+### Moving to enforce
+
+In `mode: shadow` the check is always neutral and CodeRabbit keeps its own auto review;
+the orchestrator only observes it. Switch to `mode: enforce`, disable CodeRabbit's auto
+review, and make `review-gate` a required check once `report` supports it.
+
+The workflow uses `pull_request_target` so it works for forks. That is safe only because
+nothing from the PR is checked out or executed. The policy is always read from the base
+commit, so a PR cannot change the rules it is judged by.
+
+## Layout
+
+| path           | what                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------ |
+| `src/core`     | pure logic: levels, rules, level resolution, strategy and gate, decision log, report |
+| `src/policy`   | policy schema (valibot) and loading                                                  |
+| `src/checkers` | deterministic evidence checkers                                                      |
+| `src/triage`   | LLM triage prompt and parsing                                                        |
+| `src/llm`      | provider-neutral JSON client: Anthropic SDK, OpenAI-compatible endpoints             |
+| `src/adapters` | reviewers: `self` (LLM review), `coderabbit`, human approval                         |
+| `src/github`   | GitHub port (interface) and the Octokit implementation                               |
+| `src/engine`   | decide → progress → publish                                                          |
+| `src/setup`    | `init`: repository detection, starter policy and workflow, the built-in policy       |
+| `src/server`   | self-hosted App server: webhooks, App auth, per-PR state and queue interface         |
+| `src/apps`     | entry points: Action, CLI, Node server, Cloudflare Worker                            |
+
+`src/core` has no I/O, so it can later run from a GitHub App or a Worker unchanged.
+
+## Development
+
+```bash
+npm run check   # typecheck, oxlint, oxfmt --check, vitest
+npm run build   # dist/action.js and dist/cli.js
+```
+
+`dist/action.js` and `dist/cli.js` are bundled with Rolldown and committed, so the action
+and `npx github:` work without a build step. CI fails if they are out of date, so run
+`npm run build` before committing source changes.
+
+The bundles are deliberately not minified. The action runs with the repository's token
+and API keys, so its committed code should stay readable and its diffs reviewable, and
+stack traces in bug reports should mean something. Minifying would roughly halve the
+size (gzip 534 KB → 311 KB for the action), which does not matter for an action.
+
+## Status against the MVP spec
+
+Implemented: M1–M4 of the spec (rules, check run and decision log, LLM triage with
+raise-anytime semantics plus deterministic evidence-backed downgrades, the six checkers, downgrade classes
+with shadow/sampled/trusted stages, deterministic audit sampling, miss candidates and
+automatic demotion, `replay` / `collect` / `report` / `explain`), the `self`, `coderabbit`
+and human adapters, `init` with a built-in zero-config policy, a setup skill, and 100
+tests including prompt-injection cases.
+
+Checked against a real repository (read-only, `--no-llm`): decisions for a CI change
+(L4 + maintainer), a core-logic refactor and a docs-only PR come out as intended. On that
+repository, 17 of the last 40 merged PRs carry CodeRabbit's rate-limit marker and 7 of
+those got no CodeRabbit review at all. The adapter now detects that marker.
+
+Not done yet:
+
+- Never run as an actual Action or App on a repository, and no real LLM calls made yet. The App server was run locally (Node and `wrangler dev`) with signed test webhooks.
+- CodeRabbit: whether a clean review (no findings) always produces a PR review, and how
+  it responds to `@coderabbitai review` while auto review is disabled, are unverified.
+- Re-evaluation for fork PRs on `pull_request_review` in the Action (read-only token); the self-hosted App does not have this limit.
+- `collect` only sees the decision for each PR's latest head commit.
+- Not published yet: `shm11C3/review-orchestrator` does not exist on GitHub, and there is no `v0` tag.
+
+## License
+
+[Apache License 2.0](LICENSE). Copyright 2026 shm11C3 and review-orchestrator contributors.
+Contributions are accepted under the same license (section 5 of the license). The bundles
+in `dist/` include third-party software listed with its licenses in
+[dist/THIRD_PARTY_LICENSES.txt](dist/THIRD_PARTY_LICENSES.txt).
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).

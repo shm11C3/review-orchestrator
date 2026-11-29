@@ -1,0 +1,98 @@
+import type { AuthorAssociation, ChangedFile } from "../core/types.js";
+
+export interface RepoRef {
+  owner: string;
+  repo: string;
+}
+
+export interface PullInfo {
+  number: number;
+  title: string;
+  body: string;
+  authorLogin: string;
+  authorType: string;
+  association: AuthorAssociation;
+  headSha: string;
+  headRepoFullName: string | null;
+  baseSha: string;
+  baseRef: string;
+  baseRepoFullName: string;
+  draft: boolean;
+  labels: string[];
+  state: "open" | "closed";
+  mergedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReviewInfo {
+  id: number;
+  userLogin: string;
+  state: string;
+  commitId: string | null;
+  submittedAt: string | null;
+}
+
+export interface CommentInfo {
+  userLogin: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface CheckRunInfo {
+  id: number;
+  summary: string | null;
+}
+
+export interface CheckRunAction {
+  /** At most 20 characters. */
+  label: string;
+  /** At most 40 characters. */
+  description: string;
+  /** At most 20 characters. */
+  identifier: string;
+}
+
+export interface CheckRunWrite {
+  id?: number;
+  headSha: string;
+  name: string;
+  status: "in_progress" | "completed";
+  conclusion?: "success" | "neutral" | "action_required" | "failure";
+  title: string;
+  summary: string;
+  /** Buttons; only a GitHub App receives the clicks (spec §18.7). */
+  actions?: CheckRunAction[];
+}
+
+/**
+ * Everything the orchestrator needs from GitHub. Implemented with Octokit for real
+ * runs and with an in-memory fake for tests and dry runs.
+ */
+export interface GitHubPort {
+  getPull(r: RepoRef, number: number): Promise<PullInfo>;
+  listFiles(r: RepoRef, number: number): Promise<{ files: ChangedFile[]; truncated: boolean }>;
+  getFileText(r: RepoRef, path: string, ref: string): Promise<string | null>;
+  listReviews(r: RepoRef, number: number): Promise<ReviewInfo[]>;
+  countReviewComments(r: RepoRef, number: number, reviewId: number): Promise<number>;
+  listIssueComments(r: RepoRef, number: number, since?: string): Promise<CommentInfo[]>;
+  createIssueComment(r: RepoRef, number: number, body: string): Promise<void>;
+  addLabels(r: RepoRef, number: number, labels: string[]): Promise<void>;
+  removeLabel(r: RepoRef, number: number, label: string): Promise<void>;
+  findCheckRun(r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null>;
+  writeCheckRun(r: RepoRef, run: CheckRunWrite): Promise<number>;
+  /** Number of pull requests matching a search query. */
+  countPulls(query: string): Promise<number>;
+  /** "admin" | "maintain" | "write" | "triage" | "read" | "none". */
+  getPermission(r: RepoRef, login: string): Promise<string>;
+  createReview(
+    r: RepoRef,
+    number: number,
+    review: { event: "APPROVE"; body: string; commitId: string },
+  ): Promise<void>;
+  dismissReview(r: RepoRef, number: number, reviewId: number, message: string): Promise<void>;
+  listPullNumbers(
+    r: RepoRef,
+    opts: { state: "open" | "closed" | "all"; since?: string; limit: number },
+  ): Promise<number[]>;
+}

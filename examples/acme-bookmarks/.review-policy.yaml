@@ -1,0 +1,140 @@
+# Example policy for "Acme Bookmarks", a fictional self-hosted bookmark manager:
+# a TypeScript monorepo with a React web app, an API server, database migrations, an
+# auth package and infrastructure code. Adjust the paths to your own repository.
+#
+# apps/web/          React UI
+# apps/api/          API server
+# packages/db/       schema and migrations
+# packages/auth/     sessions, tokens, permissions
+# infra/             deployment (Terraform)
+#
+# The orchestrator reads this file from the base branch of each pull request.
+version: 1
+
+# shadow: the check run is always neutral and CodeRabbit keeps its own auto review, so
+# decisions are recorded for comparison without changing how PRs are merged.
+mode: shadow
+default_level: L2
+
+paths:
+  docs_paths: ["**/*.md", "docs/**", "apps/web/src/locales/**"]
+  test_paths: ["**/__tests__/**", "**/*.test.ts", "**/*.test.tsx", "e2e/**"]
+  lockfiles: ["pnpm-lock.yaml"]
+
+rules:
+  - name: docs
+    paths: ["**/*.md", "docs/**", "apps/web/src/locales/**"]
+    level: L0
+  # Per file the strictest matching rule wins, and files matching no rule get
+  # default_level (L2), so other application code stays at L2 without a rule of its own.
+  - name: web-ui
+    paths: ["apps/web/src/components/**", "apps/web/**/*.css"]
+    level: L1
+  - name: dependencies
+    paths: ["**/package.json", "pnpm-lock.yaml"]
+    level: L2
+  - name: api-core
+    paths: ["apps/api/src/**"]
+    level: L3
+    floor: L2
+  - name: database
+    paths: ["packages/db/migrations/**", "packages/db/schema.ts"]
+    level: L3
+    floor: L3
+  - name: security-and-release
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+      - "packages/auth/**"
+      - "infra/**"
+    level: L4
+    floor: L4
+    require_human: true
+  - name: policy-self
+    paths: [".review-policy.yaml", ".coderabbit.yaml"]
+    level: L4
+    floor: L4
+    require_human: true
+
+strategies:
+  L0: { type: skip }
+  L1: { type: review, reviewers: [self] }
+  L2:
+    type: cascade
+    reviewers: [self, coderabbit]
+    escalate_on: { min_severity: high }
+  L3: { type: review, reviewers: [coderabbit], fallback: self }
+  L4: { type: review, reviewers: [coderabbit], fallback: self, require_human: true }
+
+# Triage runs on every PR, so a cheap model is enough. Any OpenAI-compatible endpoint
+# works; for Cloudflare Workers AI the base URL is
+# https://api.cloudflare.com/client/v4/accounts/<account-id>/ai/v1
+triage:
+  adapter: openai-compatible
+  base_url: ${TRIAGE_BASE_URL}
+  model: ${TRIAGE_MODEL}
+  api_key_secret: TRIAGE_API_KEY
+  # How the model judges risk in this repository. This shapes its judgment only; it
+  # cannot make a downgrade apply (that still needs evidence or a stage).
+  prompt:
+    levels:
+      L3: "high; anything that touches bookmark import/export, sync, or the search index."
+    instructions: |
+      Changes to rate limiting or retry logic in apps/api are at least L3.
+      Snapshot updates under __snapshots__ alone are L1.
+    # Longer guidance can live in a file. It is read from the base branch like this
+    # policy, and changing it is treated as L4.
+    # instructions_path: .github/review-triage.md
+
+reviewers:
+  self:
+    adapter: anthropic
+    model: claude-opus-5-5
+    api_key_secret: ANTHROPIC_API_KEY
+  coderabbit:
+    adapter: coderabbit
+    trigger: comment
+    budget: { max_per_head: 1, debounce_seconds: 180 }
+  maintainers:
+    adapter: human
+    maintainers: ["<maintainer-login>"]
+
+downgrade:
+  max_steps: 1
+  small_diff_lines: 20
+  authors:
+    associations: [OWNER, MEMBER, COLLABORATOR]
+    bots: ["renovate[bot]", "dependabot[bot]"]
+  sampling:
+    sampled_rate: 0.3
+    trusted_rate: 0.05
+  miss_window_days: 30
+  classes:
+    - name: lockfile-update
+      requires: [lockfile_only]
+      allowed_levels: [L0, L1]
+      stage: shadow
+    - name: rename-only
+      requires: [rename_only]
+      allowed_levels: [L0, L1, L2]
+      stage: shadow
+    - name: whitespace
+      requires: [whitespace_only]
+      allowed_levels: [L0, L1, L2]
+      stage: shadow
+    - name: tests-small
+      requires: [test_only, small_diff]
+      allowed_levels: [L1, L2]
+      stage: shadow
+    # Lowering on the model's judgment alone. Recorded only, to measure whether the model
+    # can be trusted with this before giving it the authority.
+    - name: llm-judgment
+      requires: []
+      allowed_levels: [L1, L2]
+      stage: shadow
+
+# Approvals (spec §17). The Approve button needs the self-hosted GitHub App
+# (docs/self-hosting.md); with the Action only, keep human: [review].
+approval:
+  bot: off # when_gate_passes: approve as the orchestrator once every requirement is met
+  human: [review]

@@ -1,0 +1,82 @@
+import { readFileSync } from "node:fs";
+import * as core from "@actions/core";
+import { handlePullRequest } from "../../engine/handle.js";
+import { isPolicyProblem, reportPolicyError } from "../../engine/report-error.js";
+import { OctokitPort } from "../../github/octokit.js";
+
+const SUPPORTED = new Set([
+  "issue_comment",
+  "pull_request",
+  "pull_request_target",
+  "pull_request_review",
+  "workflow_dispatch",
+]);
+
+function prNumberFromEvent(name: string, payload: Record<string, unknown>): number | null {
+  if (name === "workflow_dispatch") {
+    const n = Number((payload.inputs as Record<string, unknown> | undefined)?.["pr-number"]);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  if (name === "issue_comment") {
+    // Only comments on pull requests; the approval itself is checked against the policy.
+    const issue = payload.issue as { number?: number; pull_request?: unknown } | undefined;
+    return issue?.pull_request && issue.number ? issue.number : null;
+  }
+  const pr = payload.pull_request as { number?: number } | undefined;
+  return pr?.number ?? null;
+}
+
+async function main(): Promise<void> {
+  const token = core.getInput("github-token", { required: true });
+  const policyPath = core.getInput("policy-path") || ".review-policy.yaml";
+  const dryRun = core.getBooleanInput("dry-run");
+  const builtinPolicyWhenMissing = core.getBooleanInput("builtin-policy-when-missing");
+  const eventName = process.env.GITHUB_EVENT_NAME ?? "";
+  const [owner, repoName] = (process.env.GITHUB_REPOSITORY ?? "").split("/");
+  if (!owner || !repoName) throw new Error("GITHUB_REPOSITORY is not set");
+  if (!SUPPORTED.has(eventName)) {
+    core.info(`event ${eventName} is not handled; nothing to do`);
+    return;
+  }
+  const payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8")) as Record<
+    string,
+    unknown
+  >;
+  const number = prNumberFromEvent(eventName, payload);
+  if (!number) {
+    core.info("no pull request number in the event; nothing to do");
+    return;
+  }
+
+  const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
+  const repo = { owner, repo: repoName };
+  try {
+    const result = await handlePullRequest({
+      gh,
+      repo,
+      number,
+      env: process.env,
+      policyPath,
+      dryRun,
+      builtinPolicyWhenMissing,
+      // The Action acts as github-actions[bot]; `approval.bot` also needs the repository
+      // setting "Allow GitHub Actions to create and approve pull requests" (spec §17.2).
+      botLogin: "github-actions[bot]",
+      log: (m) => core.info(m),
+    });
+    const d = result.decision;
+    core.setOutput("level", d.resolution.finalLevel);
+    core.setOutput("gate", d.gate.enforcedConclusion);
+    core.setOutput("downgrade", d.resolution.downgrade.reason);
+    core.info(
+      `PR #${number}: ${d.rule.level} -> ${d.resolution.finalLevel} (${d.resolution.downgrade.reason}), gate ${d.gate.enforcedConclusion}${result.reused ? " [reused decision]" : ""}`,
+    );
+  } catch (e) {
+    if (isPolicyProblem(e)) await reportPolicyError(gh, repo, number, e);
+    throw e;
+  }
+}
+
+main().catch((e: unknown) => {
+  core.setFailed(e instanceof Error ? e.message : String(e));
+});

@@ -1,0 +1,7 @@
+review-orchestrator
+Copyright 2026 shm11C3 and review-orchestrator contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The bundles in dist/ include third-party software; their licenses and notices are in
+dist/THIRD_PARTY_LICENSES.txt.

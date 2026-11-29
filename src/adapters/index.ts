@@ -27,6 +27,7 @@ export function buildAdapters(
         break;
       case "anthropic":
       case "openai-compatible":
+      case "bedrock":
         try {
           out.set(name, new SelfReviewer(name, llmFactory(cfg), cfg.max_patch_chars));
         } catch (e) {

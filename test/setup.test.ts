@@ -18,7 +18,7 @@ const placeholders = (text: string) =>
   );
 
 describe("renderStarterPolicy", () => {
-  const llm: LlmChoice[] = ["none", "anthropic", "openai-compatible"];
+  const llm: LlmChoice[] = ["none", "anthropic", "openai-compatible", "bedrock"];
   for (const triage of llm) {
     for (const self of llm) {
       for (const coderabbit of [false, true]) {
@@ -57,10 +57,33 @@ describe("renderWorkflow", () => {
     expect(requiredEnv(o)).toEqual({
       secrets: ["TRIAGE_API_KEY", "ANTHROPIC_API_KEY"],
       variables: ["TRIAGE_BASE_URL", "TRIAGE_MODEL"],
+      oidc: false,
     });
     expect(wf).toContain("uses: acme/review-orchestrator@v0");
     expect(wf).toContain("ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}");
     expect(wf).toContain("TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}");
+    expect(wf).not.toContain("actions/checkout");
+  });
+});
+
+describe("renderWorkflow with Amazon Bedrock", () => {
+  const wf = renderWorkflow("acme/review-orchestrator@v0", { triage: "none", self: "bedrock" });
+
+  it("assumes the AWS role only in the environment-bound job, never on review events", () => {
+    expect(requiredEnv({ triage: "bedrock", self: "none" })).toEqual({
+      secrets: [],
+      variables: [],
+      oidc: true,
+    });
+    const orchestrate = wf.slice(wf.indexOf("  orchestrate:"), wf.indexOf("  reevaluate:"));
+    const reevaluate = wf.slice(wf.indexOf("  reevaluate:"));
+    expect(orchestrate).toContain("if: github.event_name != 'pull_request_review'");
+    expect(orchestrate).toContain("environment: review-orchestrator");
+    expect(orchestrate).toContain("id-token: write");
+    expect(orchestrate).toContain("aws-actions/configure-aws-credentials@");
+    expect(reevaluate).toContain("if: github.event_name == 'pull_request_review'");
+    expect(reevaluate).not.toContain("id-token");
+    expect(reevaluate).not.toContain("configure-aws-credentials");
     expect(wf).not.toContain("actions/checkout");
   });
 });

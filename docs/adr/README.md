@@ -14,3 +14,4 @@
 | [0008](0008-approval-design.md)                          | 承認の設計（自己承認への対策）                                                 |
 | [0009](0009-toolchain.md)                                | ツールチェーンとリポジトリの運用                                               |
 | [0010](0010-license-apache-2.md)                         | ライセンスはApache License 2.0                                                 |
+| [0011](0011-bedrock-through-oidc.md)                     | Amazon BedrockはGitHub OIDCで使い、AWSのロールはenvironmentで絞る              |

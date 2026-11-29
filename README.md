@@ -141,6 +141,13 @@ for your repository and commit both files.
   them and dry-runs them on real PRs, then hands back the secrets to add.
 - Other agents: paste the prompt in [docs/setup-prompt.md](docs/setup-prompt.md).
 
+### Claude on Amazon Bedrock
+
+`adapter: bedrock` calls Claude through your AWS account. In GitHub Actions the workflow
+assumes an IAM role through GitHub OIDC, so no AWS key is stored in GitHub:
+`init --self bedrock` writes the policy and the workflow. See
+[docs/bedrock.md](docs/bedrock.md).
+
 ### Check a policy before committing it (read-only)
 
 ```bash
@@ -175,19 +182,19 @@ commit, so a PR cannot change the rules it is judged by.
 
 ## Layout
 
-| path           | what                                                                                 |
-| -------------- | ------------------------------------------------------------------------------------ |
-| `src/core`     | pure logic: levels, rules, level resolution, strategy and gate, decision log, report |
-| `src/policy`   | policy schema (valibot) and loading                                                  |
-| `src/checkers` | deterministic evidence checkers                                                      |
-| `src/triage`   | LLM triage prompt and parsing                                                        |
-| `src/llm`      | provider-neutral JSON client: Anthropic SDK, OpenAI-compatible endpoints             |
-| `src/adapters` | reviewers: `self` (LLM review), `coderabbit`, human approval                         |
-| `src/github`   | GitHub port (interface) and the Octokit implementation                               |
-| `src/engine`   | decide → progress → publish                                                          |
-| `src/setup`    | `init`: repository detection, starter policy and workflow, the built-in policy       |
-| `src/server`   | self-hosted App server: webhooks, App auth, per-PR state and queue interface         |
-| `src/apps`     | entry points: Action, CLI, Node server, Cloudflare Worker                            |
+| path           | what                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------- |
+| `src/core`     | pure logic: levels, rules, level resolution, strategy and gate, decision log, report  |
+| `src/policy`   | policy schema (valibot) and loading                                                   |
+| `src/checkers` | deterministic evidence checkers                                                       |
+| `src/triage`   | LLM triage prompt and parsing                                                         |
+| `src/llm`      | provider-neutral JSON client: Claude API, Amazon Bedrock, OpenAI-compatible endpoints |
+| `src/adapters` | reviewers: `self` (LLM review), `coderabbit`, human approval                          |
+| `src/github`   | GitHub port (interface) and the Octokit implementation                                |
+| `src/engine`   | decide → progress → publish                                                           |
+| `src/setup`    | `init`: repository detection, starter policy and workflow, the built-in policy        |
+| `src/server`   | self-hosted App server: webhooks, App auth, per-PR state and queue interface          |
+| `src/apps`     | entry points: Action, CLI, Node server, Cloudflare Worker                             |
 
 `src/core` has no I/O, so it can later run from a GitHub App or a Worker unchanged.
 

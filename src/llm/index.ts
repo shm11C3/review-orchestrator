@@ -1,5 +1,6 @@
 import type { LlmConfig } from "../policy/schema.js";
 import { AnthropicClient } from "./anthropic.js";
+import { BedrockClient } from "./bedrock.js";
 import type { LlmClient } from "./client.js";
 import { OpenAiCompatibleClient } from "./openai-compatible.js";
 
@@ -12,6 +13,8 @@ export function createLlmClient(
       return new AnthropicClient(config, env);
     case "openai-compatible":
       return new OpenAiCompatibleClient(config, env);
+    case "bedrock":
+      return new BedrockClient(config, env);
   }
 }
 

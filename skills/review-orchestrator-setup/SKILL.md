@@ -13,7 +13,8 @@ the policy to `mode: enforce`, so start in shadow mode and say so.
 ## Workflow
 
 1. **Ask only what you cannot detect.** These answers decide the files:
-   - which LLM runs triage on every PR: `none`, `anthropic`, or `openai-compatible`
+   - which LLM runs triage on every PR: `none`, `anthropic`, `bedrock` (Claude on Amazon
+     Bedrock through GitHub OIDC, see docs/bedrock.md), or `openai-compatible`
      (Cloudflare Workers AI, OpenAI, a local server);
    - which LLM does the cheap `self` review: same choices;
    - GitHub logins whose approval is required for critical (L4) changes.

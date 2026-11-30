@@ -141,6 +141,13 @@ npx -y github:shm11C3/review-orchestrator init \
   調整し、検証と実際のPRでの試行まで行ってから、追加すべき Secrets を伝えます。
 - その他のエージェント: [docs/setup-prompt.md](docs/setup-prompt.md) のプロンプトを貼り付けます。
 
+### Amazon Bedrock で Claude を使う
+
+`adapter: bedrock` を使うと、自分の AWS アカウント経由で Claude を呼べます。GitHub Actions では、
+ワークフローが GitHub の OIDC で IAM ロールを引き受けるので、GitHub に AWS のキーを保存しません。
+`init --self bedrock` でポリシーとワークフローを生成できます。手順は
+[docs/bedrock.md](docs/bedrock.md) を参照してください。
+
 ### コミットする前にポリシーを確かめる（読み取り専用）
 
 ```bash
@@ -176,19 +183,19 @@ PRの内容をチェックアウトも実行もしないからです。ポリシ
 
 ## 構成
 
-| パス           | 内容                                                                            |
-| -------------- | ------------------------------------------------------------------------------- |
-| `src/core`     | 純粋なロジック: レベル、ルール、レベルの解決、戦略とゲート、判断ログ、レポート  |
-| `src/policy`   | ポリシーのスキーマ（valibot）と読み込み                                         |
-| `src/checkers` | 決定論的なchecker                                                               |
-| `src/triage`   | LLMトリアージのプロンプトと解析                                                 |
-| `src/llm`      | プロバイダに依存しないJSONクライアント: Anthropic SDK、OpenAI互換エンドポイント |
-| `src/adapters` | レビュアー: `self`（LLMレビュー）、`coderabbit`、メンテナ承認                   |
-| `src/github`   | GitHubのポート（インターフェース）とOctokitによる実装                           |
-| `src/engine`   | decide → progress → publish                                                     |
-| `src/setup`    | `init`: リポジトリの検出、スターターのポリシーとワークフロー、組み込みポリシー  |
-| `src/server`   | 自分でホストする App サーバー: Webhook、App の認証、PRごとの状態とキューの抽象  |
-| `src/apps`     | 入口: Action、CLI、Node サーバー、Cloudflare Worker                             |
+| パス           | 内容                                                                                         |
+| -------------- | -------------------------------------------------------------------------------------------- |
+| `src/core`     | 純粋なロジック: レベル、ルール、レベルの解決、戦略とゲート、判断ログ、レポート               |
+| `src/policy`   | ポリシーのスキーマ（valibot）と読み込み                                                      |
+| `src/checkers` | 決定論的なchecker                                                                            |
+| `src/triage`   | LLMトリアージのプロンプトと解析                                                              |
+| `src/llm`      | プロバイダに依存しないJSONクライアント: Claude API、Amazon Bedrock、OpenAI互換エンドポイント |
+| `src/adapters` | レビュアー: `self`（LLMレビュー）、`coderabbit`、メンテナ承認                                |
+| `src/github`   | GitHubのポート（インターフェース）とOctokitによる実装                                        |
+| `src/engine`   | decide → progress → publish                                                                  |
+| `src/setup`    | `init`: リポジトリの検出、スターターのポリシーとワークフロー、組み込みポリシー               |
+| `src/server`   | 自分でホストする App サーバー: Webhook、App の認証、PRごとの状態とキューの抽象               |
+| `src/apps`     | 入口: Action、CLI、Node サーバー、Cloudflare Worker                                          |
 
 `src/core` は入出力を持たないので、将来 GitHub App や Worker からもそのまま使えます。
 

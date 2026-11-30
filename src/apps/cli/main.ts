@@ -22,8 +22,8 @@ import {
 const USAGE = `review-orchestrator <command> [options]
 
 Commands:
-  init     [--dir <path>] [--triage none|anthropic|openai-compatible]
-           [--self none|anthropic|openai-compatible] [--coderabbit auto|yes|no]
+  init     [--dir <path>] [--triage none|anthropic|openai-compatible|bedrock]
+           [--self none|anthropic|openai-compatible|bedrock] [--coderabbit auto|yes|no]
            [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
       Write a starter .review-policy.yaml and workflow into a repository checkout.
   create-app --webhook-url <url> [--name <name>] [--org <org>] [--out <file>] [--force]
@@ -94,8 +94,8 @@ const log = (m: string) => console.error(`[review-orchestrator] ${m}`);
 
 function llmChoice(v: string | undefined, name: string): LlmChoice {
   const c = v ?? "none";
-  if (c !== "none" && c !== "anthropic" && c !== "openai-compatible") {
-    throw new Error(`--${name} must be none, anthropic or openai-compatible`);
+  if (c !== "none" && c !== "anthropic" && c !== "openai-compatible" && c !== "bedrock") {
+    throw new Error(`--${name} must be none, anthropic, openai-compatible or bedrock`);
   }
   return c;
 }
@@ -149,7 +149,7 @@ function initRepository(values: {
     console.log(`write  ${rel}`);
   }
 
-  const { secrets, variables } = requiredEnv(opts);
+  const { secrets, variables, oidc } = requiredEnv(opts);
   console.log("");
   console.log(
     `Detected: lockfiles ${found.lockfiles.join(", ") || "none"}; CodeRabbit ${found.coderabbit ? "yes" : "no"}; bots ${found.bots.join(", ") || "none"}`,
@@ -159,6 +159,11 @@ function initRepository(values: {
   ];
   if (secrets.length) steps.push(`Add repository secrets: ${secrets.join(", ")}`);
   if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
+  if (oidc) {
+    steps.push(
+      "Amazon Bedrock: create an IAM role trusted through GitHub OIDC, create the environment review-orchestrator (deployment branches: default branch), and set the variables AWS_ROLE_ARN and AWS_REGION there. See docs/bedrock.md.",
+    );
+  }
   steps.push(`Pin ${actionRef} in the workflow to a commit SHA once you have tried it.`);
   steps.push(
     "Commit both files to the default branch. The policy is read from the base branch, so it applies to pull requests opened after the merge.",
@@ -355,7 +360,9 @@ async function main(argv: string[]): Promise<void> {
         .split("\n")
         .filter((l) => l.trim())
         .map((l) => JSON.parse(l) as DecisionRecord);
-      const policy = policyText ? loadPolicy(policyText).policy : undefined;
+      const policy = policyText
+        ? loadPolicy(policyText, placeholderEnv(policyText, log)).policy
+        : undefined;
       const external = (values.external ?? "coderabbit").split(",").filter(Boolean);
       console.log(renderReport(buildReport(records, policy), external));
       return;

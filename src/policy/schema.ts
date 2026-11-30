@@ -64,7 +64,18 @@ const anthropicConfig = v.strictObject({
   max_patch_chars: v.optional(positiveInt, 200_000),
 });
 
-const llmConfig = v.variant("adapter", [openAiCompatibleConfig, anthropicConfig]);
+/** Claude on Amazon Bedrock. Credentials come from the environment (e.g. GitHub OIDC). */
+const bedrockConfig = v.strictObject({
+  adapter: v.literal("bedrock"),
+  /** Bedrock model id, e.g. "anthropic.claude-opus-5-5". */
+  model: nonEmpty,
+  /** AWS region; defaults to AWS_REGION / AWS_DEFAULT_REGION. */
+  region: v.optional(nonEmpty),
+  effort: v.optional(v.picklist(["low", "medium", "high", "xhigh", "max"])),
+  max_patch_chars: v.optional(positiveInt, 200_000),
+});
+
+const llmConfig = v.variant("adapter", [openAiCompatibleConfig, anthropicConfig, bedrockConfig]);
 export type LlmConfig = v.InferOutput<typeof llmConfig>;
 
 /**
@@ -94,12 +105,14 @@ export type TriagePrompt = v.InferOutput<typeof triagePromptSchema>;
 const triageConfig = v.variant("adapter", [
   v.strictObject({ ...openAiCompatibleConfig.entries, prompt: v.optional(triagePromptSchema) }),
   v.strictObject({ ...anthropicConfig.entries, prompt: v.optional(triagePromptSchema) }),
+  v.strictObject({ ...bedrockConfig.entries, prompt: v.optional(triagePromptSchema) }),
 ]);
 export type TriageConfig = v.InferOutput<typeof triageConfig>;
 
 const reviewerSchema = v.variant("adapter", [
   openAiCompatibleConfig,
   anthropicConfig,
+  bedrockConfig,
   v.strictObject({
     adapter: v.literal("coderabbit"),
     trigger: v.optional(v.picklist(["comment", "label"]), "comment"),

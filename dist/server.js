@@ -4066,13 +4066,20 @@ var OctokitPort = class {
 		}
 	}
 	async createReview(r, number, review) {
-		await this.octokit.pulls.createReview({
+		const { data } = await this.octokit.pulls.createReview({
 			...r,
 			pull_number: number,
 			event: review.event,
 			body: review.body,
-			commit_id: review.commitId
+			commit_id: review.commitId,
+			...review.comments && review.comments.length > 0 ? { comments: review.comments.map((c) => ({
+				path: c.path,
+				line: c.line,
+				side: "RIGHT",
+				body: c.body
+			})) } : {}
 		});
+		return data.id;
 	}
 	async dismissReview(r, number, reviewId, message) {
 		await this.octokit.pulls.dismissReview({
@@ -77712,6 +77719,31 @@ var CodeRabbitReviewer = class {
 	}
 };
 
+// src/core/diff.ts
+/**
+* Lines of the new file that a pull request review comment can be attached to: every
+* context and added line inside a hunk of a unified diff (GitHub rejects the whole review
+* when a comment points anywhere else). Removed lines have no new-side number.
+*/
+function commentableLines(patch) {
+	const lines = /* @__PURE__ */ new Set();
+	if (!patch) return lines;
+	let next = null;
+	for (const raw of patch.split("\n")) {
+		const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+		if (header) {
+			next = Number(header[1]);
+			continue;
+		}
+		if (next === null) continue;
+		if (raw.startsWith("+") || raw.startsWith(" ")) {
+			lines.add(next);
+			next++;
+		}
+	}
+	return lines;
+}
+
 // node_modules/picomatch/lib/constants.js
 var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const WIN_SLASH = "\\\\/";
@@ -79845,7 +79877,7 @@ function maxSeverity(findings) {
 	for (const f of findings) best = Math.max(best, SEVERITIES.indexOf(f.severity ?? "info"));
 	return best >= 0 ? SEVERITIES[best] : void 0;
 }
-function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = []) {
+function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = [], inlineCount = 0) {
 	const lines = [
 		`<!-- ${SELF_REVIEW_MARKER}:${reviewer}:${headSha} -->`,
 		`#### Automated review (\`${reviewer}\`, ${headSha.slice(0, 7)})`,
@@ -79853,11 +79885,14 @@ function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = 
 		summary.trim() || "_No summary._",
 		""
 	];
-	if (findings.length === 0) lines.push("No findings.");
-	else for (const f of findings) {
-		const loc = f.line ? `${f.path}:${f.line}` : f.path;
-		lines.push(`- **${f.severity}** \`${loc}\` – ${f.title}`);
-		if (f.body.trim()) lines.push(`  ${f.body.trim().replace(/\n/g, "\n  ")}`);
+	if (findings.length === 0) lines.push(inlineCount > 0 ? `${inlineCount} finding(s) are posted as inline comments on the diff.` : "No findings.");
+	else {
+		if (inlineCount > 0) lines.push(`${inlineCount} more finding(s) are posted as inline comments on the diff.`, "");
+		for (const f of findings) {
+			const loc = f.line ? `${f.path}:${f.line}` : f.path;
+			lines.push(`- **${f.severity}** \`${loc}\` – ${f.title}`);
+			if (f.body.trim()) lines.push(`  ${f.body.trim().replace(/\n/g, "\n  ")}`);
+		}
 	}
 	if (withheldPaths.length > 0) {
 		const shown = withheldPaths.slice(0, MAX_LISTED_WITHHELD).map((p) => `\`${p}\``);
@@ -79866,7 +79901,37 @@ function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = 
 	}
 	return lines.join("\n");
 }
-/** LLM review run inside the action; findings are posted as one PR comment. */
+/** One review thread's text for a finding. */
+function renderInlineFinding(f) {
+	return [`**${f.severity}** – ${f.title}`, f.body.trim()].filter(Boolean).join("\n\n");
+}
+/**
+* Split findings into those that can be review threads (a line inside a diff hunk of a file
+* the model was allowed to see) and the rest, which go in the review body.
+*/
+function splitFindings(findings, files, withheld) {
+	const lines = /* @__PURE__ */ new Map();
+	for (const f of files) if (!withheld.has(f.path)) lines.set(f.path, commentableLines(f.patch));
+	const inline = [];
+	const rest = [];
+	for (const f of findings) if (f.line !== void 0 && lines.get(f.path)?.has(f.line)) inline.push({
+		finding: f,
+		comment: {
+			path: f.path,
+			line: f.line,
+			body: renderInlineFinding(f)
+		}
+	});
+	else rest.push(f);
+	return {
+		inline,
+		rest
+	};
+}
+/**
+* LLM review run inside the action. Findings on lines of the diff become review threads;
+* the summary and every other finding go in the review body.
+*/
 var SelfReviewer = class {
 	id;
 	client;
@@ -79919,7 +79984,7 @@ var SelfReviewer = class {
 				title: f.title.slice(0, 200),
 				body: f.body.slice(0, 2e3)
 			}));
-			await run.gh.createIssueComment(run.repo, run.ctx.number, renderSelfReview(this.id, run.ctx.headSha, out.summary.slice(0, 2e3), findings, withheldPaths));
+			await this.publish(run, out.summary.slice(0, 2e3), findings, withheldPaths);
 			const sev = maxSeverity(findings);
 			return {
 				state: "completed",
@@ -79937,6 +80002,21 @@ var SelfReviewer = class {
 				note: e.message.slice(0, 200)
 			};
 		}
+	}
+	async publish(run, summary, findings, withheldPaths) {
+		const { inline, rest } = splitFindings(findings, run.ctx.files, new Set(withheldPaths));
+		try {
+			await run.gh.createReview(run.repo, run.ctx.number, {
+				event: "COMMENT",
+				body: renderSelfReview(this.id, run.ctx.headSha, summary, rest, withheldPaths, inline.length),
+				commitId: run.ctx.headSha,
+				comments: inline.map((i) => i.comment)
+			});
+			return;
+		} catch (e) {
+			run.log(`self review ${this.id}: posting as a review failed (${e.message}); falling back to a comment`);
+		}
+		await run.gh.createIssueComment(run.repo, run.ctx.number, renderSelfReview(this.id, run.ctx.headSha, summary, findings, withheldPaths));
 	}
 	async observe() {
 		return {};

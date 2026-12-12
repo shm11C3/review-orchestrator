@@ -33,6 +33,12 @@ export interface ReviewInfo {
   submittedAt: string | null;
 }
 
+export interface ReviewLineComment {
+  path: string;
+  line: number;
+  body: string;
+}
+
 export interface CommentInfo {
   userLogin: string;
   body: string;
@@ -87,11 +93,18 @@ export interface GitHubPort {
   countPulls(query: string): Promise<number>;
   /** "admin" | "maintain" | "write" | "triage" | "read" | "none". */
   getPermission(r: RepoRef, login: string): Promise<string>;
+  /** Submits a pull request review and returns its id. */
   createReview(
     r: RepoRef,
     number: number,
-    review: { event: "APPROVE"; body: string; commitId: string },
-  ): Promise<void>;
+    review: {
+      event: "APPROVE" | "COMMENT";
+      body: string;
+      commitId: string;
+      /** Line comments on the new side of the diff; every line must be inside a hunk. */
+      comments?: ReviewLineComment[];
+    },
+  ): Promise<number>;
   dismissReview(r: RepoRef, number: number, reviewId: number, message: string): Promise<void>;
   listPullNumbers(
     r: RepoRef,

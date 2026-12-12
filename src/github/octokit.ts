@@ -8,6 +8,7 @@ import type {
   PullInfo,
   RepoRef,
   ReviewInfo,
+  ReviewLineComment,
 } from "./port.js";
 
 /** GitHub caps the files endpoint at 3000 files. */
@@ -198,15 +199,31 @@ export class OctokitPort implements GitHubPort {
   async createReview(
     r: RepoRef,
     number: number,
-    review: { event: "APPROVE"; body: string; commitId: string },
-  ): Promise<void> {
-    await this.octokit.pulls.createReview({
+    review: {
+      event: "APPROVE" | "COMMENT";
+      body: string;
+      commitId: string;
+      comments?: ReviewLineComment[];
+    },
+  ): Promise<number> {
+    const { data } = await this.octokit.pulls.createReview({
       ...r,
       pull_number: number,
       event: review.event,
       body: review.body,
       commit_id: review.commitId,
+      ...(review.comments && review.comments.length > 0
+        ? {
+            comments: review.comments.map((c) => ({
+              path: c.path,
+              line: c.line,
+              side: "RIGHT" as const,
+              body: c.body,
+            })),
+          }
+        : {}),
     });
+    return data.id;
   }
 
   async dismissReview(r: RepoRef, number: number, reviewId: number, message: string) {

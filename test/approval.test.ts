@@ -110,6 +110,8 @@ const decision = (headSha: string, conclusion: "success" | "action_required") =>
     pr: 1,
     headSha,
     resolution: { finalLevel: "L2" },
+    strategyLevel: "L2",
+    rule: { matched: [], requireHuman: false },
     steps: [{ reviewer: "self", role: "primary", state: "completed" }],
     gate: { conclusion, humanRequired: false, humanApproved: false },
   }) as never;

@@ -15,8 +15,11 @@ export interface ButtonClick {
   at: string;
 }
 
-/** Rules whose changes must be approved by review or button, never by comment (§17.4). */
-const NO_COMMENT_APPROVAL_RULES = new Set([
+/**
+ * Rules whose changes must be approved by review or button, never by comment (§17.4). The bot
+ * never approves them either (ADR 0016).
+ */
+export const NO_COMMENT_APPROVAL_RULES = new Set([
   "policy-self",
   "triage-instructions",
   "reviewer-instructions",

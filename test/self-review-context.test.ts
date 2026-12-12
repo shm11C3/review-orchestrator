@@ -87,7 +87,7 @@ function engine(extra: string, llm: FakeLlm) {
 const both = () =>
   new FakeLlm({
     triage: { proposed_level: "L2", reasons: [], confidence: 0.5 },
-    review: { summary: "ok", findings: [] },
+    review: { summary: "ok", verdict: "approve", verdict_reason: "looks fine", findings: [] },
   });
 
 const hashFor = async (text: string) => {
@@ -155,7 +155,9 @@ function reviewRun(
     debounce: async () => "ready",
     log: () => {},
   };
-  const llm = new FakeLlm({ review: { summary: "ok", findings: [] } });
+  const llm = new FakeLlm({
+    review: { summary: "ok", verdict: "approve", verdict_reason: "looks fine", findings: [] },
+  });
   const reviewer = new SelfReviewer("self", llm, budget, exclude, options);
   return { rc, llm, fetched, reviewer };
 }

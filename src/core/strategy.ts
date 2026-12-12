@@ -111,6 +111,9 @@ export function advance(
   return { steps: next, toTrigger: [...new Set(toTrigger)].toSorted((a, b) => a - b) };
 }
 
+/** Gate reason when `approval.human` includes `merge` and a maintainer requirement applies. */
+export const AT_MERGE_REASON = "a maintainer decides at merge";
+
 export interface GateInput {
   level: Level;
   strategy: StrategyConfig;
@@ -122,6 +125,11 @@ export interface GateInput {
    * `blockingFinding`). The caller then requires maintainer approval for this head.
    */
   blockReason?: string;
+  /**
+   * `approval.human` includes `merge` and no other method has approved: the maintainer
+   * requirement is met by whoever merges, so it never holds the gate (ADR 0016).
+   */
+  humanAtMerge?: boolean;
   /** Why human approval is missing; defaults to a generic message. */
   humanReason?: string;
   approvals?: HumanApproval[];
@@ -172,17 +180,40 @@ export function evaluateGate(input: GateInput): GateState {
     }
   }
 
+  if (!pending) {
+    // The LLM reviewer's verdict (ADR 0016). Every completed step counts, so in a cascade a
+    // first reviewer that asked for changes holds the gate even if the deeper one approved.
+    // Audit steps only measure misses; a step without a verdict (CodeRabbit) never blocks here.
+    const asked = steps.filter(
+      (s) => s.role !== "audit" && s.state === "completed" && s.verdict === "request_changes",
+    );
+    if (asked.length > 0) {
+      blocked = true;
+      for (const s of asked) {
+        reasons.push(
+          `${s.reviewer} requested changes${s.verdictReason ? `: ${s.verdictReason}` : ""}`,
+        );
+      }
+    }
+  }
+
+  const atMerge = Boolean(input.humanAtMerge) && !input.humanApproved;
   if (input.blockReason) {
     if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
     else {
+      // With `merge` the hold stays (the human may still merge), but nobody is waited for.
       blocked = true;
       reasons.push(input.blockReason);
     }
   }
 
   if (input.humanRequired && !input.humanApproved) {
-    blocked = true;
-    reasons.push(input.humanReason ?? "maintainer approval required");
+    if (atMerge) {
+      reasons.push(AT_MERGE_REASON);
+    } else {
+      blocked = true;
+      reasons.push(input.humanReason ?? "maintainer approval required");
+    }
   }
 
   const enforced: Exclude<GateConclusion, "neutral"> = pending
@@ -199,6 +230,7 @@ export function evaluateGate(input: GateInput): GateState {
     humanRequired: input.humanRequired,
     humanApproved: input.humanApproved,
     ...(input.approvals?.length ? { approvals: input.approvals } : {}),
+    ...(atMerge ? { humanAtMerge: true } : {}),
   };
 }
 
@@ -213,9 +245,14 @@ export const BLOCK_ON_MARKER = "(block_on ";
  * CodeRabbit, whose output is not parsed for severity) and did not request changes never
  * blocks, however many findings it has.
  */
-export function blockingFinding(strategy: StrategyConfig, steps: ReviewStep[]): string | undefined {
+export function blockingFinding(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  atMerge = false,
+): string | undefined {
   if (strategy.type === "skip" || !strategy.block_on) return undefined;
   const min = strategy.block_on.min_severity;
+  const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
   const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
   const reasons: string[] = [];
 
@@ -227,18 +264,14 @@ export function blockingFinding(strategy: StrategyConfig, steps: ReviewStep[]): 
       severityAtLeast(b.maxSeverity as Severity, a.maxSeverity as Severity) ? b : a,
     ).maxSeverity as Severity;
     const names = hits.map((s) => s.reviewer).join(", ");
-    reasons.push(
-      `${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); a maintainer must approve`,
-    );
+    reasons.push(`${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); ${who}`);
   }
 
   if (strategy.block_on.change_requests) {
     const requested = counted.filter((s) => s.changesRequested);
     if (requested.length > 0) {
       const names = requested.map((s) => s.reviewer).join(", ");
-      reasons.push(
-        `${names} requested changes ${BLOCK_ON_MARKER}change_requests); a maintainer must approve`,
-      );
+      reasons.push(`${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`);
     }
   }
   return reasons.length > 0 ? reasons.join("; ") : undefined;

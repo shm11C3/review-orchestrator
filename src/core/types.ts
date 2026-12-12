@@ -118,6 +118,8 @@ export interface Resolution {
   downgrade: DowngradeOutcome;
 }
 
+export type ReviewVerdict = "approve" | "request_changes";
+
 export type StepRole = "primary" | "cascade" | "fallback" | "audit";
 export type StepState =
   | "planned"
@@ -139,6 +141,13 @@ export interface ReviewStep {
   severityUnknown?: boolean;
   /** True when the reviewer's GitHub review requested changes (state CHANGES_REQUESTED). */
   changesRequested?: boolean;
+  /**
+   * The LLM reviewer's own judgment of the change (ADR 0016). Absent for reviewers that give
+   * none (CodeRabbit) and for a step that did not complete.
+   */
+  verdict?: ReviewVerdict;
+  /** Short reason the reviewer gave for its verdict. Model output: untrusted text. */
+  verdictReason?: string;
   /** Observed only: the service runs on its own (shadow mode) and was not triggered. */
   passive?: boolean;
   note?: string;
@@ -162,6 +171,22 @@ export interface GateState {
   humanApproved: boolean;
   /** Approvals that satisfied the human requirement for this head commit. */
   approvals?: HumanApproval[];
+  /**
+   * `approval.human` includes `merge`: the maintainer requirement (`require_human`, a
+   * `block_on` hold) is satisfied by the human who merges, so the gate does not wait for an
+   * approval. Absent otherwise.
+   */
+  humanAtMerge?: boolean;
+}
+
+/** Appended to the decision when the pull request is merged (ADR 0016). */
+export interface MergeRecord {
+  by: string;
+  at: string;
+  /** The check run's conclusion when it was merged. */
+  gateConclusion: GateConclusion;
+  /** Each reviewer's verdict at that time; reviewers without a verdict are left out. */
+  verdicts: Record<string, ReviewVerdict>;
 }
 
 export interface Decision {
@@ -188,6 +213,8 @@ export interface Decision {
   steps: ReviewStep[];
   gate: GateState;
   missCandidate: boolean;
+  /** Set by the `closed` (merged) event; never by a review run. */
+  merge?: MergeRecord;
   decidedAt: string;
   updatedAt: string;
 }

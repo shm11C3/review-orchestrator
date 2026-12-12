@@ -24,6 +24,10 @@ export interface ReviewerQuality {
   severityUnknown: number;
   /** Decisions where block_on held the gate on a finding from this reviewer. */
   blockOnHolds: number;
+  /** Pull requests merged while this reviewer's verdict was request_changes. */
+  mergedWhileRequestedChanges: number;
+  /** Pull requests merged after this reviewer's verdict was approve. */
+  mergedAfterApproval: number;
   /** review-miss:candidate decisions, by the risk level the reviewer ran at. */
   candidatesByLevel: Record<Level, number>;
 }
@@ -90,6 +94,8 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
         maxSeverity: zeroSeverities(),
         severityUnknown: 0,
         blockOnHolds: 0,
+        mergedWhileRequestedChanges: 0,
+        mergedAfterApproval: 0,
         candidatesByLevel: zeroLevels(),
       };
       byName.set(name, q);
@@ -118,6 +124,10 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
     }
     if (candidate) for (const [name, level] of ran) ensure(name).candidatesByLevel[level]++;
     for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
+    for (const [name, v] of Object.entries(d.merge?.verdicts ?? {})) {
+      if (v === "request_changes") ensure(name).mergedWhileRequestedChanges++;
+      else if (v === "approve") ensure(name).mergedAfterApproval++;
+    }
   }
 
   // Agreement: one decision per PR head (the latest), a reviewer's worst completed step.
@@ -190,6 +200,11 @@ export function renderQuality(q: QualityReport): string[] {
     );
     const cands = LEVELS.map((l) => `${l} ${r.candidatesByLevel[l]}`).join(", ");
     out.push(`    block_on holds ${r.blockOnHolds}; review-miss:candidate by level: ${cands}`);
+    if (r.mergedAfterApproval > 0 || r.mergedWhileRequestedChanges > 0) {
+      out.push(
+        `    merged after approve ${r.mergedAfterApproval}, merged while it requested changes ${r.mergedWhileRequestedChanges}`,
+      );
+    }
   }
   out.push("");
   out.push(

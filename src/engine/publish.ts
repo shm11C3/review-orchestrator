@@ -1,5 +1,7 @@
+import { NO_COMMENT_APPROVAL_RULES } from "../adapters/human.js";
 import { checkTitle, renderSummary } from "../core/decision.js";
 import { LEVELS } from "../core/levels.js";
+import { strategyFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { CheckRunAction, GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
@@ -28,8 +30,30 @@ function needsApproveButton(decision: Decision, policy: Policy, available: boole
     available &&
     policy.approval.human.includes("button") &&
     decision.gate.humanRequired &&
-    !decision.gate.humanApproved
+    !decision.gate.humanApproved &&
+    !decision.gate.humanAtMerge
   );
+}
+
+/**
+ * Why the bot must not approve this decision even though the gate passes, or null. A change
+ * to the policy or to the reviewer/triage instructions is never bot-approved. A change that
+ * needs a maintainer that has not approved (`require_human`, or left to them at merge) is not either, unless
+ * `approval.bot_approves_require_human` says so: the bot must not stand in for the human.
+ */
+export function botApprovalExclusion(decision: Decision, policy: Policy): string | null {
+  if (decision.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))) {
+    return "changes the policy or a prompt";
+  }
+  const strategy = strategyFor(policy, decision.strategyLevel);
+  // A maintainer who already approved (review or button) is the human; the bot's approval
+  // then only carries that approval to branch protection, as before.
+  const needsHuman =
+    decision.gate.humanAtMerge === true ||
+    ((decision.rule.requireHuman || ("require_human" in strategy && strategy.require_human)) &&
+      !decision.gate.humanApproved);
+  if (needsHuman && !policy.approval.bot_approves_require_human) return "needs a maintainer";
+  return null;
 }
 
 function botApprovalBody(decision: Decision): string {
@@ -38,12 +62,16 @@ function botApprovalBody(decision: Decision): string {
     .filter((s) => s.role !== "audit" && s.state === "completed")
     .map((s) => s.reviewer);
   const humans = (g.approvals ?? []).map((a) => `@${a.by} (${a.method})`);
+  const verdicts = decision.steps
+    .filter((s) => s.role !== "audit" && s.state === "completed" && s.verdict)
+    .map((s) => `${s.reviewer}: ${s.verdict}`);
   return [
     BOT_REVIEW_MARKER,
     `review-orchestrator: risk ${decision.resolution.finalLevel}, every requirement for this level is met.`,
     "",
     `- Reviews completed: ${reviewed.join(", ") || "none required"}`,
-    `- Maintainer approval: ${g.humanRequired ? humans.join(", ") || "required" : "not required"}`,
+    ...(verdicts.length > 0 ? [`- Verdicts: ${verdicts.join(", ")}`] : []),
+    `- Maintainer approval: ${g.humanRequired ? humans.join(", ") || (g.humanAtMerge ? "decided at merge" : "required") : "not required"}`,
     `- Commit: ${decision.headSha}`,
   ].join("\n");
 }
@@ -64,7 +92,8 @@ export async function syncBotApproval(
   const ours = (await gh.listReviews(repo, decision.pr)).filter(
     (r) => r.userLogin === botLogin && r.state === "APPROVED",
   );
-  const passing = decision.gate.conclusion === "success";
+  const passing =
+    decision.gate.conclusion === "success" && botApprovalExclusion(decision, policy) === null;
   for (const r of ours) {
     if (passing && r.commitId === decision.headSha) continue;
     try {

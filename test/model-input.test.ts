@@ -119,7 +119,10 @@ function run(ctx: ReturnType<typeof prContext>) {
   };
   return { rc, pr };
 }
-const review = () => new FakeLlm({ review: { summary: "ok", findings: [] } });
+const review = () =>
+  new FakeLlm({
+    review: { summary: "ok", verdict: "approve", verdict_reason: "looks fine", findings: [] },
+  });
 
 describe("SelfReviewer: withheld files", () => {
   it("does not call the LLM when every changed file is withheld, so a fallback can take over", async () => {

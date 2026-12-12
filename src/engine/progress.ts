@@ -90,12 +90,19 @@ export async function progress(
 
   // A serious finding (`block_on`) is cleared the same way as `require_human`: a maintainer
   // approves this head commit. A new commit gets a fresh review, so it clears naturally.
-  const blockReason = blockingFinding(strategy, steps);
+  // With `approval.human: [merge]` nobody is waited for: the maintainer who merges is the
+  // approval, so the gate only records that it is left to them (`humanAtMerge`).
+  const methods = run.policy.approval.human;
+  const atMerge = methods.includes("merge");
+  const blockReason = blockingFinding(strategy, steps, atMerge);
   const humanRequired =
     decision.rule.requireHuman ||
     Boolean("require_human" in strategy && strategy.require_human) ||
     blockReason !== undefined;
-  const human = humanRequired
+  // `merge` alone has nothing to look up; combined with other methods an explicit approval
+  // still counts (and then no longer waits for the merge).
+  const lookUp = humanRequired && methods.some((m) => m !== "merge");
+  const human = lookUp
     ? await evaluateHumanApproval({
         gh: run.gh,
         repo: run.repo,
@@ -114,6 +121,7 @@ export async function progress(
     steps,
     humanRequired,
     humanApproved: human.approved,
+    ...(atMerge && humanRequired ? { humanAtMerge: true } : {}),
     ...(blockReason ? { blockReason } : {}),
     approvals: human.approvals,
     ...(human.reason ? { humanReason: human.reason } : {}),

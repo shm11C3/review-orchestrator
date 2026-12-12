@@ -23,7 +23,9 @@ function setup(headSha: string, gh = new FakeGitHub(), botLogin?: string) {
     ...(botLogin ? { botLogin } : {}),
   };
   const logs: string[] = [];
-  const llm = new FakeLlm({ review: { summary: "s", findings: [finding] } });
+  const llm = new FakeLlm({
+    review: { summary: "s", verdict: "approve", verdict_reason: "looks fine", findings: [finding] },
+  });
   return { gh, pr, rc, logs, reviewer: new SelfReviewer("self", llm, 50_000) };
 }
 

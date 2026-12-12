@@ -96,6 +96,7 @@ function extractDecision(summary) {
 		return null;
 	}
 }
+const shortHash = (h) => h.replace(/^sha256:/, "").slice(0, 12);
 const esc = (s) => s.replace(/[<>|]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\n/g, " ");
 function checkTitle(d) {
 	const g = d.gate;
@@ -115,6 +116,8 @@ function renderSummary(d) {
 	}
 	lines.push("| | |");
 	lines.push("|---|---|");
+	lines.push(`| Base commit | \`${d.baseSha.slice(0, 7)}\` |`);
+	lines.push(`| Policy | \`${shortHash(d.policyHash)}\` (read from the base commit) |`);
 	lines.push(`| Rule level | ${d.rule.level} (floor ${d.rule.floor}) |`);
 	lines.push(`| Matched rules | ${d.rule.matched.join(", ") || "none"} |`);
 	lines.push(`| Triage | ${d.triage.ok ? d.triage.proposedLevel : `unavailable (${esc(d.triage.error ?? "not configured")})`} |`);
@@ -140,6 +143,10 @@ function renderSummary(d) {
 		lines.push("");
 		lines.push("</details>");
 		lines.push("");
+	}
+	if (d.policyDrift) {
+		const p = d.policyDrift;
+		lines.push(`> This PR was judged by the policy at its base commit (\`${d.baseSha.slice(0, 7)}\`, \`${shortHash(d.policyHash)}\`). \`${esc(p.branch)}\` now has a different policy (\`${p.sha.slice(0, 7)}\`, \`${shortHash(p.hash)}\`); update or rebase this branch to apply it.`, "");
 	}
 	lines.push(`**Gate:** ${d.gate.enforcedConclusion} – ${d.gate.reasons.map(esc).join("; ")}`);
 	if (d.missCandidate) lines.push("", "⚠️ Flagged `review-miss:candidate` for maintainer review.");
@@ -173,6 +180,353 @@ function shiftLevel(level, delta) {
 }
 function isLevel(value) {
 	return typeof value === "string" && LEVELS.includes(value);
+}
+
+// src/core/types.ts
+const STAGES = [
+	"off",
+	"shadow",
+	"sampled",
+	"trusted"
+];
+const SEVERITIES = [
+	"info",
+	"low",
+	"medium",
+	"high",
+	"critical"
+];
+function severityAtLeast(s, min) {
+	return SEVERITIES.indexOf(s) >= SEVERITIES.indexOf(min);
+}
+
+// src/core/strategy.ts
+function strategyFor(policy, level) {
+	const s = policy.strategies[level];
+	if (!s) throw new Error(`no strategy for ${level}`);
+	return s;
+}
+function step(reviewer, role) {
+	return {
+		reviewer,
+		role,
+		state: "planned"
+	};
+}
+/**
+* Initial review steps for a strategy. Cascade and fallback steps start dormant and are
+* only triggered by `advance`. Audit steps run the strategy of the pre-downgrade level.
+*/
+function planSteps(policy, level, auditLevel) {
+	const s = strategyFor(policy, level);
+	const steps = [];
+	if (s.type === "review") for (const r of s.reviewers) steps.push(step(r, "primary"));
+	else if (s.type === "cascade") s.reviewers.forEach((r, i) => {
+		steps.push(step(r, i === 0 ? "primary" : "cascade"));
+	});
+	if (s.type !== "skip" && s.fallback) steps.push(step(s.fallback, "fallback"));
+	if (auditLevel) {
+		const a = strategyFor(policy, auditLevel);
+		const auditReviewers = a.type === "skip" ? [] : a.reviewers;
+		const already = new Set(steps.filter((x) => x.role !== "fallback").map((x) => x.reviewer));
+		for (const r of auditReviewers) if (!already.has(r)) steps.push(step(r, "audit"));
+	}
+	return steps;
+}
+const isOpen = (s) => s.state === "planned" || s.state === "triggered";
+const isDead = (s) => s.state === "unavailable" || s.state === "failed";
+function escalates(s, min) {
+	if (isDead(s)) return true;
+	if (s.state !== "completed") return false;
+	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
+	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
+}
+/**
+* Move the plan forward: returns the updated steps and the indexes to trigger now.
+* Pure: the caller triggers the reviewers and writes their observations back.
+*/
+function advance(steps, strategy) {
+	const next = steps.map((s) => ({ ...s }));
+	const toTrigger = [];
+	next.forEach((s, i) => {
+		if (s.state === "planned" && (s.role === "primary" || s.role === "audit")) toTrigger.push(i);
+	});
+	if (strategy.type === "cascade") {
+		const chain = next.map((s, i) => ({
+			s,
+			i
+		})).filter(({ s }) => s.role === "primary" || s.role === "cascade");
+		for (let k = 0; k < chain.length - 1; k++) {
+			const cur = chain[k]?.s;
+			const nxt = chain[k + 1];
+			if (cur.state === "skipped") {
+				if (nxt.s.state === "planned") nxt.s.state = "skipped";
+				continue;
+			}
+			if (isOpen(cur)) break;
+			if (nxt.s.state !== "planned") continue;
+			if (escalates(cur, strategy.escalate_on.min_severity)) toTrigger.push(nxt.i);
+			else nxt.s.state = "skipped";
+		}
+	}
+	if (strategy.type !== "skip") {
+		const required = next.filter((s) => s.role === "primary" || s.role === "cascade");
+		const lastLive = required.toReversed().find((s) => s.state !== "skipped");
+		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
+		const fb = next[fallbackIdx];
+		if (fb && fb.state === "planned") {
+			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen)) toTrigger.push(fallbackIdx);
+			else if (!required.some(isOpen) && !required.some(isDead)) fb.state = "skipped";
+		}
+	}
+	return {
+		steps: next,
+		toTrigger: [...new Set(toTrigger)].toSorted((a, b) => a - b)
+	};
+}
+/**
+* Merge gate (spec §7.1). A fallback satisfies the requirement only below L3; at L3+
+* it leaves the gate at action_required so a maintainer decides.
+*/
+function evaluateGate(input) {
+	const { strategy, steps } = input;
+	const reasons = [];
+	let pending = false;
+	let blocked = false;
+	if (strategy.type !== "skip") {
+		const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
+		const fb = steps.find((s) => s.role === "fallback");
+		if (required.some(isOpen)) {
+			pending = true;
+			reasons.push("waiting for required reviewers");
+		} else {
+			const live = required.filter((s) => s.state !== "skipped");
+			const dead = strategy.type === "review" ? live.filter(isDead) : live.slice(-1).filter(isDead);
+			if (dead.length > 0) {
+				const names = dead.map((d) => d.reviewer).join(", ");
+				if (!fb) {
+					blocked = true;
+					reasons.push(`required reviewer unavailable (${names}) and no fallback configured`);
+				} else if (isOpen(fb)) {
+					pending = true;
+					reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
+				} else if (fb.state !== "completed") {
+					blocked = true;
+					reasons.push(`required reviewer and fallback both unavailable (${names}, ${fb.reviewer})`);
+				} else if (compareLevel(input.level, "L3") >= 0) {
+					blocked = true;
+					reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}; at ${input.level} this does not satisfy the required review`);
+				} else reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}`);
+			}
+		}
+	}
+	if (input.blockReason) {
+		if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
+		else {
+			blocked = true;
+			reasons.push(input.blockReason);
+		}
+	}
+	if (input.humanRequired && !input.humanApproved) {
+		blocked = true;
+		reasons.push(input.humanReason ?? "maintainer approval required");
+	}
+	const enforced = pending ? "pending" : blocked ? "action_required" : "success";
+	if (enforced === "success" && reasons.length === 0) reasons.push("all requirements met");
+	return {
+		conclusion: input.mode === "shadow" ? "neutral" : enforced,
+		enforcedConclusion: enforced,
+		reasons,
+		humanRequired: input.humanRequired,
+		humanApproved: input.humanApproved,
+		...input.approvals?.length ? { approvals: input.approvals } : {}
+	};
+}
+/** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
+const BLOCK_ON_MARKER = "(block_on ";
+/**
+* The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
+* primary, cascade and fallback steps count, and audit steps never block. A step blocks
+* when it reported a severity at or above the threshold, or (with `change_requests`) when
+* its review requested changes. A reviewer that cannot report severity (for example
+* CodeRabbit, whose output is not parsed for severity) and did not request changes never
+* blocks, however many findings it has.
+*/
+function blockingFinding(strategy, steps) {
+	if (strategy.type === "skip" || !strategy.block_on) return void 0;
+	const min = strategy.block_on.min_severity;
+	const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
+	const reasons = [];
+	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
+	if (hits.length > 0) {
+		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
+		const names = hits.map((s) => s.reviewer).join(", ");
+		reasons.push(`${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); a maintainer must approve`);
+	}
+	if (strategy.block_on.change_requests) {
+		const requested = counted.filter((s) => s.changesRequested);
+		if (requested.length > 0) {
+			const names = requested.map((s) => s.reviewer).join(", ");
+			reasons.push(`${names} requested changes ${BLOCK_ON_MARKER}change_requests); a maintainer must approve`);
+		}
+	}
+	return reasons.length > 0 ? reasons.join("; ") : void 0;
+}
+function foundSomething(s, min) {
+	if (s.state !== "completed") return false;
+	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
+	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
+}
+/**
+* Whether this decision should be flagged `review-miss:candidate` (spec §6.4):
+* - shadow: a reviewer that ran at the original level found something serious, so the
+*   downgrade would have skipped it;
+* - applied with audit: the audit reviewers found something serious.
+*/
+function isMissCandidate(downgradeReason, audit, steps) {
+	if (downgradeReason === "shadow") return steps.some((s) => s.role !== "audit" && foundSomething(s, "high"));
+	if (downgradeReason === "applied" && audit) return steps.some((s) => s.role === "audit" && foundSomething(s, "high"));
+	return false;
+}
+
+// src/core/reviewer-quality.ts
+/** A finding at or above this severity counts as "flagged" when comparing reviewers. */
+const FLAG_SEVERITY = "high";
+const zeroSeverities = () => Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
+const zeroLevels$1 = () => Object.fromEntries(LEVELS.map((l) => [l, 0]));
+/**
+* A reviewer that cannot report severity is "flagged" by any finding, since there is no
+* way to tell a serious one from a minor one; the report says so next to the pair table.
+*/
+function verdict(s) {
+	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, "high") ? "flagged" : "minor";
+	if ((s.findingsCount ?? 0) > 0) return s.severityUnknown ? "flagged" : "minor";
+	return "clean";
+}
+/** Reviewers named in a block_on reason produced by `blockingFinding`. */
+function blockOnReviewers(reasons) {
+	const out = [];
+	for (const r of reasons) {
+		const i = r.indexOf(` reported a `);
+		if (!r.includes("(block_on ") || i < 0) continue;
+		out.push(...r.slice(0, i).split(", "));
+	}
+	return out;
+}
+const WORSE = {
+	clean: 0,
+	minor: 1,
+	flagged: 2
+};
+function buildQuality(records) {
+	const byName = /* @__PURE__ */ new Map();
+	const ensure = (name) => {
+		let q = byName.get(name);
+		if (!q) {
+			q = {
+				name,
+				runs: 0,
+				completed: 0,
+				unavailable: 0,
+				failed: 0,
+				skipped: 0,
+				findings: 0,
+				clean: 0,
+				maxSeverity: zeroSeverities(),
+				severityUnknown: 0,
+				blockOnHolds: 0,
+				candidatesByLevel: zeroLevels$1()
+			};
+			byName.set(name, q);
+		}
+		return q;
+	};
+	for (const { decision: d, labels } of records) {
+		const candidate = d.missCandidate || labels.includes("review-miss:candidate");
+		const ran = /* @__PURE__ */ new Map();
+		for (const s of d.steps) {
+			const q = ensure(s.reviewer);
+			q.runs++;
+			if (s.state === "unavailable") q.unavailable++;
+			else if (s.state === "failed") q.failed++;
+			else if (s.state === "skipped") q.skipped++;
+			if (s.state !== "completed") continue;
+			q.completed++;
+			const level = s.role === "audit" ? d.rule.level : d.strategyLevel;
+			if (!ran.has(s.reviewer) || s.role === "audit") ran.set(s.reviewer, level);
+			q.findings += s.findingsCount ?? 0;
+			if (s.maxSeverity) q.maxSeverity[s.maxSeverity]++;
+			else if ((s.findingsCount ?? 0) > 0 && s.severityUnknown) q.severityUnknown++;
+			if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
+		}
+		if (candidate) for (const [name, level] of ran) ensure(name).candidatesByLevel[level]++;
+		for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
+	}
+	const latest = /* @__PURE__ */ new Map();
+	for (const r of records) {
+		const key = `${r.decision.repo}#${r.decision.pr}@${r.decision.headSha}`;
+		const prev = latest.get(key);
+		if (!prev || r.decision.updatedAt >= prev.decision.updatedAt) latest.set(key, r);
+	}
+	const pairs = /* @__PURE__ */ new Map();
+	for (const { decision: d } of latest.values()) {
+		const verdicts = /* @__PURE__ */ new Map();
+		for (const s of d.steps) {
+			if (s.state !== "completed") continue;
+			const v = verdict(s);
+			const prev = verdicts.get(s.reviewer);
+			if (!prev || WORSE[v] > WORSE[prev]) verdicts.set(s.reviewer, v);
+		}
+		const names = [...verdicts.keys()].toSorted();
+		for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
+			const a = names[i];
+			const b = names[j];
+			const va = verdicts.get(a);
+			const vb = verdicts.get(b);
+			const kind = va === "flagged" && vb === "flagged" ? "both_flagged" : va === "clean" && vb === "clean" ? "both_clean" : va === "flagged" !== (vb === "flagged") ? "disagree" : "other";
+			const key = `${a}\u0000${b}`;
+			let p = pairs.get(key);
+			if (!p) {
+				p = {
+					a,
+					b,
+					compared: 0,
+					counts: {
+						both_flagged: 0,
+						both_clean: 0,
+						disagree: 0,
+						other: 0
+					}
+				};
+				pairs.set(key, p);
+			}
+			p.compared++;
+			p.counts[kind]++;
+		}
+	}
+	return {
+		reviewers: [...byName.values()].toSorted((x, y) => x.name.localeCompare(y.name)),
+		pairs: [...pairs.values()]
+	};
+}
+function renderQuality(q) {
+	if (q.reviewers.length === 0) return [];
+	const out = [];
+	out.push("Reviewer quality (per reviewer, over all recorded steps):");
+	for (const r of q.reviewers) {
+		out.push(`  ${r.name}: runs ${r.runs}, completed ${r.completed}, unavailable ${r.unavailable}, failed ${r.failed}, skipped ${r.skipped}`);
+		const sev = SEVERITIES.toReversed().map((s) => `${s} ${r.maxSeverity[s]}`).join(", ");
+		out.push(`    findings ${r.findings}; max severity per run: clean ${r.clean}, ${sev}, severity unknown ${r.severityUnknown}`);
+		const cands = LEVELS.map((l) => `${l} ${r.candidatesByLevel[l]}`).join(", ");
+		out.push(`    block_on holds ${r.blockOnHolds}; review-miss:candidate by level: ${cands}`);
+	}
+	out.push("");
+	out.push(`Reviewer agreement (same PR and head, both completed; flagged = a ${FLAG_SEVERITY}+ finding, or any finding from a reviewer that cannot report severity):`);
+	if (q.pairs.length === 0) out.push("  no PR head has two completed reviewers");
+	for (const p of q.pairs) out.push(`  ${p.a} / ${p.b}: ${p.compared} compared, both flagged ${p.counts.both_flagged}, both clean ${p.counts.both_clean}, disagree ${p.counts.disagree}, other ${p.counts.other}`);
+	out.push("");
+	out.push("Cost is not estimated: decisions do not record token usage. Agreement is not accuracy; without a human verdict (review-miss labels) neither reviewer is ground truth.");
+	return out;
 }
 
 // src/core/report.ts
@@ -212,7 +566,8 @@ function buildReport(records, policy) {
 		triageFailures: 0,
 		downgradeReasons: {},
 		reviewerLoad: {},
-		classes: []
+		classes: [],
+		quality: buildQuality(records)
 	};
 	const classes = /* @__PURE__ */ new Map();
 	const ensure = (name) => {
@@ -292,6 +647,8 @@ function renderReport(r, reviewersOfInterest = []) {
 		out.push(`  ${name.padEnd(14)} ${load.primary} / ${load.cascade} / ${load.audit}${flag}`);
 	}
 	out.push("");
+	const quality = renderQuality(r.quality);
+	if (quality.length > 0) out.push(...quality, "");
 	out.push("Downgrade classes:");
 	for (const c of r.classes) {
 		out.push(`  ${c.name} [${c.configuredStage ?? "?"}] matched ${c.matched}, shadow ${c.shadow}, applied ${c.applied}, audits ${c.audits}, candidates ${c.candidates} (unresolved ${c.unresolvedCandidates}), confirmed misses ${c.confirmedMisses}`);
@@ -35043,6 +35400,22 @@ function federationConfig(env) {
 		}
 	};
 }
+/**
+* One SDK client per federation setting, shared by every reviewer and triage in the
+* process. Anthropic rejects a second exchange of the same GitHub OIDC token
+* (`jti_reused`), so separate clients, each with its own token cache, made every Claude
+* call after the first fail. A shared client exchanges once and reuses the access token.
+*/
+const federatedClients = /* @__PURE__ */ new Map();
+function federatedClient(config) {
+	const key = JSON.stringify(config);
+	let client = federatedClients.get(key);
+	if (!client) {
+		client = new Anthropic({ config });
+		federatedClients.set(key, client);
+	}
+	return client;
+}
 /** Claude via the official SDK, using structured outputs for schema-valid JSON. */
 var AnthropicClient = class {
 	id = "anthropic";
@@ -35056,7 +35429,7 @@ var AnthropicClient = class {
 			const federated = federationConfig(env);
 			if (!federated) throw new LlmError(`no Claude credential: set ${config.api_key_secret}, or the workload identity federation variables ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_IDENTITY_TOKEN (or ANTHROPIC_IDENTITY_TOKEN_FILE)`, "config");
 			try {
-				this.client = new Anthropic({ config: federated });
+				this.client = federatedClient(federated);
 			} catch (e) {
 				throw new LlmError(`Claude workload identity federation is misconfigured: ${e.message}`, "config");
 			}
@@ -73387,18 +73760,39 @@ var CodeRabbitReviewer = class {
 			triggeredAt: run.now().toISOString()
 		};
 	}
+	/** CodeRabbit's latest review that counts for this step, if any. */
+	async latestReview(run, step) {
+		const { gh, repo, ctx } = run;
+		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
+		return (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+	}
+	/**
+	* A completed step follows CodeRabbit's latest review on the head, so a change request
+	* submitted after an earlier comment-only review still reaches `block_on` (and a later
+	* approving or comment review clears it).
+	*/
+	async refresh(run, step) {
+		if (step.state !== "completed") return {};
+		const review = await this.latestReview(run, step);
+		if (!review) return {};
+		return {
+			findingsCount: await run.gh.countReviewComments(run.repo, run.ctx.number, review.id),
+			changesRequested: review.state === "CHANGES_REQUESTED"
+		};
+	}
 	async observe(run, step) {
 		const { gh, repo, ctx } = run;
 		if (step.state !== "triggered") return {};
 		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
-		const review = (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+		const review = await this.latestReview(run, step);
 		if (review) {
 			const count = await gh.countReviewComments(repo, ctx.number, review.id);
 			return {
 				state: "completed",
 				completedAt: review.submittedAt ?? run.now().toISOString(),
 				findingsCount: count,
-				severityUnknown: true
+				severityUnknown: true,
+				...review.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
 			};
 		}
 		if ((await gh.listIssueComments(repo, ctx.number, step.passive ? void 0 : since)).some((c) => c.userLogin === this.config.bot_login && c.body.includes("rate limited by coderabbit.ai"))) return {
@@ -75385,24 +75779,6 @@ function matchesAny(path, patterns) {
 /** Paths a change touches, including the old path of a rename. */
 function pathsOf(file) {
 	return file.previousPath && file.previousPath !== file.path ? [file.path, file.previousPath] : [file.path];
-}
-
-// src/core/types.ts
-const STAGES = [
-	"off",
-	"shadow",
-	"sampled",
-	"trusted"
-];
-const SEVERITIES = [
-	"info",
-	"low",
-	"medium",
-	"high",
-	"critical"
-];
-function severityAtLeast(s, min) {
-	return SEVERITIES.indexOf(s) >= SEVERITIES.indexOf(min);
 }
 
 // src/triage/index.ts
@@ -82516,9 +82892,15 @@ const ruleSchema = strictObject({
 });
 /**
 * With `block_on`, a completed review that reports a finding at or above `min_severity`
-* keeps the gate at action_required until a maintainer approves the head commit.
+* keeps the gate at action_required until a maintainer approves the head commit. With
+* `change_requests` (default true), a completed review whose GitHub state is
+* CHANGES_REQUESTED does the same; this is the only signal reviewers without severity
+* (CodeRabbit) give.
 */
-const blockOn = optional(strictObject({ min_severity: optional(severity, "high") }));
+const blockOn = optional(strictObject({
+	min_severity: optional(severity, "high"),
+	change_requests: optional(boolean(), true)
+}));
 const strategySchema = variant("type", [
 	strictObject({
 		type: literal("skip"),
@@ -82771,6 +83153,13 @@ function referencedEnv(text) {
 }
 function hashPolicyText(text) {
 	return `sha256:${createHash("sha256").update(text).digest("hex")}`;
+}
+/**
+* The hash recorded for a policy: the policy text, plus the triage instructions file it
+* refers to (read from the same commit), so changing either recomputes decisions.
+*/
+function policyHash(policyText, instructions) {
+	return hashPolicyText(instructions ? `${policyText}\u0000${instructions.path}\u0000${instructions.text}` : policyText);
 }
 /**
 * Parse and validate a policy file. `${VAR}` references are substituted from `env`
@@ -83324,179 +83713,6 @@ function evaluateRules(ctx, policy) {
 	};
 }
 
-// src/core/strategy.ts
-function strategyFor(policy, level) {
-	const s = policy.strategies[level];
-	if (!s) throw new Error(`no strategy for ${level}`);
-	return s;
-}
-function step(reviewer, role) {
-	return {
-		reviewer,
-		role,
-		state: "planned"
-	};
-}
-/**
-* Initial review steps for a strategy. Cascade and fallback steps start dormant and are
-* only triggered by `advance`. Audit steps run the strategy of the pre-downgrade level.
-*/
-function planSteps(policy, level, auditLevel) {
-	const s = strategyFor(policy, level);
-	const steps = [];
-	if (s.type === "review") for (const r of s.reviewers) steps.push(step(r, "primary"));
-	else if (s.type === "cascade") s.reviewers.forEach((r, i) => {
-		steps.push(step(r, i === 0 ? "primary" : "cascade"));
-	});
-	if (s.type !== "skip" && s.fallback) steps.push(step(s.fallback, "fallback"));
-	if (auditLevel) {
-		const a = strategyFor(policy, auditLevel);
-		const auditReviewers = a.type === "skip" ? [] : a.reviewers;
-		const already = new Set(steps.filter((x) => x.role !== "fallback").map((x) => x.reviewer));
-		for (const r of auditReviewers) if (!already.has(r)) steps.push(step(r, "audit"));
-	}
-	return steps;
-}
-const isOpen = (s) => s.state === "planned" || s.state === "triggered";
-const isDead = (s) => s.state === "unavailable" || s.state === "failed";
-function escalates(s, min) {
-	if (isDead(s)) return true;
-	if (s.state !== "completed") return false;
-	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
-	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
-}
-/**
-* Move the plan forward: returns the updated steps and the indexes to trigger now.
-* Pure: the caller triggers the reviewers and writes their observations back.
-*/
-function advance(steps, strategy) {
-	const next = steps.map((s) => ({ ...s }));
-	const toTrigger = [];
-	next.forEach((s, i) => {
-		if (s.state === "planned" && (s.role === "primary" || s.role === "audit")) toTrigger.push(i);
-	});
-	if (strategy.type === "cascade") {
-		const chain = next.map((s, i) => ({
-			s,
-			i
-		})).filter(({ s }) => s.role === "primary" || s.role === "cascade");
-		for (let k = 0; k < chain.length - 1; k++) {
-			const cur = chain[k]?.s;
-			const nxt = chain[k + 1];
-			if (cur.state === "skipped") {
-				if (nxt.s.state === "planned") nxt.s.state = "skipped";
-				continue;
-			}
-			if (isOpen(cur)) break;
-			if (nxt.s.state !== "planned") continue;
-			if (escalates(cur, strategy.escalate_on.min_severity)) toTrigger.push(nxt.i);
-			else nxt.s.state = "skipped";
-		}
-	}
-	if (strategy.type !== "skip") {
-		const required = next.filter((s) => s.role === "primary" || s.role === "cascade");
-		const lastLive = required.toReversed().find((s) => s.state !== "skipped");
-		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
-		const fb = next[fallbackIdx];
-		if (fb && fb.state === "planned") {
-			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen)) toTrigger.push(fallbackIdx);
-			else if (!required.some(isOpen) && !required.some(isDead)) fb.state = "skipped";
-		}
-	}
-	return {
-		steps: next,
-		toTrigger: [...new Set(toTrigger)].toSorted((a, b) => a - b)
-	};
-}
-/**
-* Merge gate (spec §7.1). A fallback satisfies the requirement only below L3; at L3+
-* it leaves the gate at action_required so a maintainer decides.
-*/
-function evaluateGate(input) {
-	const { strategy, steps } = input;
-	const reasons = [];
-	let pending = false;
-	let blocked = false;
-	if (strategy.type !== "skip") {
-		const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
-		const fb = steps.find((s) => s.role === "fallback");
-		if (required.some(isOpen)) {
-			pending = true;
-			reasons.push("waiting for required reviewers");
-		} else {
-			const live = required.filter((s) => s.state !== "skipped");
-			const dead = strategy.type === "review" ? live.filter(isDead) : live.slice(-1).filter(isDead);
-			if (dead.length > 0) {
-				const names = dead.map((d) => d.reviewer).join(", ");
-				if (!fb) {
-					blocked = true;
-					reasons.push(`required reviewer unavailable (${names}) and no fallback configured`);
-				} else if (isOpen(fb)) {
-					pending = true;
-					reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
-				} else if (fb.state !== "completed") {
-					blocked = true;
-					reasons.push(`required reviewer and fallback both unavailable (${names}, ${fb.reviewer})`);
-				} else if (compareLevel(input.level, "L3") >= 0) {
-					blocked = true;
-					reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}; at ${input.level} this does not satisfy the required review`);
-				} else reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}`);
-			}
-		}
-	}
-	if (input.blockReason) {
-		if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
-		else {
-			blocked = true;
-			reasons.push(input.blockReason);
-		}
-	}
-	if (input.humanRequired && !input.humanApproved) {
-		blocked = true;
-		reasons.push(input.humanReason ?? "maintainer approval required");
-	}
-	const enforced = pending ? "pending" : blocked ? "action_required" : "success";
-	if (enforced === "success" && reasons.length === 0) reasons.push("all requirements met");
-	return {
-		conclusion: input.mode === "shadow" ? "neutral" : enforced,
-		enforcedConclusion: enforced,
-		reasons,
-		humanRequired: input.humanRequired,
-		humanApproved: input.humanApproved,
-		...input.approvals?.length ? { approvals: input.approvals } : {}
-	};
-}
-/**
-* The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
-* primary, cascade and fallback steps with a reported severity at or above the threshold
-* count: audit steps never block, and a reviewer that cannot report severity (for example
-* CodeRabbit, whose output is not parsed for severity) never blocks.
-*/
-function blockingFinding(strategy, steps) {
-	if (strategy.type === "skip" || !strategy.block_on) return void 0;
-	const min = strategy.block_on.min_severity;
-	const hits = steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
-	if (hits.length === 0) return void 0;
-	const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
-	return `${hits.map((s) => s.reviewer).join(", ")} reported a ${worst} finding (block_on ${min}); a maintainer must approve`;
-}
-function foundSomething(s, min) {
-	if (s.state !== "completed") return false;
-	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
-	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
-}
-/**
-* Whether this decision should be flagged `review-miss:candidate` (spec §6.4):
-* - shadow: a reviewer that ran at the original level found something serious, so the
-*   downgrade would have skipped it;
-* - applied with audit: the audit reviewers found something serious.
-*/
-function isMissCandidate(downgradeReason, audit, steps) {
-	if (downgradeReason === "shadow") return steps.some((s) => s.role !== "audit" && foundSomething(s, "high"));
-	if (downgradeReason === "applied" && audit) return steps.some((s) => s.role === "audit" && foundSomething(s, "high"));
-	return false;
-}
-
 // src/engine/decide.ts
 function missQuery(repo, className, since) {
 	const day = since.toISOString().slice(0, 10);
@@ -83584,6 +83800,42 @@ async function decide(opts) {
 		decidedAt: at,
 		updatedAt: at
 	};
+}
+
+// src/engine/policy-drift.ts
+/**
+* The policy is read from the PR's base commit, so a PR opened before a policy change is
+* still judged by the old one. Returns the default branch's policy when it differs, so the
+* check can say so. Costs one call when the base already is the default branch head, and
+* never fails the run: on any error the note is simply skipped.
+*/
+async function newerDefaultBranchPolicy(args) {
+	const { gh, repo, baseSha, policyPath, usedHash, env, log } = args;
+	try {
+		const head = await gh.getDefaultBranchHead(repo);
+		if (head.sha === baseSha) return void 0;
+		const text = await gh.getFileText(repo, policyPath, head.sha);
+		if (text === null) return void 0;
+		const instructionsPath = loadPolicy(text, env).policy.triage?.prompt?.instructions_path;
+		let instructions;
+		if (instructionsPath) {
+			const body = await gh.getFileText(repo, instructionsPath, head.sha);
+			if (body === null) return void 0;
+			instructions = {
+				path: instructionsPath,
+				text: body
+			};
+		}
+		const hash = policyHash(text, instructions);
+		return hash === usedHash ? void 0 : {
+			branch: head.branch,
+			sha: head.sha,
+			hash
+		};
+	} catch (e) {
+		log(`could not compare with the default branch policy: ${e.message}`);
+		return;
+	}
 }
 
 // src/adapters/human.ts
@@ -83687,6 +83939,18 @@ async function progress(decision, run, adapters) {
 	const strategy = strategyFor(run.policy, decision.strategyLevel);
 	let steps = decision.steps.map((s) => ({ ...s }));
 	const shadow = run.policy.mode === "shadow";
+	for (const [i, s] of steps.entries()) {
+		const adapter = adapters.get(s.reviewer);
+		if (s.state !== "completed" || !adapter?.refresh) continue;
+		try {
+			steps[i] = {
+				...s,
+				...await adapter.refresh(run, s)
+			};
+		} catch (e) {
+			run.log(`refresh ${s.reviewer} failed: ${e.message}`);
+		}
+	}
 	const deferred = /* @__PURE__ */ new Set();
 	if (!run.ctx.draft) for (let round = 0; round < MAX_ROUNDS; round++) {
 		for (const [i, s] of steps.entries()) {
@@ -83888,7 +84152,10 @@ async function handlePullRequest(opts) {
 		triageInstructions = text;
 		loaded = {
 			...loaded,
-			hash: hashPolicyText(`${fileText}\u0000${instructionsPath}\u0000${text}`)
+			hash: policyHash(fileText ?? BUILTIN_POLICY, {
+				path: instructionsPath,
+				text
+			})
 		};
 	}
 	const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
@@ -83924,9 +84191,20 @@ async function handlePullRequest(opts) {
 		...opts.botLogin ? { botLogin: opts.botLogin } : {}
 	};
 	const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log);
+	const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters);
+	const drift = opts.policyText === void 0 ? await newerDefaultBranchPolicy({
+		gh,
+		repo,
+		baseSha: ctx.baseSha,
+		policyPath,
+		usedHash: loaded.hash,
+		env: opts.env,
+		log
+	}) : void 0;
 	const updated = {
-		...await progress(decision, run, adapters),
-		policySource
+		...rest,
+		policySource,
+		...drift ? { policyDrift: drift } : {}
 	};
 	if (opts.dryRun) return {
 		decision: updated,
@@ -86762,6 +87040,17 @@ var OctokitPort = class {
 		return {
 			files,
 			truncated: files.length >= MAX_FILES
+		};
+	}
+	async getDefaultBranchHead(r) {
+		const { data: repo } = await this.octokit.repos.get({ ...r });
+		const { data } = await this.octokit.repos.getBranch({
+			...r,
+			branch: repo.default_branch
+		});
+		return {
+			branch: repo.default_branch,
+			sha: data.commit.sha
 		};
 	}
 	async getFileText(r, path, ref) {

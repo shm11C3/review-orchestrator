@@ -24,7 +24,7 @@
 
 ## 結果
 
-- 止める対象になるのは、重大度を報告するレビュアー（`self` のLLM）だけ。CodeRabbitのみの戦略に `block_on` を書いても、何も止めない。
+- 止める対象になるのは、重大度を報告するレビュアー（`self` のLLM）だけ。CodeRabbitのみの戦略に `block_on` を書いても、何も止めない。ただし、CodeRabbitのレビューの状態が `CHANGES_REQUESTED` のときは、重大度の解析なしに `change_requests`（既定は `true`）で止める（#11）。
 - `block_on` を使うには、承認できるメンテナ（`human` のレビュアー）の設定が必要。なければ、理由に「メンテナが設定されていない」と出て、止まったままになる。
 - ルールや戦略の `require_human` と同時に成立しても、承認は1回で両方を満たす。理由の行は別々に出る。
 - 初期設定（`init`）は、`self` のLLMレビュアーを使う戦略に `block_on: { min_severity: high }` を入れる。

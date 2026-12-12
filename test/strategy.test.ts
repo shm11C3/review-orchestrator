@@ -240,6 +240,47 @@ describe("block_on", () => {
     expect(blockingFinding(strategyOf(blocking), steps)).toBeUndefined();
   });
 
+  it("holds on a CodeRabbit review that requested changes, but not on findings alone", () => {
+    const strategy = strategyOf(blocking);
+    const requested = [
+      done("coderabbit", "primary", {
+        severityUnknown: true,
+        findingsCount: 4,
+        changesRequested: true,
+      }),
+      { reviewer: "self", role: "fallback", state: "skipped" } as ReviewStep,
+    ];
+    const reason = blockingFinding(strategy, requested);
+    expect(reason).toBe(
+      "coderabbit requested changes (block_on change_requests); a maintainer must approve",
+    );
+    expect(gateFor(strategy, requested, reason).enforcedConclusion).toBe("action_required");
+    expect(gateFor(strategy, requested, reason, true).enforcedConclusion).toBe("success");
+  });
+
+  it("ignores change requests when change_requests is false, on audit steps, and on unfinished steps", () => {
+    const off = strategyOf(
+      "{ type: review, reviewers: [coderabbit], block_on: { change_requests: false } }",
+    );
+    const cr = { severityUnknown: true, changesRequested: true };
+    expect(blockingFinding(off, [done("coderabbit", "primary", cr)])).toBeUndefined();
+    const on = strategyOf("{ type: review, reviewers: [self], block_on: {} }");
+    expect(blockingFinding(on, [done("coderabbit", "audit", cr)])).toBeUndefined();
+    expect(
+      blockingFinding(on, [done("coderabbit", "primary", { ...cr, state: "triggered" })]),
+    ).toBeUndefined();
+  });
+
+  it("reports a severity hit and a change request together", () => {
+    const strategy = strategyOf("{ type: cascade, reviewers: [self, coderabbit], block_on: {} }");
+    const reason = blockingFinding(strategy, [
+      done("self", "primary", { maxSeverity: "high" }),
+      done("coderabbit", "cascade", { severityUnknown: true, changesRequested: true }),
+    ]);
+    expect(reason).toContain("self reported a high finding");
+    expect(reason).toContain("coderabbit requested changes");
+  });
+
   it("blocks on a fallback's high finding but not on an audit step's", () => {
     const strategy = strategyOf(blocking);
     expect(

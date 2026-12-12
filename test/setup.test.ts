@@ -57,6 +57,8 @@ describe("renderWorkflow", () => {
     expect(requiredEnv(o)).toEqual({
       secrets: ["TRIAGE_API_KEY", "ANTHROPIC_API_KEY"],
       variables: ["TRIAGE_BASE_URL", "TRIAGE_MODEL"],
+      oidcVariables: [],
+      bedrock: false,
       oidc: false,
     });
     expect(wf).toContain("uses: acme/review-orchestrator@v0");
@@ -73,6 +75,8 @@ describe("renderWorkflow with Amazon Bedrock", () => {
     expect(requiredEnv({ triage: "bedrock", self: "none" })).toEqual({
       secrets: [],
       variables: [],
+      oidcVariables: [],
+      bedrock: true,
       oidc: true,
     });
     const orchestrate = wf.slice(wf.indexOf("  orchestrate:"), wf.indexOf("  reevaluate:"));
@@ -85,6 +89,69 @@ describe("renderWorkflow with Amazon Bedrock", () => {
     expect(reevaluate).not.toContain("id-token");
     expect(reevaluate).not.toContain("configure-aws-credentials");
     expect(wf).not.toContain("actions/checkout");
+  });
+});
+
+describe("renderWorkflow with Anthropic OIDC", () => {
+  const o = { triage: "none", self: "anthropic", anthropicAuth: "oidc" } as const;
+  const wf = renderWorkflow("acme/review-orchestrator@v0", o);
+  const orchestrate = wf.slice(wf.indexOf("  orchestrate:"), wf.indexOf("  reevaluate:"));
+  const reevaluate = wf.slice(wf.indexOf("  reevaluate:"));
+
+  it("gives the token and the federation IDs only to the environment-bound job", () => {
+    expect(requiredEnv(o)).toEqual({
+      secrets: [],
+      variables: [],
+      oidcVariables: ["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID"],
+      bedrock: false,
+      oidc: true,
+    });
+    expect(orchestrate).toContain("environment: review-orchestrator");
+    expect(orchestrate).toContain("id-token: write");
+    expect(orchestrate).toContain(
+      "ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}",
+    );
+    expect(orchestrate).toContain(
+      "ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}",
+    );
+    expect(orchestrate).not.toContain("configure-aws-credentials");
+    expect(reevaluate).not.toContain("id-token");
+    expect(reevaluate).not.toContain("environment:");
+    expect(reevaluate).not.toContain("ANTHROPIC_");
+    expect(wf).not.toContain("ANTHROPIC_API_KEY");
+    expect(wf).toContain("docs/anthropic-oidc.md");
+  });
+
+  it("writes a policy without an API key that still loads", () => {
+    const text = renderStarterPolicy({
+      mode: "shadow",
+      triage: "anthropic",
+      self: "anthropic",
+      anthropicAuth: "oidc",
+      coderabbit: false,
+      maintainers: [],
+      lockfiles: [],
+      bots: [],
+    });
+    expect(text).not.toContain("api_key_secret");
+    expect(loadPolicy(text, placeholders(text)).policy.triage?.adapter).toBe("anthropic");
+  });
+
+  it("keeps the API key mode unchanged and supports Bedrock alongside", () => {
+    const key = renderWorkflow("acme/review-orchestrator@v0", {
+      triage: "none",
+      self: "anthropic",
+    });
+    expect(key).toContain("ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}");
+    expect(key).not.toContain("id-token");
+    const both = renderWorkflow("acme/review-orchestrator@v0", {
+      triage: "bedrock",
+      self: "anthropic",
+      anthropicAuth: "oidc",
+    });
+    const job = both.slice(both.indexOf("  orchestrate:"), both.indexOf("  reevaluate:"));
+    expect(job).toContain("configure-aws-credentials");
+    expect(job).toContain("ANTHROPIC_FEDERATION_RULE_ID");
   });
 });
 

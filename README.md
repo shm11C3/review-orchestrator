@@ -159,6 +159,12 @@ assumes an IAM role through GitHub OIDC, so no AWS key is stored in GitHub:
 `init --self bedrock` writes the policy and the workflow. See
 [docs/bedrock.md](docs/bedrock.md).
 
+### Claude API through GitHub OIDC
+
+`adapter: anthropic` can use Anthropic workload identity federation instead of an API key,
+so no `ANTHROPIC_API_KEY` is stored in GitHub: `init --self anthropic --anthropic-auth oidc`
+writes the policy and the workflow. See [docs/anthropic-oidc.md](docs/anthropic-oidc.md).
+
 ### Check a policy before committing it (read-only)
 
 ```bash

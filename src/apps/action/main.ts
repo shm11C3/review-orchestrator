@@ -3,6 +3,7 @@ import * as core from "@actions/core";
 import { handlePullRequest } from "../../engine/handle.js";
 import { isPolicyProblem, reportPolicyError } from "../../engine/report-error.js";
 import { OctokitPort } from "../../github/octokit.js";
+import { provideAnthropicIdentityToken } from "./anthropic-oidc.js";
 
 const SUPPORTED = new Set([
   "issue_comment",
@@ -47,6 +48,8 @@ async function main(): Promise<void> {
     core.info("no pull request number in the event; nothing to do");
     return;
   }
+
+  await provideAnthropicIdentityToken(process.env);
 
   const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
   const repo = { owner, repo: repoName };

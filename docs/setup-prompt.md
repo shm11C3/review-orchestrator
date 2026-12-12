@@ -13,7 +13,8 @@ reviewers by risk (L0 trivial … L4 critical) and posts a `review-gate` check.
 The CLI is: npx -y github:shm11C3/review-orchestrator
 
 1. Ask me which LLM should run triage on every PR and which should do the cheap "self"
-   review (each: none, anthropic, or openai-compatible), and which GitHub logins must
+   review (each: none, anthropic, bedrock, or openai-compatible; for anthropic without a stored API key
+   add `--anthropic-auth oidc`, see docs/anthropic-oidc.md), and which GitHub logins must
    approve critical changes. Do not ask about anything you can detect from the files.
 2. Run: <cli> init --triage <choice> --self <choice> --maintainer <login>
 3. Look at the top-level directories and edit `rules:` in .review-policy.yaml so the

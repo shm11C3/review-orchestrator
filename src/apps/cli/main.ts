@@ -23,7 +23,8 @@ const USAGE = `review-orchestrator <command> [options]
 
 Commands:
   init     [--dir <path>] [--triage none|anthropic|openai-compatible|bedrock]
-           [--self none|anthropic|openai-compatible|bedrock] [--coderabbit auto|yes|no]
+           [--self none|anthropic|openai-compatible|bedrock] [--anthropic-auth key|oidc]
+           [--coderabbit auto|yes|no]
            [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
       Write a starter .review-policy.yaml and workflow into a repository checkout.
   create-app --webhook-url <url> [--name <name>] [--org <org>] [--out <file>] [--force]
@@ -104,6 +105,7 @@ function initRepository(values: {
   dir?: string;
   triage?: string;
   self?: string;
+  "anthropic-auth"?: string;
   coderabbit?: string;
   maintainer?: string[];
   mode?: string;
@@ -116,8 +118,13 @@ function initRepository(values: {
   if (!["auto", "yes", "no"].includes(cr)) throw new Error("--coderabbit must be auto, yes or no");
   const mode = values.mode ?? "shadow";
   if (mode !== "shadow" && mode !== "enforce") throw new Error("--mode must be shadow or enforce");
+  const anthropicAuth = values["anthropic-auth"] ?? "key";
+  if (anthropicAuth !== "key" && anthropicAuth !== "oidc") {
+    throw new Error("--anthropic-auth must be key or oidc");
+  }
   const opts = {
     mode,
+    anthropicAuth,
     triage: llmChoice(values.triage, "triage"),
     self: llmChoice(values.self, "self"),
     coderabbit: cr === "auto" ? found.coderabbit : cr === "yes",
@@ -149,7 +156,7 @@ function initRepository(values: {
     console.log(`write  ${rel}`);
   }
 
-  const { secrets, variables, oidc } = requiredEnv(opts);
+  const { secrets, variables, oidcVariables, bedrock } = requiredEnv(opts);
   console.log("");
   console.log(
     `Detected: lockfiles ${found.lockfiles.join(", ") || "none"}; CodeRabbit ${found.coderabbit ? "yes" : "no"}; bots ${found.bots.join(", ") || "none"}`,
@@ -159,7 +166,12 @@ function initRepository(values: {
   ];
   if (secrets.length) steps.push(`Add repository secrets: ${secrets.join(", ")}`);
   if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
-  if (oidc) {
+  if (oidcVariables.length) {
+    steps.push(
+      `Claude API through GitHub OIDC: create a workload identity federation rule in the Claude Console that trusts the environment review-orchestrator (deployment branches: default branch), and set the variables ${oidcVariables.join(", ")} there (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). See docs/anthropic-oidc.md.`,
+    );
+  }
+  if (bedrock) {
     steps.push(
       "Amazon Bedrock: create an IAM role trusted through GitHub OIDC, create the environment review-orchestrator (deployment branches: default branch), and set the variables AWS_ROLE_ARN and AWS_REGION there. See docs/bedrock.md.",
     );
@@ -190,6 +202,7 @@ async function main(argv: string[]): Promise<void> {
       dir: { type: "string" },
       triage: { type: "string" },
       self: { type: "string" },
+      "anthropic-auth": { type: "string" },
       coderabbit: { type: "string" },
       maintainer: { type: "string", multiple: true },
       mode: { type: "string" },

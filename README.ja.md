@@ -159,6 +159,13 @@ npx -y github:shm11C3/review-orchestrator init \
 `init --self bedrock` でポリシーとワークフローを生成できます。手順は
 [docs/bedrock.md](docs/bedrock.md) を参照してください。
 
+### GitHub OIDC で Claude API を使う
+
+`adapter: anthropic` は、API キーの代わりに Anthropic の Workload Identity Federation も使えます。
+GitHub に `ANTHROPIC_API_KEY` を保存しません。
+`init --self anthropic --anthropic-auth oidc` でポリシーとワークフローを生成できます。手順は
+[docs/anthropic-oidc.md](docs/anthropic-oidc.md) を参照してください。
+
 ### コミットする前にポリシーを確かめる（読み取り専用）
 
 ```bash

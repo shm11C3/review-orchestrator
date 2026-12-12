@@ -7527,7 +7527,7 @@ var init_abort = __esmMin((() => {}));
 
 // node_modules/@anthropic-ai/sdk/internal/utils/backoff.mjs
 /** True when `e` is an {@link APIError} whose HTTP status equals `code`. */
-function isStatus(e, code) {
+function isStatus$1(e, code) {
 	return e instanceof APIError && e.status === code;
 }
 /** True when `e` is an {@link APIError} with a 4xx status. */
@@ -7542,7 +7542,7 @@ function is4xx(e) {
 * with the rest of the SDK.
 */
 function isFatal4xx(e) {
-	return is4xx(e) && !isStatus(e, 408) && !isStatus(e, 409) && !isStatus(e, 429);
+	return is4xx(e) && !isStatus$1(e, 408) && !isStatus$1(e, 409) && !isStatus$1(e, 429);
 }
 /** Exponential backoff: `baseMs * 2 ** attempt`, clamped to `capMs`. */
 function backoff$1(attempt, baseMs, capMs) {
@@ -7781,7 +7781,7 @@ var init_poller$1 = __esmMin((() => {
 							if (__classPrivateFieldGet$4(this, _WorkPoller_autoStop, "f")) try {
 								await __classPrivateFieldGet$4(this, _WorkPoller_runnerClient, "f").beta.environments.work.stop(work.id, { environment_id: work.environment_id }, { headers: buildHeaders$1([__classPrivateFieldGet$4(this, _WorkPoller_requestOpts, "f")?.headers]) });
 							} catch (e) {
-								if (!isStatus(e, 409)) log.warn("stop failed", {
+								if (!isStatus$1(e, 409)) log.warn("stop failed", {
 									work_id: work.id,
 									error: String(e)
 								});
@@ -10575,7 +10575,7 @@ var init_memories$1 = __esmMin((() => {
 						view: "full"
 					});
 				} catch (e) {
-					if (isStatus(e, 404)) return;
+					if (isStatus$1(e, 404)) return;
 					__classPrivateFieldGet$4(this, _SessionMemoryStores_log, "f").warn("failed to fetch memory content", {
 						path: rel,
 						memory_store_id: store.memoryStoreId,
@@ -10639,9 +10639,9 @@ var init_memories$1 = __esmMin((() => {
 				store.sentShas.delete(rel);
 				return item.content_sha256;
 			} catch (e) {
-				if (existing && isStatus(e, 404)) return await __classPrivateFieldGet$4(this, _SessionMemoryStores_instances, "m", _SessionMemoryStores_upload).call(this, store, rel, localSha, void 0);
-				const permanent = e instanceof FileStoreError || isStatus(e, 400) || isStatus(e, 413);
-				if (existing && isStatus(e, 409)) __classPrivateFieldGet$4(this, _SessionMemoryStores_log, "f").warn("memory changed both locally and remotely; the upload was refused and the local edit loses", {
+				if (existing && isStatus$1(e, 404)) return await __classPrivateFieldGet$4(this, _SessionMemoryStores_instances, "m", _SessionMemoryStores_upload).call(this, store, rel, localSha, void 0);
+				const permanent = e instanceof FileStoreError || isStatus$1(e, 400) || isStatus$1(e, 413);
+				if (existing && isStatus$1(e, 409)) __classPrivateFieldGet$4(this, _SessionMemoryStores_log, "f").warn("memory changed both locally and remotely; the upload was refused and the local edit loses", {
 					path: rel,
 					memory_store_id: store.memoryStoreId
 				});
@@ -10702,8 +10702,8 @@ var init_memories$1 = __esmMin((() => {
 					expected_content_sha256: baseSha
 				});
 			} catch (e) {
-				if (isStatus(e, 404)) return void 0;
-				if (isStatus(e, 409) || isStatus(e, 412)) __classPrivateFieldGet$4(this, _SessionMemoryStores_log, "f").warn("memory deleted locally but changed remotely; keeping the remote version", {
+				if (isStatus$1(e, 404)) return void 0;
+				if (isStatus$1(e, 409) || isStatus$1(e, 412)) __classPrivateFieldGet$4(this, _SessionMemoryStores_log, "f").warn("memory deleted locally but changed remotely; keeping the remote version", {
 					path: rel,
 					memory_store_id: store.memoryStoreId
 				});
@@ -11671,7 +11671,7 @@ async function forceStop(client, work, log, requestOptions) {
 			headers: buildHeaders$1([requestOptions?.headers])
 		});
 	} catch (e) {
-		if (!isStatus(e, 409)) log.error("force-stop on exit failed", {
+		if (!isStatus$1(e, 409)) log.error("force-stop on exit failed", {
 			work_id: work.id,
 			error: String(e)
 		});
@@ -11738,7 +11738,7 @@ async function heartbeatLoop(client, work, lease, logger, requestOptions, onLeas
 			}
 		} catch (e) {
 			lease.signal.throwIfAborted();
-			if (isStatus(e, 412)) {
+			if (isStatus$1(e, 412)) {
 				const server = serverLeaseState(e);
 				logger.error("lease lost: heartbeat precondition failed", {
 					work_id: work.id,
@@ -87412,6 +87412,383 @@ var OctokitPort = class {
 	}
 };
 
+// src/setup/claude-oidc.ts
+const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
+const OIDC_SCOPE = "workspace:developer";
+const TOKEN_LIFETIME_SECONDS = 600;
+const WORKFLOW_FILE = "review-orchestrator.yml";
+const RULE_VARIABLE = "ANTHROPIC_FEDERATION_RULE_ID";
+const ORG_VARIABLE = "ANTHROPIC_ORGANIZATION_ID";
+const SAFE_NAME = /^[A-Za-z0-9_.-]+$/;
+const SAFE_BRANCH = /^[A-Za-z0-9_./-]+$/;
+/** Values go into a CEL string and a subject; refuse anything that could break out of them. */
+function validateSetupInput(i) {
+	for (const [what, value] of [
+		["owner", i.repo.owner],
+		["repository", i.repo.repo],
+		["environment", i.environment]
+	]) if (!SAFE_NAME.test(value)) throw new Error(`unsupported characters in the ${what} name`);
+	if (!SAFE_BRANCH.test(i.branch)) throw new Error("unsupported characters in the branch name");
+}
+/** A slug for Anthropic names: lowercase letters, digits and hyphens. */
+function slug(value) {
+	return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+}
+/** The federation rule of docs/anthropic-oidc.md step 2, for one repository. */
+function buildRuleSpec(i) {
+	validateSetupInput(i);
+	const { owner, repo } = i.repo;
+	const base = `${slug(`review-orchestrator-${owner}-${repo}`).slice(0, 48)}-${i.repoId}`;
+	return {
+		name: base,
+		serviceAccountName: base,
+		issuerUrl: GITHUB_OIDC_ISSUER,
+		subject: `repo:${owner}/${repo}:environment:${i.environment}`,
+		claims: {
+			repository_owner: owner,
+			repository: `${owner}/${repo}`,
+			repository_owner_id: String(i.ownerId),
+			repository_id: String(i.repoId)
+		},
+		condition: i.pinWorkflow ? `claims.workflow_ref == "${owner}/${repo}/.github/workflows/${WORKFLOW_FILE}@refs/heads/${i.branch}"` : null,
+		oauthScope: OIDC_SCOPE,
+		tokenLifetimeSeconds: 600
+	};
+}
+/** The rule as text: the Console values, and part of the dry-run output. */
+function renderRulePlan(rule, workspace) {
+	return [
+		`Claude federation rule "${rule.name}" (create, or update if it exists)`,
+		`  issuer              ${rule.issuerUrl} (created as "github-actions" if the organization has none)`,
+		`  subject (exact)     ${rule.subject}`,
+		...Object.entries(rule.claims).map(([k, v]) => `  claim ${k.padEnd(14)} ${v}`),
+		`  CEL condition       ${rule.condition ?? "(none)"}`,
+		"  audience            (default, https://api.anthropic.com)",
+		`  scope               ${rule.oauthScope}`,
+		`  token lifetime      ${rule.tokenLifetimeSeconds} seconds`,
+		`  workspace           ${workspace ?? "(the only workspace of the organization, or pass --workspace <id>)"}`,
+		`  service account     ${rule.serviceAccountName} (developer role; created if missing)`
+	].join("\n");
+}
+/** What would be created, as text: the dry-run output. */
+function renderPlan(i, rule, workspace) {
+	return [
+		`GitHub: ${i.repo.owner}/${i.repo.repo} (default branch ${i.branch})`,
+		`  environment ${i.environment}: deployment branches limited to ${i.branch} (selected branches; other branch policies are removed)`,
+		`  environment variable ${RULE_VARIABLE}: the id of the rule below`,
+		`  environment variable ${ORG_VARIABLE}: the id of your organization`,
+		"",
+		renderRulePlan(rule, workspace),
+		"",
+		"Nothing was changed. Run again with --apply to do this."
+	].join("\n");
+}
+/** The one workspace the rule covers: the requested one, or the organization's only one. */
+async function resolveWorkspace(api, requested) {
+	if (requested) return requested;
+	const all = await api.listWorkspaces();
+	if (all.length === 1 && all[0]) return all[0].id;
+	const choices = all.map((w) => `${w.id} (${w.name})`).join(", ") || "none found";
+	throw new Error(`the organization has ${all.length} workspaces; pass --workspace <id> to choose the one for reviews (${choices})`);
+}
+/** Makes the environment allow only `branch`, removing any other deployment branch policy. */
+async function restrictEnvironment(gh, i, log) {
+	const state = await gh.ensureEnvironment(i.repo, i.environment);
+	log(`environment ${i.environment}: ${state}`);
+	const policies = await gh.listBranchPolicies(i.repo, i.environment);
+	const wanted = policies.find((p) => p.type === "branch" && p.name === i.branch);
+	for (const p of policies) {
+		if (p === wanted) continue;
+		await gh.deleteBranchPolicy(i.repo, i.environment, p.id);
+		log(`environment ${i.environment}: removed deployment branch policy ${p.name}`);
+	}
+	if (!wanted) {
+		await gh.createBranchPolicy(i.repo, i.environment, i.branch);
+		log(`environment ${i.environment}: deployment branches limited to ${i.branch}`);
+	}
+}
+/** What the Console would need, when the rule could not be created through the API. */
+function consoleInstructions(i, rule, workspace) {
+	return [
+		"Create the rule by hand in the Claude Console (platform.claude.com/keys/workload-identity,",
+		"\"Connect workload\", \"GitHub Actions\", advanced match options) with these values, then set",
+		`${RULE_VARIABLE} and ${ORG_VARIABLE} in the environment ${i.environment}.`,
+		"See docs/anthropic-oidc.md.",
+		"",
+		renderRulePlan(rule, workspace)
+	].join("\n");
+}
+/**
+* Applies the setup. GitHub first (the environment must exist and be restricted before any
+* run could create it unrestricted), then the Claude rule, then the variables that need the
+* rule's id. A failure on the Claude side leaves the GitHub environment in place and says what
+* remains.
+*/
+async function applySetup(input, requestedWorkspace, gh, anthropic, log) {
+	const rule = buildRuleSpec(input);
+	await restrictEnvironment(gh, input, log);
+	let saved;
+	let organizationId;
+	let workspaceId;
+	try {
+		organizationId = await anthropic.organizationId();
+		workspaceId = await resolveWorkspace(anthropic, requestedWorkspace);
+		const issuer = await anthropic.ensureIssuer(rule.issuerUrl, "github-actions");
+		log(`issuer ${issuer.id}: ${issuer.created ? "created" : "found"}`);
+		const account = await anthropic.ensureServiceAccount(rule.serviceAccountName);
+		log(`service account ${account.id}: ${account.created ? "created" : "found"}`);
+		try {
+			await anthropic.addServiceAccountToWorkspace(account.id, workspaceId);
+		} catch (e) {
+			if (!await anthropic.isServiceAccountInWorkspace(account.id, workspaceId)) throw e;
+			log(`service account ${account.id}: already a member of workspace ${workspaceId}`);
+		}
+		saved = await anthropic.upsertRule({
+			spec: rule,
+			issuerId: issuer.id,
+			serviceAccountId: account.id,
+			workspaceId
+		});
+		log(`federation rule ${saved.id}: ${saved.created ? "created" : "updated"}`);
+	} catch (e) {
+		throw new Error(`the Claude side failed after the GitHub environment was set up: ${errorMessage(e)}\nCreating federation rules needs an OAuth token with the org:admin scope (\`ant auth login --scope org:admin\`, then export it as ANTHROPIC_AUTH_TOKEN); an API key or Admin API key is not accepted. Run the command again, or:
+
+` + consoleInstructions(input, rule, requestedWorkspace ?? null), { cause: e });
+	}
+	for (const [name, value] of [[RULE_VARIABLE, saved.id], [ORG_VARIABLE, organizationId]]) log(`environment variable ${name}: ${await gh.setVariable(input.repo, input.environment, name, value)}`);
+	return {
+		ruleId: saved.id,
+		organizationId,
+		workspaceId
+	};
+}
+function errorMessage(e) {
+	return e instanceof Error ? e.message : String(e);
+}
+
+// src/setup/claude-oidc-clients.ts
+init_sdk();
+const isStatus = (e, status) => typeof e === "object" && e !== null && e.status === status;
+var OctokitSetupPort = class {
+	octokit;
+	constructor(token, baseUrl) {
+		this.octokit = new Octokit({
+			auth: token,
+			...baseUrl ? { baseUrl } : {}
+		});
+	}
+	async getRepository(r) {
+		const { data } = await this.octokit.request("GET /repos/{owner}/{repo}", {
+			owner: r.owner,
+			repo: r.repo
+		});
+		return {
+			owner: data.owner.login,
+			name: data.name,
+			ownerId: Number(data.owner.id),
+			repoId: Number(data.id),
+			defaultBranch: data.default_branch
+		};
+	}
+	async ensureEnvironment(r, environment) {
+		let current = null;
+		try {
+			const { data } = await this.octokit.request("GET /repos/{owner}/{repo}/environments/{environment_name}", {
+				owner: r.owner,
+				repo: r.repo,
+				environment_name: environment
+			});
+			current = data;
+		} catch (e) {
+			if (!isStatus(e, 404)) throw e;
+		}
+		const policy = current?.deployment_branch_policy;
+		if (current && policy?.custom_branch_policies === true && policy.protected_branches === false) return "unchanged";
+		const wait = current?.protection_rules?.find((p) => p.type === "wait_timer");
+		const required = current?.protection_rules?.find((p) => p.type === "required_reviewers");
+		const reviewers = (required?.reviewers ?? []).flatMap((x) => x.reviewer?.id !== void 0 && (x.type === "User" || x.type === "Team") ? [{
+			type: x.type,
+			id: x.reviewer.id
+		}] : []);
+		await this.octokit.request("PUT /repos/{owner}/{repo}/environments/{environment_name}", {
+			owner: r.owner,
+			repo: r.repo,
+			environment_name: environment,
+			deployment_branch_policy: {
+				protected_branches: false,
+				custom_branch_policies: true
+			},
+			...wait?.wait_timer !== void 0 ? { wait_timer: wait.wait_timer } : {},
+			...reviewers.length ? {
+				reviewers,
+				prevent_self_review: required?.prevent_self_review ?? false
+			} : {}
+		});
+		return current ? "updated" : "created";
+	}
+	async listBranchPolicies(r, environment) {
+		return (await this.octokit.paginate("GET /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies", {
+			owner: r.owner,
+			repo: r.repo,
+			environment_name: environment,
+			per_page: 100
+		})).flatMap((p) => p.id !== void 0 && p.name !== void 0 ? [{
+			id: p.id,
+			name: p.name,
+			type: p.type ?? "branch"
+		}] : []);
+	}
+	async createBranchPolicy(r, environment, branch) {
+		await this.octokit.request("POST /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies", {
+			owner: r.owner,
+			repo: r.repo,
+			environment_name: environment,
+			name: branch,
+			type: "branch"
+		});
+	}
+	async deleteBranchPolicy(r, environment, id) {
+		await this.octokit.request("DELETE /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies/{branch_policy_id}", {
+			owner: r.owner,
+			repo: r.repo,
+			environment_name: environment,
+			branch_policy_id: id
+		});
+	}
+	async setVariable(r, environment, name, value) {
+		const route = {
+			owner: r.owner,
+			repo: r.repo,
+			environment_name: environment
+		};
+		try {
+			await this.octokit.request("PATCH /repos/{owner}/{repo}/environments/{environment_name}/variables/{name}", {
+				...route,
+				name,
+				value
+			});
+			return "updated";
+		} catch (e) {
+			if (!isStatus(e, 404)) throw e;
+		}
+		await this.octokit.request("POST /repos/{owner}/{repo}/environments/{environment_name}/variables", {
+			...route,
+			name,
+			value
+		});
+		return "created";
+	}
+};
+/**
+* The Admin API needs an OAuth token with the org:admin scope (not an API key). It comes
+* from `ant auth login --scope org:admin`, exported as ANTHROPIC_AUTH_TOKEN.
+*/
+function anthropicAdminClient(env) {
+	const authToken = env.ANTHROPIC_AUTH_TOKEN;
+	return new Anthropic(authToken ? { authToken } : {
+		apiKey: null,
+		authToken: null
+	});
+}
+var AnthropicSdkAdminPort = class {
+	client;
+	constructor(client) {
+		this.client = client;
+	}
+	get org() {
+		return this.client.beta.organization;
+	}
+	async organizationId() {
+		return (await this.org.retrieve()).id;
+	}
+	async listWorkspaces() {
+		const out = [];
+		for await (const w of this.org.workspaces.list({ include_default: true })) if (w.archived_at === null) out.push({
+			id: w.id,
+			name: w.name
+		});
+		return out;
+	}
+	async ensureIssuer(url, name) {
+		for await (const i of this.org.federation.issuers.list()) if (i.issuer_url.replace(/\/$/, "") === url) return {
+			id: i.id,
+			created: false
+		};
+		return {
+			id: (await this.org.federation.issuers.create({
+				issuer_url: url,
+				name,
+				jwks: { type: "discovery" }
+			})).id,
+			created: true
+		};
+	}
+	async ensureServiceAccount(name) {
+		for await (const a of this.org.serviceAccounts.list()) if (a.name === name) return {
+			id: a.id,
+			created: false
+		};
+		return {
+			id: (await this.org.serviceAccounts.create({
+				name,
+				description: "review-orchestrator reviews through GitHub OIDC",
+				organization_role: "developer"
+			})).id,
+			created: true
+		};
+	}
+	async addServiceAccountToWorkspace(serviceAccountId, workspaceId) {
+		await this.org.serviceAccounts.workspaces.add(serviceAccountId, {
+			workspace_id: workspaceId,
+			workspace_role: "workspace_developer"
+		});
+	}
+	async isServiceAccountInWorkspace(serviceAccountId, workspaceId) {
+		for await (const m of this.org.serviceAccounts.workspaces.list(serviceAccountId)) if (m.workspace_id === workspaceId) return true;
+		return false;
+	}
+	async upsertRule(args) {
+		const { spec } = args;
+		const match = {
+			subject_prefix: spec.subject,
+			claims: spec.claims,
+			...spec.condition ? { condition: spec.condition } : {}
+		};
+		const target = {
+			type: "service_account",
+			service_account_id: args.serviceAccountId
+		};
+		for await (const rule of this.org.federation.rules.list({ issuer_id: args.issuerId })) {
+			if (rule.name !== spec.name) continue;
+			const pinned = rule.match?.claims?.repository_id;
+			if (pinned !== void 0 && pinned !== spec.claims.repository_id) throw new Error(`federation rule ${rule.name} (${rule.id}) pins repository ${pinned}, not ${spec.claims.repository_id}; rename or archive it first`);
+			return {
+				id: (await this.org.federation.rules.update(rule.id, {
+					match,
+					target,
+					oauth_scope: spec.oauthScope,
+					token_lifetime_seconds: spec.tokenLifetimeSeconds,
+					workspace_id: args.workspaceId
+				})).id,
+				created: false
+			};
+		}
+		return {
+			id: (await this.org.federation.rules.create({
+				issuer_id: args.issuerId,
+				name: spec.name,
+				match,
+				target,
+				oauth_scope: spec.oauthScope,
+				token_lifetime_seconds: spec.tokenLifetimeSeconds,
+				workspace_id: args.workspaceId,
+				description: "review-orchestrator: GitHub environment subject, pinned by repository IDs"
+			})).id,
+			created: true
+		};
+	}
+};
+
 // src/setup/detect.ts
 const LOCKFILES = [
 	"package-lock.json",
@@ -87575,6 +87952,12 @@ Commands:
            [--coderabbit auto|yes|no]
            [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
       Write a starter .review-policy.yaml and workflow into a repository checkout.
+  setup-claude-oidc --repo <owner/name> [--environment review-orchestrator] [--branch <default>]
+           [--workspace <id>] [--no-workflow-ref] [--apply]
+      Claude API through GitHub OIDC: print (dry run, the default) or with --apply create the
+      GitHub environment limited to the default branch, its variables, and the Claude
+      federation rule. --apply needs a GitHub token with admin on the repository and an
+      org:admin token for Anthropic in ANTHROPIC_AUTH_TOKEN (\`ant auth login --scope org:admin\`).
   create-app --webhook-url <url> [--name <name>] [--org <org>] [--out <file>] [--force]
       Create your own GitHub App for the self-hosted server, in your browser, and save
       its credentials to a file only you can read (default .env.review-orchestrator).
@@ -87638,6 +88021,28 @@ function llmChoice(v, name) {
 	if (c !== "none" && c !== "anthropic" && c !== "openai-compatible" && c !== "bedrock") throw new Error(`--${name} must be none, anthropic, openai-compatible or bedrock`);
 	return c;
 }
+async function setupClaudeOidc(values) {
+	const gh = new OctokitSetupPort(token());
+	const facts = await gh.getRepository(repoArg(values.repo));
+	const input = {
+		repo: {
+			owner: facts.owner,
+			repo: facts.name
+		},
+		environment: values.environment ?? "review-orchestrator",
+		branch: values.branch ?? facts.defaultBranch,
+		ownerId: facts.ownerId,
+		repoId: facts.repoId,
+		pinWorkflow: !values["no-workflow-ref"]
+	};
+	const rule = buildRuleSpec(input);
+	if (!values.apply) {
+		console.log(renderPlan(input, rule, values.workspace ?? null));
+		return;
+	}
+	const result = await applySetup(input, values.workspace, gh, new AnthropicSdkAdminPort(anthropicAdminClient(process.env)), (m) => console.log(m));
+	console.log(`\nDone: rule ${result.ruleId} in organization ${result.organizationId}. Verify it from the real workflow (commit the workflow to ${input.branch} first):\n  gh workflow run review-orchestrator.yml -f check-claude-auth=true`);
+}
 function initRepository(values) {
 	const dir = values.dir ?? ".";
 	const found = detectRepository(dir);
@@ -87682,7 +88087,7 @@ function initRepository(values) {
 	const steps = ["Edit the rules in .review-policy.yaml to match where risk lives in this repository."];
 	if (secrets.length) steps.push(`Add repository secrets: ${secrets.join(", ")}`);
 	if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
-	if (oidcVariables.length) steps.push(`Claude API through GitHub OIDC: create a workload identity federation rule in the Claude Console that trusts the environment review-orchestrator (deployment branches: default branch), and set the variables ${oidcVariables.join(", ")} there (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). Verify it with: gh workflow run review-orchestrator.yml -f check-claude-auth=true. See docs/anthropic-oidc.md.`);
+	if (oidcVariables.length) steps.push(`Claude API through GitHub OIDC: run \`review-orchestrator setup-claude-oidc --repo <owner>/<repo>\` (add --apply to create it) to set up the environment review-orchestrator (deployment branches: default branch), the workload identity federation rule in the Claude Console and the variables ${oidcVariables.join(", ")}; or do it by hand (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). Verify it with: gh workflow run review-orchestrator.yml -f check-claude-auth=true. See docs/anthropic-oidc.md.`);
 	if (bedrock) steps.push("Amazon Bedrock: create an IAM role trusted through GitHub OIDC, create the environment review-orchestrator (deployment branches: default branch), and set the variables AWS_ROLE_ARN and AWS_REGION there. See docs/bedrock.md.");
 	steps.push(`Pin ${actionRef} in the workflow to a commit SHA once you have tried it.`);
 	steps.push("Commit both files to the default branch. The policy is read from the base branch, so it applies to pull requests opened after the merge.");
@@ -87719,6 +88124,17 @@ async function main(argv) {
 			mode: { type: "string" },
 			"action-ref": { type: "string" },
 			force: {
+				type: "boolean",
+				default: false
+			},
+			environment: { type: "string" },
+			branch: { type: "string" },
+			workspace: { type: "string" },
+			"no-workflow-ref": {
+				type: "boolean",
+				default: false
+			},
+			apply: {
 				type: "boolean",
 				default: false
 			},
@@ -87773,6 +88189,9 @@ async function main(argv) {
 			}), null, 2));
 			return;
 		}
+		case "setup-claude-oidc":
+			await setupClaudeOidc(values);
+			return;
 		case "init":
 			initRepository(values);
 			return;

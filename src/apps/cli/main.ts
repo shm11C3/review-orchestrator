@@ -9,11 +9,18 @@ import { CHECK_NAME } from "../../engine/publish.js";
 import { OctokitPort } from "../../github/octokit.js";
 import type { RepoRef } from "../../github/port.js";
 import { loadPolicy, referencedEnv } from "../../policy/load.js";
+import { applySetup, buildRuleSpec, renderPlan, type SetupInput } from "../../setup/claude-oidc.js";
+import {
+  AnthropicSdkAdminPort,
+  anthropicAdminClient,
+  OctokitSetupPort,
+} from "../../setup/claude-oidc-clients.js";
 import { detectRepository } from "../../setup/detect.js";
 import { appManifest, createAppInteractively } from "../../setup/github-app.js";
 import {
   DEFAULT_ACTION_REF,
   type LlmChoice,
+  OIDC_ENVIRONMENT,
   renderStarterPolicy,
   renderWorkflow,
   requiredEnv,
@@ -27,6 +34,12 @@ Commands:
            [--coderabbit auto|yes|no]
            [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
       Write a starter .review-policy.yaml and workflow into a repository checkout.
+  setup-claude-oidc --repo <owner/name> [--environment review-orchestrator] [--branch <default>]
+           [--workspace <id>] [--no-workflow-ref] [--apply]
+      Claude API through GitHub OIDC: print (dry run, the default) or with --apply create the
+      GitHub environment limited to the default branch, its variables, and the Claude
+      federation rule. --apply needs a GitHub token with admin on the repository and an
+      org:admin token for Anthropic in ANTHROPIC_AUTH_TOKEN (\`ant auth login --scope org:admin\`).
   create-app --webhook-url <url> [--name <name>] [--org <org>] [--out <file>] [--force]
       Create your own GitHub App for the self-hosted server, in your browser, and save
       its credentials to a file only you can read (default .env.review-orchestrator).
@@ -101,6 +114,43 @@ function llmChoice(v: string | undefined, name: string): LlmChoice {
   return c;
 }
 
+async function setupClaudeOidc(values: {
+  repo?: string;
+  environment?: string;
+  branch?: string;
+  workspace?: string;
+  "no-workflow-ref"?: boolean;
+  apply?: boolean;
+}): Promise<void> {
+  const gh = new OctokitSetupPort(token());
+  const facts = await gh.getRepository(repoArg(values.repo));
+  // Use GitHub's spelling: OIDC claims compare case-sensitively with what the user typed.
+  const repo = { owner: facts.owner, repo: facts.name };
+  const input: SetupInput = {
+    repo,
+    environment: values.environment ?? OIDC_ENVIRONMENT,
+    branch: values.branch ?? facts.defaultBranch,
+    ownerId: facts.ownerId,
+    repoId: facts.repoId,
+    pinWorkflow: !values["no-workflow-ref"],
+  };
+  const rule = buildRuleSpec(input);
+  if (!values.apply) {
+    console.log(renderPlan(input, rule, values.workspace ?? null));
+    return;
+  }
+  const result = await applySetup(
+    input,
+    values.workspace,
+    gh,
+    new AnthropicSdkAdminPort(anthropicAdminClient(process.env)),
+    (m) => console.log(m),
+  );
+  console.log(
+    `\nDone: rule ${result.ruleId} in organization ${result.organizationId}. Verify it from the real workflow (commit the workflow to ${input.branch} first):\n  gh workflow run review-orchestrator.yml -f check-claude-auth=true`,
+  );
+}
+
 function initRepository(values: {
   dir?: string;
   triage?: string;
@@ -168,7 +218,7 @@ function initRepository(values: {
   if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
   if (oidcVariables.length) {
     steps.push(
-      `Claude API through GitHub OIDC: create a workload identity federation rule in the Claude Console that trusts the environment review-orchestrator (deployment branches: default branch), and set the variables ${oidcVariables.join(", ")} there (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). Verify it with: gh workflow run review-orchestrator.yml -f check-claude-auth=true. See docs/anthropic-oidc.md.`,
+      `Claude API through GitHub OIDC: run \`review-orchestrator setup-claude-oidc --repo <owner>/<repo>\` (add --apply to create it) to set up the environment review-orchestrator (deployment branches: default branch), the workload identity federation rule in the Claude Console and the variables ${oidcVariables.join(", ")}; or do it by hand (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). Verify it with: gh workflow run review-orchestrator.yml -f check-claude-auth=true. See docs/anthropic-oidc.md.`,
     );
   }
   if (bedrock) {
@@ -208,6 +258,11 @@ async function main(argv: string[]): Promise<void> {
       mode: { type: "string" },
       "action-ref": { type: "string" },
       force: { type: "boolean", default: false },
+      environment: { type: "string" },
+      branch: { type: "string" },
+      workspace: { type: "string" },
+      "no-workflow-ref": { type: "boolean", default: false },
+      apply: { type: "boolean", default: false },
       "webhook-url": { type: "string" },
       name: { type: "string" },
       org: { type: "string" },
@@ -264,6 +319,10 @@ async function main(argv: string[]): Promise<void> {
           2,
         ),
       );
+      return;
+    }
+    case "setup-claude-oidc": {
+      await setupClaudeOidc(values);
       return;
     }
     case "init": {

@@ -172,7 +172,8 @@ npx -y github:shm11C3/review-orchestrator init \
 
 `adapter: anthropic` は、API キーの代わりに Anthropic の Workload Identity Federation も使えます。
 GitHub に `ANTHROPIC_API_KEY` を保存しません。
-`init --self anthropic --anthropic-auth oidc` でポリシーとワークフローを生成できます。設定と検証の手順は
+`init --self anthropic --anthropic-auth oidc` でポリシーとワークフローを生成し、`setup-claude-oidc --repo <owner>/<repo>` で
+GitHub の environment と Claude のフェデレーションルールを作れます（`--apply` を付けるまでは、作る内容を表示するだけです）。設定と検証の手順は
 [docs/anthropic-oidc.md](docs/anthropic-oidc.md)、完全な例は
 [examples/claude-api-oidc](examples/claude-api-oidc) を参照してください。
 

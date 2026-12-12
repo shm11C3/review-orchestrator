@@ -172,8 +172,9 @@ assumes an IAM role through GitHub OIDC, so no AWS key is stored in GitHub:
 
 `adapter: anthropic` can use Anthropic workload identity federation instead of an API key,
 so no `ANTHROPIC_API_KEY` is stored in GitHub: `init --self anthropic --anthropic-auth oidc`
-writes the policy and the workflow. Setup and verification steps are in
-[docs/anthropic-oidc.md](docs/anthropic-oidc.md); a complete example is in
+writes the policy and the workflow, and `setup-claude-oidc --repo <owner>/<repo>` creates the
+GitHub environment and the Claude federation rule (dry run unless you add `--apply`). Setup
+and verification steps are in [docs/anthropic-oidc.md](docs/anthropic-oidc.md); a complete example is in
 [examples/claude-api-oidc](examples/claude-api-oidc).
 
 ### Check a policy before committing it (read-only)

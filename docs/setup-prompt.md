@@ -14,7 +14,8 @@ The CLI is: npx -y github:shm11C3/review-orchestrator
 
 1. Ask me which LLM should run triage on every PR and which should do the cheap "self"
    review (each: none, anthropic, bedrock, or openai-compatible; for anthropic without a stored API key
-   add `--anthropic-auth oidc`, see docs/anthropic-oidc.md; verify it afterwards with
+   add `--anthropic-auth oidc`, see docs/anthropic-oidc.md; `setup-claude-oidc --repo <owner>/<repo>` prints the
+   GitHub environment and Claude rule it would create, and I run it with `--apply` myself; verify it afterwards with
    `gh workflow run review-orchestrator.yml -f check-claude-auth=true`), and which GitHub logins must
    approve critical changes. Do not ask about anything you can detect from the files.
 2. Run: <cli> init --triage <choice> --self <choice> --maintainer <login>

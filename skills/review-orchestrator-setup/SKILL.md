@@ -44,9 +44,11 @@ the policy to `mode: enforce`, so start in shadow mode and say so.
    the levels look right. If not, adjust the rules and repeat.
 6. **Hand over.** Tell the user, without doing it for them:
    - the repository secrets and variables `init` printed;
-   - for `--anthropic-auth oidc`: to create the `review-orchestrator` environment first, then
-     the Console rule (docs/anthropic-oidc.md), then run the `check-claude-auth` workflow to
-     verify it;
+   - for `--anthropic-auth oidc`: to run `setup-claude-oidc --repo <owner>/<repo>` (you may run
+     it without `--apply` to show the dry-run plan; `--apply` changes GitHub and Anthropic
+     settings and is theirs to run), or to create the `review-orchestrator` environment first and
+     then the Console rule by hand (docs/anthropic-oidc.md), then run the `check-claude-auth`
+     workflow to verify it;
    - to replace the action reference in the workflow with a pinned commit SHA;
    - to commit both files to the default branch (the policy is read from the base
      branch, so it applies to PRs opened after the merge).

@@ -16,7 +16,34 @@ then workload identity federation.
 
 Replace `<owner>`, `<repo>` and `<default-branch>` below with your own values.
 
-## 1. Create and restrict the GitHub environment first
+## Quick path: `setup-claude-oidc`
+
+Steps 1 to 3 can be done by one command, or by hand as written below. It prints what it
+would do by default:
+
+```bash
+npx -y github:shm11C3/review-orchestrator setup-claude-oidc --repo <owner>/<repo>
+```
+
+Check the output (the environment, the exact subject, the claims, the CEL condition), then
+add `--apply`. It needs two credentials:
+
+- GitHub: `GITHUB_TOKEN`, or `gh auth login`, with admin rights on the repository.
+- Anthropic: an OAuth access token with the `org:admin` scope in `ANTHROPIC_AUTH_TOKEN`,
+  for example from `ant auth login --scope org:admin`. API keys and Admin API keys are not
+  accepted for federation rules.
+
+With `--apply` it restricts the environment `review-orchestrator` to the default branch
+(other deployment branch policies are removed), creates the federation rule through the
+Admin API (reusing the GitHub issuer and a service account named after the repository when
+they exist, and updating the rule when it exists), and sets `ANTHROPIC_FEDERATION_RULE_ID`
+and `ANTHROPIC_ORGANIZATION_ID` in the environment. If the Claude side fails, the GitHub
+part stays in place and the command prints the values to enter in the Console. Then go to
+step 4. Options: `--environment`, `--branch` (default: the repository's default branch),
+`--workspace <id>` (needed when the organization has more than one workspace),
+`--no-workflow-ref` (omit the `workflow_ref` condition).
+
+## 1. Create and restrict the GitHub environment first (by hand)
 
 The job runs in the environment `review-orchestrator`, and the federation rule trusts
 exactly that environment. **Create it before the first run**: a job that names an

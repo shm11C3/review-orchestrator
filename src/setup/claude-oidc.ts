@@ -13,6 +13,9 @@ export const RULE_VARIABLE = "ANTHROPIC_FEDERATION_RULE_ID";
 export const ORG_VARIABLE = "ANTHROPIC_ORGANIZATION_ID";
 
 export interface RepoFacts {
+  /** GitHub's canonical spelling, as it appears in OIDC token claims. */
+  owner: string;
+  name: string;
   ownerId: number;
   repoId: number;
   defaultBranch: string;
@@ -68,7 +71,9 @@ export function slug(value: string): string {
 export function buildRuleSpec(i: SetupInput): RuleSpec {
   validateSetupInput(i);
   const { owner, repo } = i.repo;
-  const base = slug(`review-orchestrator-${owner}-${repo}`);
+  // The repository ID keeps names unique: repositories whose names differ only in
+  // punctuation (my.repo, my-repo) or past the length limit would otherwise share a rule.
+  const base = `${slug(`review-orchestrator-${owner}-${repo}`).slice(0, 48)}-${i.repoId}`;
   return {
     name: base,
     serviceAccountName: base,
@@ -148,6 +153,8 @@ export interface AnthropicAdminPort {
   ensureIssuer(url: string, name: string): Promise<{ id: string; created: boolean }>;
   ensureServiceAccount(name: string): Promise<{ id: string; created: boolean }>;
   addServiceAccountToWorkspace(serviceAccountId: string, workspaceId: string): Promise<void>;
+  /** Whether the service account is a member (explicit or implicit) of the workspace. */
+  isServiceAccountInWorkspace(serviceAccountId: string, workspaceId: string): Promise<boolean>;
   upsertRule(args: {
     spec: RuleSpec;
     issuerId: string;
@@ -242,10 +249,11 @@ export async function applySetup(
     try {
       await anthropic.addServiceAccountToWorkspace(account.id, workspaceId);
     } catch (e) {
-      // The default workspace has an implicit membership that cannot be added again.
-      log(
-        `note: could not add the service account to workspace ${workspaceId} (${errorMessage(e)}); the rule works only if it is already a member`,
-      );
+      // Token exchange needs the membership, so continue only when it already exists (for
+      // example the default workspace's implicit membership); otherwise fail here rather
+      // than report a setup whose tokens cannot work.
+      if (!(await anthropic.isServiceAccountInWorkspace(account.id, workspaceId))) throw e;
+      log(`service account ${account.id}: already a member of workspace ${workspaceId}`);
     }
     saved = await anthropic.upsertRule({
       spec: rule,

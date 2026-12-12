@@ -82,6 +82,8 @@ interface Candidate {
  *   exists to measure the model's own judgment.
  * - Lowering also needs an eligible author and a stage that allows it, and the floor and
  *   `max_steps` always bound how far a level can drop.
+ * - When files were withheld from the model (`model_input.exclude`), that class does
+ *   not match: the proposal came from a partial view. Raising still works.
  * - A failed triage proposes the rule level, so it never raises or lowers anything.
  */
 export function resolveLevel(input: ResolveInput): Resolution {
@@ -106,6 +108,9 @@ export function resolveLevel(input: ResolveInput): Resolution {
   const llmWantsLower = compareLevel(proposed, ruleLevel) < 0;
   const below = (l: Level) => compareLevel(l, ruleLevel) < 0;
   const candidates: Candidate[] = [];
+  // The model judged a partial view, so its lower proposal cannot be the only evidence.
+  const partialView = (triage.withheldFiles ?? 0) > 0;
+  let blockedByPartialView = false;
 
   for (const cls of dg.classes) {
     let target: Level | undefined;
@@ -116,6 +121,10 @@ export function resolveLevel(input: ResolveInput): Resolution {
         .filter((l) => compareLevel(l, bound) >= 0 && below(l))
         .toSorted(compareLevel)[0];
     } else if (llmWantsLower) {
+      if (partialView) {
+        blockedByPartialView = true;
+        continue;
+      }
       const t = maxLevel(proposed, bound);
       if (below(t) && cls.allowed_levels.includes(t)) target = t;
     }
@@ -129,6 +138,7 @@ export function resolveLevel(input: ResolveInput): Resolution {
 
   if (candidates.length === 0) {
     if (!llmWantsLower) return keep(outcome("not_a_downgrade"));
+    if (blockedByPartialView) return keep(outcome("model_input_withheld"));
     const t = maxLevel(proposed, bound);
     return below(t)
       ? keep(outcome("no_matching_class", { targetLevel: t }))

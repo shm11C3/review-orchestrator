@@ -1,7 +1,9 @@
 import * as v from "valibot";
+import { commentableLines } from "../core/diff.js";
 import { matchesAny, pathsOf } from "../core/glob.js";
-import { type Finding, SEVERITIES, type Severity } from "../core/types.js";
+import { type ChangedFile, type Finding, SEVERITIES, type Severity } from "../core/types.js";
 import type { LlmClient } from "../llm/client.js";
+import type { ReviewLineComment } from "../github/port.js";
 import { buildTriagePrompt } from "../triage/index.js";
 import type { ReviewerAdapter, RunContext, StepUpdate } from "./types.js";
 
@@ -49,6 +51,7 @@ export function renderSelfReview(
   summary: string,
   findings: Finding[],
   withheldPaths: readonly string[] = [],
+  inlineCount = 0,
 ): string {
   const lines = [
     `<!-- ${SELF_REVIEW_MARKER}:${reviewer}:${headSha} -->`,
@@ -58,8 +61,15 @@ export function renderSelfReview(
     "",
   ];
   if (findings.length === 0) {
-    lines.push("No findings.");
+    lines.push(
+      inlineCount > 0
+        ? `${inlineCount} finding(s) are posted as inline comments on the diff.`
+        : "No findings.",
+    );
   } else {
+    if (inlineCount > 0) {
+      lines.push(`${inlineCount} more finding(s) are posted as inline comments on the diff.`, "");
+    }
     for (const f of findings) {
       const loc = f.line ? `${f.path}:${f.line}` : f.path;
       lines.push(`- **${f.severity}** \`${loc}\` – ${f.title}`);
@@ -77,7 +87,43 @@ export function renderSelfReview(
   return lines.join("\n");
 }
 
-/** LLM review run inside the action; findings are posted as one PR comment. */
+/** One review thread's text for a finding. */
+export function renderInlineFinding(f: Finding): string {
+  return [`**${f.severity}** – ${f.title}`, f.body.trim()].filter(Boolean).join("\n\n");
+}
+
+/**
+ * Split findings into those that can be review threads (a line inside a diff hunk of a file
+ * the model was allowed to see) and the rest, which go in the review body.
+ */
+export function splitFindings(
+  findings: Finding[],
+  files: readonly ChangedFile[],
+  withheld: ReadonlySet<string>,
+): { inline: { finding: Finding; comment: ReviewLineComment }[]; rest: Finding[] } {
+  const lines = new Map<string, Set<number>>();
+  for (const f of files) {
+    if (!withheld.has(f.path)) lines.set(f.path, commentableLines(f.patch));
+  }
+  const inline: { finding: Finding; comment: ReviewLineComment }[] = [];
+  const rest: Finding[] = [];
+  for (const f of findings) {
+    if (f.line !== undefined && lines.get(f.path)?.has(f.line)) {
+      inline.push({
+        finding: f,
+        comment: { path: f.path, line: f.line, body: renderInlineFinding(f) },
+      });
+    } else {
+      rest.push(f);
+    }
+  }
+  return { inline, rest };
+}
+
+/**
+ * LLM review run inside the action. Findings on lines of the diff become review threads;
+ * the summary and every other finding go in the review body.
+ */
 export class SelfReviewer implements ReviewerAdapter {
   readonly capabilities = {
     trigger: "inline",
@@ -134,17 +180,7 @@ export class SelfReviewer implements ReviewerAdapter {
         title: f.title.slice(0, 200),
         body: f.body.slice(0, 2000),
       }));
-      await run.gh.createIssueComment(
-        run.repo,
-        run.ctx.number,
-        renderSelfReview(
-          this.id,
-          run.ctx.headSha,
-          out.summary.slice(0, 2000),
-          findings,
-          withheldPaths,
-        ),
-      );
+      await this.publish(run, out.summary.slice(0, 2000), findings, withheldPaths);
       const sev = maxSeverity(findings);
       return {
         state: "completed",
@@ -162,6 +198,42 @@ export class SelfReviewer implements ReviewerAdapter {
         note: (e as Error).message.slice(0, 200),
       };
     }
+  }
+
+  private async publish(
+    run: RunContext,
+    summary: string,
+    findings: Finding[],
+    withheldPaths: readonly string[],
+  ): Promise<void> {
+    const { inline, rest } = splitFindings(findings, run.ctx.files, new Set(withheldPaths));
+    try {
+      await run.gh.createReview(run.repo, run.ctx.number, {
+        event: "COMMENT",
+        body: renderSelfReview(
+          this.id,
+          run.ctx.headSha,
+          summary,
+          rest,
+          withheldPaths,
+          inline.length,
+        ),
+        commitId: run.ctx.headSha,
+        comments: inline.map((i) => i.comment),
+      });
+      return;
+    } catch (e) {
+      // GitHub rejects the whole review when one comment cannot be placed (422); the
+      // findings must still reach the pull request, so post everything as one comment.
+      run.log(
+        `self review ${this.id}: posting as a review failed (${(e as Error).message}); falling back to a comment`,
+      );
+    }
+    await run.gh.createIssueComment(
+      run.repo,
+      run.ctx.number,
+      renderSelfReview(this.id, run.ctx.headSha, summary, findings, withheldPaths),
+    );
   }
 
   async observe(): Promise<StepUpdate> {

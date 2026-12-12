@@ -103,7 +103,9 @@ describe("handlePullRequest (enforce mode)", () => {
       "self:completed",
     ]);
     expect(r.decision.gate.conclusion).toBe("action_required");
-    expect(pr.comments.some((c) => c.body.includes("review-orchestrator:self-review"))).toBe(true);
+    expect(
+      gh.commentReviews.some((rv) => rv.body.includes("review-orchestrator:self-review")),
+    ).toBe(true);
   });
 
   it("skips review for docs and passes immediately", async () => {

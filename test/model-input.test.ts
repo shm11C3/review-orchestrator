@@ -125,9 +125,11 @@ describe("SelfReviewer: withheld files", () => {
   it("does not call the LLM when every changed file is withheld, so a fallback can take over", async () => {
     const llm = review();
     const { rc, pr } = run(prContext([file("docs/specs/sensors/a.md", { patch: SECRET })]));
+    const gh = rc.gh as FakeGitHub;
     const r = await new SelfReviewer("self", llm, 50_000, EXCLUDE).trigger(rc);
     expect(llm.calls).toHaveLength(0);
     expect(pr.comments).toHaveLength(0);
+    expect(gh.commentReviews).toHaveLength(0);
     expect(r).toMatchObject({
       state: "unavailable",
       note: "all changed files are withheld from model input",
@@ -136,7 +138,7 @@ describe("SelfReviewer: withheld files", () => {
 
   it("reviews the rest, keeps withheld content out, and says what was not reviewed", async () => {
     const llm = review();
-    const { rc, pr } = run(
+    const { rc } = run(
       prContext([
         file("docs/specs/sensors/a.md", { patch: SECRET }),
         file("src/a.ts", { patch: "+visible" }),
@@ -146,7 +148,8 @@ describe("SelfReviewer: withheld files", () => {
     expect(llm.calls[0]?.user).not.toContain(SECRET);
     expect(r.state).toBe("completed");
     expect(r.note).toContain("1 file(s) withheld");
-    expect(pr.comments[0]?.body).toContain("_Not reviewed: 1 file(s) withheld");
-    expect(pr.comments[0]?.body).toContain("`docs/specs/sensors/a.md`");
+    const body = (rc.gh as FakeGitHub).commentReviews[0]?.body;
+    expect(body).toContain("_Not reviewed: 1 file(s) withheld");
+    expect(body).toContain("`docs/specs/sensors/a.md`");
   });
 });

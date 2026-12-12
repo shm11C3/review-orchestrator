@@ -7,6 +7,7 @@ import type {
   PullInfo,
   RepoRef,
   ReviewInfo,
+  ReviewLineComment,
 } from "../src/github/port.js";
 import * as v from "valibot";
 import type { JsonRequest, LlmClient } from "../src/llm/client.js";
@@ -153,7 +154,18 @@ export class FakeGitHub implements GitHubPort {
     return this.missCount;
   }
   permissions = new Map<string, string>();
+  /** APPROVE reviews. */
   createdReviews: { number: number; body: string; commitId: string }[] = [];
+  /** COMMENT reviews (the self reviewer's output), with their line comments. */
+  commentReviews: {
+    id: number;
+    number: number;
+    body: string;
+    commitId: string;
+    comments: ReviewLineComment[];
+  }[] = [];
+  /** When set, createReview rejects with it (e.g. a 422 for a comment outside the diff). */
+  createReviewError: Error | null = null;
   dismissed: number[] = [];
   async getPermission(_r: RepoRef, login: string) {
     return this.permissions.get(login) ?? "write";
@@ -161,16 +173,34 @@ export class FakeGitHub implements GitHubPort {
   async createReview(
     _r: RepoRef,
     number: number,
-    review: { event: "APPROVE"; body: string; commitId: string },
+    review: {
+      event: "APPROVE" | "COMMENT";
+      body: string;
+      commitId: string;
+      comments?: ReviewLineComment[];
+    },
   ) {
-    this.createdReviews.push({ number, body: review.body, commitId: review.commitId });
+    if (this.createReviewError) throw this.createReviewError;
+    const id = 1000 + this.createdReviews.length + this.commentReviews.length + 1;
+    if (review.event === "APPROVE") {
+      this.createdReviews.push({ number, body: review.body, commitId: review.commitId });
+    } else {
+      this.commentReviews.push({
+        id,
+        number,
+        body: review.body,
+        commitId: review.commitId,
+        comments: review.comments ?? [],
+      });
+    }
     this.pr(number).reviews.push({
-      id: 1000 + this.createdReviews.length,
+      id,
       userLogin: this.botLogin,
-      state: "APPROVED",
+      state: review.event === "APPROVE" ? "APPROVED" : "COMMENTED",
       commitId: review.commitId,
       submittedAt: new Date().toISOString(),
     });
+    return id;
   }
   async dismissReview(_r: RepoRef, number: number, reviewId: number) {
     this.dismissed.push(reviewId);

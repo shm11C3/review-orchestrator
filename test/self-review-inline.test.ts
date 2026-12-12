@@ -23,6 +23,10 @@ describe("commentableLines: which new-side lines a review comment may target", (
     expect([...commentableLines(PATCH)]).toEqual([1, 2, 3, 4, 21, 22]);
   });
 
+  it("does not count the empty string after a trailing newline as a line (GitHub would reject the review)", () => {
+    expect([...commentableLines("@@ -1,1 +1,2 @@\n a\n+b\n")]).toEqual([1, 2]);
+  });
+
   it("returns nothing for a missing patch or one without hunk headers", () => {
     expect(commentableLines(undefined).size).toBe(0);
     expect(commentableLines("@@\n-a\n+b").size).toBe(0);

@@ -91165,7 +91165,7 @@ function commentableLines(patch) {
 			continue;
 		}
 		if (next === null) continue;
-		if (raw.startsWith("+") || raw.startsWith(" ") || raw === "") {
+		if (raw.startsWith("+") || raw.startsWith(" ")) {
 			lines.add(next);
 			next++;
 		}

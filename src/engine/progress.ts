@@ -24,6 +24,17 @@ export async function progress(
   let steps: ReviewStep[] = decision.steps.map((s) => ({ ...s }));
   const shadow = run.policy.mode === "shadow";
 
+  // Completed results that can still change on this head are read again first.
+  for (const [i, s] of steps.entries()) {
+    const adapter = adapters.get(s.reviewer);
+    if (s.state !== "completed" || !adapter?.refresh) continue;
+    try {
+      steps[i] = { ...s, ...(await adapter.refresh(run, s)) };
+    } catch (e) {
+      run.log(`refresh ${s.reviewer} failed: ${(e as Error).message}`);
+    }
+  }
+
   // Steps that asked to wait (debounce) are not triggered again in this run.
   const deferred = new Set<number>();
   if (!run.ctx.draft) {

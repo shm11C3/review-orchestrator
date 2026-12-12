@@ -94,7 +94,7 @@ the base branch, is part of the policy hash, and any PR that changes it is treat
 
 ### Holding the gate on serious findings
 
-By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Only reviewers that report a severity (the `self` LLM reviewers) can block; CodeRabbit's result is not parsed for severity and never blocks. `block_on` is independent of `escalate_on`.
+By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.
 
 ```yaml
 strategies:
@@ -216,6 +216,12 @@ review, and make `review-gate` a required check once `report` supports it.
 The workflow uses `pull_request_target` so it works for forks. That is safe only because
 nothing from the PR is checked out or executed. The policy is always read from the base
 commit, so a PR cannot change the rules it is judged by.
+
+A PR opened before a policy change therefore keeps being judged by the old policy, even
+on a manual re-run. The `review-gate` table shows the base commit and policy hash used,
+and when the default branch has a different policy it adds a note saying so. To apply the
+newer policy, update or rebase the PR branch onto the default branch. (The note costs one
+API call per run, and is skipped silently if that call fails.)
 
 ## Layout
 

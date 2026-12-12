@@ -122,6 +122,18 @@ strategies:
   L2: { type: review, reviewers: [self], block_on: { min_severity: high } }
 ```
 
+### Claudeが判断し、人はマージで承認する
+
+`self` のレビュアーは、短い理由とともに `approve` か `request_changes` の判定も返し、レビューの先頭に出します。`approve` と完全に一致しない判定は `request_changes` として扱います。必要なレビューが完了したあと、どれかが `request_changes` を出していれば、ゲートは `action_required`（shadowでは neutral）です。cascadeでは、完了したすべてのステップを数えます。判定のないレビュアー（CodeRabbit）はこれでは止まらず、`block_on` はこれまでどおり並行して働きます。`approval.bot: when_gate_passes` はゲートが通ったときに承認するので、ボットの承認はClaudeの判定に従います。
+
+メンテナが1人のリポジトリでは、`approval.human: [merge]` で、マージすることをメンテナの承認にできます。ゲートは承認を待たず、`require_human` と `block_on` の保留は `humanAtMerge` として記録され、その判断をボットは承認しません（`approval.bot_approves_require_human: true` で許可できます。ポリシーとプロンプトの変更は、設定にかかわらずボットが承認しません）。ワークフローの `pull_request_target` の `types` に `closed` を足すと、Actionがマージを各レビュアーの判定とともに判断ログに記録し、`report` が `approve` のあとのマージと `request_changes` に逆らったマージを数えます。詳しくは [ADR 0016](docs/adr/0016-claude-verdict-and-merge-as-human-approval.md) を参照してください。
+
+```yaml
+approval:
+  bot: when_gate_passes
+  human: [merge]
+```
+
 ### モデルに送らないファイル
 
 クリーンルーム方式の仕様書とその実装のように、LLMに渡してはならない内容があるリポジトリでは、`model_input.exclude` にglobを書きます（ルールの `paths` と同じ意味です）。
@@ -148,7 +160,7 @@ neutral の `review-gate` チェックが付きます。何もゲートせず、
 # .github/workflows/review-orchestrator.yml
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, closed]
 permissions:
   contents: read
   pull-requests: write

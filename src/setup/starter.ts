@@ -6,12 +6,17 @@
 
 export type LlmChoice = "none" | "anthropic" | "openai-compatible" | "bedrock";
 
+/** How the `anthropic` adapter authenticates: an API key secret, or GitHub OIDC federation. */
+export type AnthropicAuth = "key" | "oidc";
+
 export interface StarterOptions {
   mode: "shadow" | "enforce";
   /** Model for triage on every PR. */
   triage: LlmChoice;
   /** Model for the `self` reviewer. */
   self: LlmChoice;
+  /** Authentication of the `anthropic` adapter; defaults to `key`. */
+  anthropicAuth?: AnthropicAuth;
   coderabbit: boolean;
   /** GitHub logins whose approval is required for L4 changes. */
   maintainers: string[];
@@ -43,12 +48,24 @@ const ANTHROPIC_MODEL = "claude-opus-5-5";
 
 const q = (items: string[]) => `[${items.map((i) => JSON.stringify(i)).join(", ")}]`;
 
-function llmBlock(choice: Exclude<LlmChoice, "none">, prefix: string, indent: string): string {
+function llmBlock(
+  choice: Exclude<LlmChoice, "none">,
+  prefix: string,
+  indent: string,
+  anthropicAuth: AnthropicAuth,
+): string {
   if (choice === "bedrock") {
     return [
       `${indent}adapter: bedrock`,
       `${indent}model: ${BEDROCK_MODEL}`,
       `${indent}# Credentials and region come from the AWS role assumed through GitHub OIDC.`,
+    ].join("\n");
+  }
+  if (choice === "anthropic" && anthropicAuth === "oidc") {
+    return [
+      `${indent}adapter: anthropic`,
+      `${indent}model: ${ANTHROPIC_MODEL}`,
+      `${indent}# No API key: the job exchanges a GitHub OIDC token (workload identity federation).`,
     ].join("\n");
   }
   if (choice === "anthropic") {
@@ -111,7 +128,8 @@ export function renderStarterPolicy(o: StarterOptions): string {
   const deps = [...manifests, ...o.lockfiles];
 
   const reviewers: string[] = [];
-  if (o.self !== "none") reviewers.push(`  self:\n${llmBlock(o.self, "REVIEW", "    ")}`);
+  if (o.self !== "none")
+    reviewers.push(`  self:\n${llmBlock(o.self, "REVIEW", "    ", o.anthropicAuth ?? "key")}`);
   if (o.coderabbit) {
     reviewers.push(
       "  coderabbit:\n    adapter: coderabbit\n    trigger: comment\n    budget: { max_per_head: 1, debounce_seconds: 180 }",
@@ -182,7 +200,7 @@ ${requireHuman}
 
 strategies:
 ${strategies(o)}
-${o.triage !== "none" ? `\ntriage:\n${llmBlock(o.triage, "TRIAGE", "  ")}\n${TRIAGE_PROMPT_EXAMPLE}` : ""}
+${o.triage !== "none" ? `\ntriage:\n${llmBlock(o.triage, "TRIAGE", "  ", o.anthropicAuth ?? "key")}\n${TRIAGE_PROMPT_EXAMPLE}` : ""}
 reviewers:${reviewers.length ? `\n${reviewers.join("\n")}` : " {}"}
 
 downgrade:
@@ -195,48 +213,82 @@ ${classes.join("\n")}
 `;
 }
 
+/** Variables of the Claude Console federation rule; IDs, not secrets. */
+const ANTHROPIC_OIDC_VARIABLES = ["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID"];
+
 /** Secrets and variables the workflow must pass, given the policy's choices. */
-export function requiredEnv(o: Pick<StarterOptions, "triage" | "self">): {
+export function requiredEnv(o: Pick<StarterOptions, "triage" | "self" | "anthropicAuth">): {
   secrets: string[];
   variables: string[];
+  /** Variables passed only to the job that gets an OIDC token (Anthropic federation). */
+  oidcVariables: string[];
   /** Amazon Bedrock is used: the workflow assumes an AWS role through GitHub OIDC. */
+  bedrock: boolean;
+  /** The workflow has a job with `id-token: write` (Amazon Bedrock or Anthropic OIDC). */
   oidc: boolean;
 } {
   const secrets = new Set<string>();
   const variables = new Set<string>();
-  let oidc = false;
+  const oidcVariables = new Set<string>();
+  let bedrock = false;
+  let anthropicOidc = false;
   for (const [choice, prefix] of [
     [o.triage, "TRIAGE"],
     [o.self, "REVIEW"],
   ] as const) {
-    if (choice === "anthropic") secrets.add("ANTHROPIC_API_KEY");
+    if (choice === "anthropic") {
+      if (o.anthropicAuth === "oidc") {
+        anthropicOidc = true;
+        for (const v of ANTHROPIC_OIDC_VARIABLES) oidcVariables.add(v);
+      } else {
+        secrets.add("ANTHROPIC_API_KEY");
+      }
+    }
     if (choice === "openai-compatible") {
       secrets.add(`${prefix}_API_KEY`);
       variables.add(`${prefix}_BASE_URL`);
       variables.add(`${prefix}_MODEL`);
     }
-    if (choice === "bedrock") oidc = true;
+    if (choice === "bedrock") bedrock = true;
   }
   // AWS_ROLE_ARN and AWS_REGION are read by the credentials step, not passed to the action.
-  return { secrets: [...secrets], variables: [...variables], oidc };
+  return {
+    secrets: [...secrets],
+    variables: [...variables],
+    oidcVariables: [...oidcVariables],
+    bedrock,
+    oidc: bedrock || anthropicOidc,
+  };
 }
 
 const PERMISSIONS = ["contents: read", "pull-requests: write", "checks: write", "issues: write"];
 
 export function renderWorkflow(
   actionRef: string,
-  o: Pick<StarterOptions, "triage" | "self">,
+  o: Pick<StarterOptions, "triage" | "self" | "anthropicAuth">,
 ): string {
-  const { secrets, variables, oidc } = requiredEnv(o);
-  const env = [
-    ...variables.map((v) => `          ${v}: \${{ vars.${v} }}`),
+  const { secrets, variables, oidcVariables, bedrock, oidc } = requiredEnv(o);
+  const envLines = (vars: string[]) => [
+    ...vars.map((v) => `          ${v}: \${{ vars.${v} }}`),
     ...secrets.map((s) => `          ${s}: \${{ secrets.${s} }}`),
   ];
-  const step = (name: string) => `      # Pin this to a commit SHA once you have tried it.
+  const step = (name: string, withOidc: boolean) => {
+    // ANTHROPIC_WORKSPACE_ID is optional: empty unless the rule spans several workspaces.
+    const env = envLines(
+      withOidc
+        ? [
+            ...variables,
+            ...oidcVariables,
+            ...(oidcVariables.length ? ["ANTHROPIC_WORKSPACE_ID"] : []),
+          ]
+        : variables,
+    );
+    return `      # Pin this to a commit SHA once you have tried it.
       - name: ${name}
         uses: ${actionRef}
         with:
           github-token: \${{ secrets.GITHUB_TOKEN }}${env.length ? `\n        env:\n${env.join("\n")}` : ""}`;
+  };
 
   const header = `# Generated by \`review-orchestrator init\`.
 #
@@ -273,14 +325,34 @@ jobs:`;
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-${step("Route and gate the pull request")}
+${step("Route and gate the pull request", false)}
 `;
   }
+  const trust = [
+    bedrock ? `Amazon Bedrock: the AWS role trusts only the "${OIDC_ENVIRONMENT}" environment` : "",
+    oidcVariables.length
+      ? `Claude API: the Claude Console federation rule trusts only the "${OIDC_ENVIRONMENT}" environment`
+      : "",
+  ].filter(Boolean);
+  const docs = [
+    bedrock ? "docs/bedrock.md" : "",
+    oidcVariables.length ? "docs/anthropic-oidc.md" : "",
+  ]
+    .filter(Boolean)
+    .join(" and ");
+  const awsStep = bedrock
+    ? `      - name: Assume the AWS role for Amazon Bedrock
+        uses: aws-actions/configure-aws-credentials@v6.3.1
+        with:
+          role-to-assume: \${{ vars.AWS_ROLE_ARN }}
+          aws-region: \${{ vars.AWS_REGION }}
+`
+    : "";
   return `${header}
-  # Amazon Bedrock through GitHub OIDC. The AWS role trusts only the
-  # "${OIDC_ENVIRONMENT}" environment (sub: repo:OWNER/REPO:environment:${OIDC_ENVIRONMENT}).
+  # GitHub OIDC. ${trust.join("; ")}
+  # (sub: repo:OWNER/REPO:environment:${OIDC_ENVIRONMENT}).
   # Restrict that environment's deployment branches to the default branch, so only the
-  # base-branch workflow can assume the role. See docs/bedrock.md.
+  # base-branch workflow can get a token. See ${docs}.
   orchestrate:
     if: github.event_name != 'pull_request_review'
     runs-on: ubuntu-latest
@@ -290,21 +362,16 @@ ${step("Route and gate the pull request")}
 ${PERMISSIONS.map((p) => `      ${p}`).join("\n")}
       id-token: write
     steps:
-      - name: Assume the AWS role for Amazon Bedrock
-        uses: aws-actions/configure-aws-credentials@v6.3.1
-        with:
-          role-to-assume: \${{ vars.AWS_ROLE_ARN }}
-          aws-region: \${{ vars.AWS_REGION }}
-${step("Route and gate the pull request")}
+${awsStep}${step("Route and gate the pull request", true)}
 
-  # Review events run from the pull request's merge ref, so they get no AWS role. They
+  # Review events run from the pull request's merge ref, so they get no OIDC token. They
   # re-evaluate the recorded decision; an LLM step they would start is marked unavailable.
   reevaluate:
     if: github.event_name == 'pull_request_review'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-${step("Re-evaluate after a review")}
+${step("Re-evaluate after a review", false)}
 `;
 }
 

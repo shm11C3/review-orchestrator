@@ -16,6 +16,8 @@ the policy to `mode: enforce`, so start in shadow mode and say so.
    - which LLM runs triage on every PR: `none`, `anthropic`, `bedrock` (Claude on Amazon
      Bedrock through GitHub OIDC, see docs/bedrock.md), or `openai-compatible`
      (Cloudflare Workers AI, OpenAI, a local server);
+     For `anthropic` without a stored API key, add `--anthropic-auth oidc` (GitHub OIDC
+     federation, see docs/anthropic-oidc.md);
    - which LLM does the cheap `self` review: same choices;
    - GitHub logins whose approval is required for critical (L4) changes.
 
@@ -24,6 +26,7 @@ the policy to `mode: enforce`, so start in shadow mode and say so.
 2. **Generate the starter files:**
    ```bash
    RO init --triage <choice> --self <choice> --maintainer <login>
+   # add --anthropic-auth oidc to use Claude without an API key secret
    ```
    It never overwrites existing files without `--force`.
 3. **Tailor the rules.** List the top-level directories and read enough to see where

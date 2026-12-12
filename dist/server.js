@@ -39265,6 +39265,32 @@ async function generateWithMessages(messages, opts, req) {
 	if (!parsed.success) throw new LlmError(`model output failed schema validation: ${summarize(parsed.issues)}`, "invalid_output");
 	return parsed.output;
 }
+/**
+* Workload Identity Federation settings from `env`, or null when they are incomplete.
+* Passed to the SDK through its public `config` option, so the IDs come from `env` even
+* where it is not `process.env`. The SDK supports only a token file in `config`; a token
+* given as the value ANTHROPIC_IDENTITY_TOKEN is read by the SDK from `process.env`, so
+* that form works only where `env` is `process.env` (the Action, a Node server).
+*/
+function federationConfig(env) {
+	const ruleId = env.ANTHROPIC_FEDERATION_RULE_ID;
+	const organizationId = env.ANTHROPIC_ORGANIZATION_ID;
+	const tokenFile = env.ANTHROPIC_IDENTITY_TOKEN_FILE;
+	if (!ruleId || !organizationId || !(tokenFile || env.ANTHROPIC_IDENTITY_TOKEN)) return null;
+	return {
+		organization_id: organizationId,
+		...env.ANTHROPIC_WORKSPACE_ID ? { workspace_id: env.ANTHROPIC_WORKSPACE_ID } : {},
+		authentication: {
+			type: "oidc_federation",
+			federation_rule_id: ruleId,
+			...env.ANTHROPIC_SERVICE_ACCOUNT_ID ? { service_account_id: env.ANTHROPIC_SERVICE_ACCOUNT_ID } : {},
+			...tokenFile ? { identity_token: {
+				source: "file",
+				path: tokenFile
+			} } : {}
+		}
+	};
+}
 /** Claude via the official SDK, using structured outputs for schema-valid JSON. */
 var AnthropicClient = class {
 	id = "anthropic";
@@ -39273,8 +39299,16 @@ var AnthropicClient = class {
 	effort;
 	constructor(config, env) {
 		const apiKey = env[config.api_key_secret];
-		if (!apiKey) throw new LlmError(`environment variable ${config.api_key_secret} is not set`, "config");
-		this.client = new Anthropic({ apiKey });
+		if (apiKey) this.client = new Anthropic({ apiKey });
+		else {
+			const federated = federationConfig(env);
+			if (!federated) throw new LlmError(`no Claude credential: set ${config.api_key_secret}, or the workload identity federation variables ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_IDENTITY_TOKEN (or ANTHROPIC_IDENTITY_TOKEN_FILE)`, "config");
+			try {
+				this.client = new Anthropic({ config: federated });
+			} catch (e) {
+				throw new LlmError(`Claude workload identity federation is misconfigured: ${e.message}`, "config");
+			}
+		}
 		this.model = config.model;
 		this.effort = config.effort;
 	}
@@ -86882,11 +86916,16 @@ const BEDROCK_MODEL = "anthropic.claude-opus-5-5";
 /** Default model for Anthropic triage and review; change it in the policy. */
 const ANTHROPIC_MODEL = "claude-opus-5-5";
 const q = (items) => `[${items.map((i) => JSON.stringify(i)).join(", ")}]`;
-function llmBlock(choice, prefix, indent) {
+function llmBlock(choice, prefix, indent, anthropicAuth) {
 	if (choice === "bedrock") return [
 		`${indent}adapter: bedrock`,
 		`${indent}model: ${BEDROCK_MODEL}`,
 		`${indent}# Credentials and region come from the AWS role assumed through GitHub OIDC.`
+	].join("\n");
+	if (choice === "anthropic" && anthropicAuth === "oidc") return [
+		`${indent}adapter: anthropic`,
+		`${indent}model: ${ANTHROPIC_MODEL}`,
+		`${indent}# No API key: the job exchanges a GitHub OIDC token (workload identity federation).`
 	].join("\n");
 	if (choice === "anthropic") return [
 		`${indent}adapter: anthropic`,
@@ -86931,7 +86970,7 @@ function renderStarterPolicy(o) {
 		"**/composer.json"
 	], ...o.lockfiles];
 	const reviewers = [];
-	if (o.self !== "none") reviewers.push(`  self:\n${llmBlock(o.self, "REVIEW", "    ")}`);
+	if (o.self !== "none") reviewers.push(`  self:\n${llmBlock(o.self, "REVIEW", "    ", o.anthropicAuth ?? "key")}`);
 	if (o.coderabbit) reviewers.push("  coderabbit:\n    adapter: coderabbit\n    trigger: comment\n    budget: { max_per_head: 1, debounce_seconds: 180 }");
 	if (human) reviewers.push(`  maintainers:\n    adapter: human\n    maintainers: ${q(o.maintainers)}`);
 	const classes = [];
@@ -86983,7 +87022,7 @@ ${requireHuman}
 
 strategies:
 ${strategies(o)}
-${o.triage !== "none" ? `\ntriage:\n${llmBlock(o.triage, "TRIAGE", "  ")}\n${TRIAGE_PROMPT_EXAMPLE}` : ""}
+${o.triage !== "none" ? `\ntriage:\n${llmBlock(o.triage, "TRIAGE", "  ", o.anthropicAuth ?? "key")}\n${TRIAGE_PROMPT_EXAMPLE}` : ""}
 reviewers:${reviewers.length ? `\n${reviewers.join("\n")}` : " {}"}
 
 downgrade:

@@ -35017,6 +35017,32 @@ async function generateWithMessages(messages, opts, req) {
 	if (!parsed.success) throw new LlmError(`model output failed schema validation: ${summarize(parsed.issues)}`, "invalid_output");
 	return parsed.output;
 }
+/**
+* Workload Identity Federation settings from `env`, or null when they are incomplete.
+* Passed to the SDK through its public `config` option, so the IDs come from `env` even
+* where it is not `process.env`. The SDK supports only a token file in `config`; a token
+* given as the value ANTHROPIC_IDENTITY_TOKEN is read by the SDK from `process.env`, so
+* that form works only where `env` is `process.env` (the Action, a Node server).
+*/
+function federationConfig(env) {
+	const ruleId = env.ANTHROPIC_FEDERATION_RULE_ID;
+	const organizationId = env.ANTHROPIC_ORGANIZATION_ID;
+	const tokenFile = env.ANTHROPIC_IDENTITY_TOKEN_FILE;
+	if (!ruleId || !organizationId || !(tokenFile || env.ANTHROPIC_IDENTITY_TOKEN)) return null;
+	return {
+		organization_id: organizationId,
+		...env.ANTHROPIC_WORKSPACE_ID ? { workspace_id: env.ANTHROPIC_WORKSPACE_ID } : {},
+		authentication: {
+			type: "oidc_federation",
+			federation_rule_id: ruleId,
+			...env.ANTHROPIC_SERVICE_ACCOUNT_ID ? { service_account_id: env.ANTHROPIC_SERVICE_ACCOUNT_ID } : {},
+			...tokenFile ? { identity_token: {
+				source: "file",
+				path: tokenFile
+			} } : {}
+		}
+	};
+}
 /** Claude via the official SDK, using structured outputs for schema-valid JSON. */
 var AnthropicClient = class {
 	id = "anthropic";
@@ -35025,8 +35051,16 @@ var AnthropicClient = class {
 	effort;
 	constructor(config, env) {
 		const apiKey = env[config.api_key_secret];
-		if (!apiKey) throw new LlmError(`environment variable ${config.api_key_secret} is not set`, "config");
-		this.client = new Anthropic({ apiKey });
+		if (apiKey) this.client = new Anthropic({ apiKey });
+		else {
+			const federated = federationConfig(env);
+			if (!federated) throw new LlmError(`no Claude credential: set ${config.api_key_secret}, or the workload identity federation variables ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_IDENTITY_TOKEN (or ANTHROPIC_IDENTITY_TOKEN_FILE)`, "config");
+			try {
+				this.client = new Anthropic({ config: federated });
+			} catch (e) {
+				throw new LlmError(`Claude workload identity federation is misconfigured: ${e.message}`, "config");
+			}
+		}
 		this.model = config.model;
 		this.effort = config.effort;
 	}
@@ -82642,11 +82676,16 @@ const OIDC_ENVIRONMENT = "review-orchestrator";
 /** Default model for Anthropic triage and review; change it in the policy. */
 const ANTHROPIC_MODEL = "claude-opus-5-5";
 const q = (items) => `[${items.map((i) => JSON.stringify(i)).join(", ")}]`;
-function llmBlock(choice, prefix, indent) {
+function llmBlock(choice, prefix, indent, anthropicAuth) {
 	if (choice === "bedrock") return [
 		`${indent}adapter: bedrock`,
 		`${indent}model: ${BEDROCK_MODEL}`,
 		`${indent}# Credentials and region come from the AWS role assumed through GitHub OIDC.`
+	].join("\n");
+	if (choice === "anthropic" && anthropicAuth === "oidc") return [
+		`${indent}adapter: anthropic`,
+		`${indent}model: ${ANTHROPIC_MODEL}`,
+		`${indent}# No API key: the job exchanges a GitHub OIDC token (workload identity federation).`
 	].join("\n");
 	if (choice === "anthropic") return [
 		`${indent}adapter: anthropic`,
@@ -82691,7 +82730,7 @@ function renderStarterPolicy(o) {
 		"**/composer.json"
 	], ...o.lockfiles];
 	const reviewers = [];
-	if (o.self !== "none") reviewers.push(`  self:\n${llmBlock(o.self, "REVIEW", "    ")}`);
+	if (o.self !== "none") reviewers.push(`  self:\n${llmBlock(o.self, "REVIEW", "    ", o.anthropicAuth ?? "key")}`);
 	if (o.coderabbit) reviewers.push("  coderabbit:\n    adapter: coderabbit\n    trigger: comment\n    budget: { max_per_head: 1, debounce_seconds: 180 }");
 	if (human) reviewers.push(`  maintainers:\n    adapter: human\n    maintainers: ${q(o.maintainers)}`);
 	const classes = [];
@@ -82743,7 +82782,7 @@ ${requireHuman}
 
 strategies:
 ${strategies(o)}
-${o.triage !== "none" ? `\ntriage:\n${llmBlock(o.triage, "TRIAGE", "  ")}\n${TRIAGE_PROMPT_EXAMPLE}` : ""}
+${o.triage !== "none" ? `\ntriage:\n${llmBlock(o.triage, "TRIAGE", "  ", o.anthropicAuth ?? "key")}\n${TRIAGE_PROMPT_EXAMPLE}` : ""}
 reviewers:${reviewers.length ? `\n${reviewers.join("\n")}` : " {}"}
 
 downgrade:
@@ -82755,24 +82794,35 @@ downgrade:
 ${classes.join("\n")}
 `;
 }
+/** Variables of the Claude Console federation rule; IDs, not secrets. */
+const ANTHROPIC_OIDC_VARIABLES = ["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID"];
 /** Secrets and variables the workflow must pass, given the policy's choices. */
 function requiredEnv(o) {
 	const secrets = /* @__PURE__ */ new Set();
 	const variables = /* @__PURE__ */ new Set();
-	let oidc = false;
+	const oidcVariables = /* @__PURE__ */ new Set();
+	let bedrock = false;
+	let anthropicOidc = false;
 	for (const [choice, prefix] of [[o.triage, "TRIAGE"], [o.self, "REVIEW"]]) {
-		if (choice === "anthropic") secrets.add("ANTHROPIC_API_KEY");
+		if (choice === "anthropic") {
+			if (o.anthropicAuth === "oidc") {
+				anthropicOidc = true;
+				for (const v of ANTHROPIC_OIDC_VARIABLES) oidcVariables.add(v);
+			} else secrets.add("ANTHROPIC_API_KEY");
+		}
 		if (choice === "openai-compatible") {
 			secrets.add(`${prefix}_API_KEY`);
 			variables.add(`${prefix}_BASE_URL`);
 			variables.add(`${prefix}_MODEL`);
 		}
-		if (choice === "bedrock") oidc = true;
+		if (choice === "bedrock") bedrock = true;
 	}
 	return {
 		secrets: [...secrets],
 		variables: [...variables],
-		oidc
+		oidcVariables: [...oidcVariables],
+		bedrock,
+		oidc: bedrock || anthropicOidc
 	};
 }
 const PERMISSIONS = [
@@ -82782,13 +82832,20 @@ const PERMISSIONS = [
 	"issues: write"
 ];
 function renderWorkflow(actionRef, o) {
-	const { secrets, variables, oidc } = requiredEnv(o);
-	const env = [...variables.map((v) => `          ${v}: \${{ vars.${v} }}`), ...secrets.map((s) => `          ${s}: \${{ secrets.${s} }}`)];
-	const step = (name) => `      # Pin this to a commit SHA once you have tried it.
+	const { secrets, variables, oidcVariables, bedrock, oidc } = requiredEnv(o);
+	const envLines = (vars) => [...vars.map((v) => `          ${v}: \${{ vars.${v} }}`), ...secrets.map((s) => `          ${s}: \${{ secrets.${s} }}`)];
+	const step = (name, withOidc) => {
+		const env = envLines(withOidc ? [
+			...variables,
+			...oidcVariables,
+			...oidcVariables.length ? ["ANTHROPIC_WORKSPACE_ID"] : []
+		] : variables);
+		return `      # Pin this to a commit SHA once you have tried it.
       - name: ${name}
         uses: ${actionRef}
         with:
           github-token: \${{ secrets.GITHUB_TOKEN }}${env.length ? `\n        env:\n${env.join("\n")}` : ""}`;
+	};
 	const header = `# Generated by \`review-orchestrator init\`.
 #
 # pull_request_target runs with the base branch's workflow and secrets, so it also works
@@ -82822,13 +82879,21 @@ jobs:`;
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-${step("Route and gate the pull request")}
+${step("Route and gate the pull request", false)}
 `;
+	const trust = [bedrock ? `Amazon Bedrock: the AWS role trusts only the "${OIDC_ENVIRONMENT}" environment` : "", oidcVariables.length ? `Claude API: the Claude Console federation rule trusts only the "${OIDC_ENVIRONMENT}" environment` : ""].filter(Boolean);
+	const docs = [bedrock ? "docs/bedrock.md" : "", oidcVariables.length ? "docs/anthropic-oidc.md" : ""].filter(Boolean).join(" and ");
+	const awsStep = bedrock ? `      - name: Assume the AWS role for Amazon Bedrock
+        uses: aws-actions/configure-aws-credentials@v6.3.1
+        with:
+          role-to-assume: \${{ vars.AWS_ROLE_ARN }}
+          aws-region: \${{ vars.AWS_REGION }}
+` : "";
 	return `${header}
-  # Amazon Bedrock through GitHub OIDC. The AWS role trusts only the
-  # "${OIDC_ENVIRONMENT}" environment (sub: repo:OWNER/REPO:environment:${OIDC_ENVIRONMENT}).
+  # GitHub OIDC. ${trust.join("; ")}
+  # (sub: repo:OWNER/REPO:environment:${OIDC_ENVIRONMENT}).
   # Restrict that environment's deployment branches to the default branch, so only the
-  # base-branch workflow can assume the role. See docs/bedrock.md.
+  # base-branch workflow can get a token. See ${docs}.
   orchestrate:
     if: github.event_name != 'pull_request_review'
     runs-on: ubuntu-latest
@@ -82838,21 +82903,16 @@ ${step("Route and gate the pull request")}
 ${PERMISSIONS.map((p) => `      ${p}`).join("\n")}
       id-token: write
     steps:
-      - name: Assume the AWS role for Amazon Bedrock
-        uses: aws-actions/configure-aws-credentials@v6.3.1
-        with:
-          role-to-assume: \${{ vars.AWS_ROLE_ARN }}
-          aws-region: \${{ vars.AWS_REGION }}
-${step("Route and gate the pull request")}
+${awsStep}${step("Route and gate the pull request", true)}
 
-  # Review events run from the pull request's merge ref, so they get no AWS role. They
+  # Review events run from the pull request's merge ref, so they get no OIDC token. They
   # re-evaluate the recorded decision; an LLM step they would start is marked unavailable.
   reevaluate:
     if: github.event_name == 'pull_request_review'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-${step("Re-evaluate after a review")}
+${step("Re-evaluate after a review", false)}
 `;
 }
 /** Built-in policy used when a repository has no policy file: labels and a neutral check. */
@@ -86864,7 +86924,8 @@ const USAGE = `review-orchestrator <command> [options]
 
 Commands:
   init     [--dir <path>] [--triage none|anthropic|openai-compatible|bedrock]
-           [--self none|anthropic|openai-compatible|bedrock] [--coderabbit auto|yes|no]
+           [--self none|anthropic|openai-compatible|bedrock] [--anthropic-auth key|oidc]
+           [--coderabbit auto|yes|no]
            [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
       Write a starter .review-policy.yaml and workflow into a repository checkout.
   create-app --webhook-url <url> [--name <name>] [--org <org>] [--out <file>] [--force]
@@ -86941,8 +87002,11 @@ function initRepository(values) {
 	].includes(cr)) throw new Error("--coderabbit must be auto, yes or no");
 	const mode = values.mode ?? "shadow";
 	if (mode !== "shadow" && mode !== "enforce") throw new Error("--mode must be shadow or enforce");
+	const anthropicAuth = values["anthropic-auth"] ?? "key";
+	if (anthropicAuth !== "key" && anthropicAuth !== "oidc") throw new Error("--anthropic-auth must be key or oidc");
 	const opts = {
 		mode,
+		anthropicAuth,
 		triage: llmChoice(values.triage, "triage"),
 		self: llmChoice(values.self, "self"),
 		coderabbit: cr === "auto" ? found.coderabbit : cr === "yes",
@@ -86965,13 +87029,14 @@ function initRepository(values) {
 		writeFileSync(path, text);
 		console.log(`write  ${rel}`);
 	}
-	const { secrets, variables, oidc } = requiredEnv(opts);
+	const { secrets, variables, oidcVariables, bedrock } = requiredEnv(opts);
 	console.log("");
 	console.log(`Detected: lockfiles ${found.lockfiles.join(", ") || "none"}; CodeRabbit ${found.coderabbit ? "yes" : "no"}; bots ${found.bots.join(", ") || "none"}`);
 	const steps = ["Edit the rules in .review-policy.yaml to match where risk lives in this repository."];
 	if (secrets.length) steps.push(`Add repository secrets: ${secrets.join(", ")}`);
 	if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
-	if (oidc) steps.push("Amazon Bedrock: create an IAM role trusted through GitHub OIDC, create the environment review-orchestrator (deployment branches: default branch), and set the variables AWS_ROLE_ARN and AWS_REGION there. See docs/bedrock.md.");
+	if (oidcVariables.length) steps.push(`Claude API through GitHub OIDC: create a workload identity federation rule in the Claude Console that trusts the environment review-orchestrator (deployment branches: default branch), and set the variables ${oidcVariables.join(", ")} there (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). See docs/anthropic-oidc.md.`);
+	if (bedrock) steps.push("Amazon Bedrock: create an IAM role trusted through GitHub OIDC, create the environment review-orchestrator (deployment branches: default branch), and set the variables AWS_ROLE_ARN and AWS_REGION there. See docs/bedrock.md.");
 	steps.push(`Pin ${actionRef} in the workflow to a commit SHA once you have tried it.`);
 	steps.push("Commit both files to the default branch. The policy is read from the base branch, so it applies to pull requests opened after the merge.");
 	console.log("Next:");
@@ -86998,6 +87063,7 @@ async function main(argv) {
 			dir: { type: "string" },
 			triage: { type: "string" },
 			self: { type: "string" },
+			"anthropic-auth": { type: "string" },
 			coderabbit: { type: "string" },
 			maintainer: {
 				type: "string",

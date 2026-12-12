@@ -9,6 +9,9 @@ import * as v from "valibot";
 import type { LlmConfig } from "../policy/schema.js";
 import { type JsonRequest, type LlmClient, LlmError, outputJsonSchema } from "./client.js";
 
+type AnthropicSdkConfig = NonNullable<
+  NonNullable<ConstructorParameters<typeof Anthropic>[0]>["config"]
+>;
 type AnthropicConfig = Extract<LlmConfig, { adapter: "anthropic" }>;
 
 type Effort = AnthropicConfig["effort"];
@@ -66,6 +69,32 @@ export async function generateWithMessages<T>(
   return parsed.output;
 }
 
+/**
+ * Workload Identity Federation settings from `env`, or null when they are incomplete.
+ * Passed to the SDK through its public `config` option, so the IDs come from `env` even
+ * where it is not `process.env`. The SDK supports only a token file in `config`; a token
+ * given as the value ANTHROPIC_IDENTITY_TOKEN is read by the SDK from `process.env`, so
+ * that form works only where `env` is `process.env` (the Action, a Node server).
+ */
+function federationConfig(env: Record<string, string | undefined>): AnthropicSdkConfig | null {
+  const ruleId = env.ANTHROPIC_FEDERATION_RULE_ID;
+  const organizationId = env.ANTHROPIC_ORGANIZATION_ID;
+  const tokenFile = env.ANTHROPIC_IDENTITY_TOKEN_FILE;
+  if (!ruleId || !organizationId || !(tokenFile || env.ANTHROPIC_IDENTITY_TOKEN)) return null;
+  return {
+    organization_id: organizationId,
+    ...(env.ANTHROPIC_WORKSPACE_ID ? { workspace_id: env.ANTHROPIC_WORKSPACE_ID } : {}),
+    authentication: {
+      type: "oidc_federation",
+      federation_rule_id: ruleId,
+      ...(env.ANTHROPIC_SERVICE_ACCOUNT_ID
+        ? { service_account_id: env.ANTHROPIC_SERVICE_ACCOUNT_ID }
+        : {}),
+      ...(tokenFile ? { identity_token: { source: "file" as const, path: tokenFile } } : {}),
+    },
+  };
+}
+
 /** Claude via the official SDK, using structured outputs for schema-valid JSON. */
 export class AnthropicClient implements LlmClient {
   readonly id = "anthropic";
@@ -75,9 +104,26 @@ export class AnthropicClient implements LlmClient {
 
   constructor(config: AnthropicConfig, env: Record<string, string | undefined>) {
     const apiKey = env[config.api_key_secret];
-    if (!apiKey)
-      throw new LlmError(`environment variable ${config.api_key_secret} is not set`, "config");
-    this.client = new Anthropic({ apiKey });
+    if (apiKey) {
+      this.client = new Anthropic({ apiKey });
+    } else {
+      const federated = federationConfig(env);
+      if (!federated) {
+        throw new LlmError(
+          `no Claude credential: set ${config.api_key_secret}, or the workload identity federation variables ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_IDENTITY_TOKEN (or ANTHROPIC_IDENTITY_TOKEN_FILE)`,
+          "config",
+        );
+      }
+      try {
+        this.client = new Anthropic({ config: federated });
+      } catch (e) {
+        // For example a token given by value while `env` is not `process.env`.
+        throw new LlmError(
+          `Claude workload identity federation is misconfigured: ${(e as Error).message}`,
+          "config",
+        );
+      }
+    }
     this.model = config.model;
     this.effort = config.effort;
   }

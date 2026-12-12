@@ -208,6 +208,12 @@ The workflow uses `pull_request_target` so it works for forks. That is safe only
 nothing from the PR is checked out or executed. The policy is always read from the base
 commit, so a PR cannot change the rules it is judged by.
 
+A PR opened before a policy change therefore keeps being judged by the old policy, even
+on a manual re-run. The `review-gate` table shows the base commit and policy hash used,
+and when the default branch has a different policy it adds a note saying so. To apply the
+newer policy, update or rebase the PR branch onto the default branch. (The note costs one
+API call per run, and is skipped silently if that call fails.)
+
 ## Layout
 
 | path           | what                                                                                  |

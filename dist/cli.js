@@ -96,6 +96,7 @@ function extractDecision(summary) {
 		return null;
 	}
 }
+const shortHash = (h) => h.replace(/^sha256:/, "").slice(0, 12);
 const esc = (s) => s.replace(/[<>|]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\n/g, " ");
 function checkTitle(d) {
 	const g = d.gate;
@@ -115,6 +116,8 @@ function renderSummary(d) {
 	}
 	lines.push("| | |");
 	lines.push("|---|---|");
+	lines.push(`| Base commit | \`${d.baseSha.slice(0, 7)}\` |`);
+	lines.push(`| Policy | \`${shortHash(d.policyHash)}\` (read from the base commit) |`);
 	lines.push(`| Rule level | ${d.rule.level} (floor ${d.rule.floor}) |`);
 	lines.push(`| Matched rules | ${d.rule.matched.join(", ") || "none"} |`);
 	lines.push(`| Triage | ${d.triage.ok ? d.triage.proposedLevel : `unavailable (${esc(d.triage.error ?? "not configured")})`} |`);
@@ -140,6 +143,10 @@ function renderSummary(d) {
 		lines.push("");
 		lines.push("</details>");
 		lines.push("");
+	}
+	if (d.policyDrift) {
+		const p = d.policyDrift;
+		lines.push(`> This PR was judged by the policy at its base commit (\`${d.baseSha.slice(0, 7)}\`, \`${shortHash(d.policyHash)}\`). \`${esc(p.branch)}\` now has a different policy (\`${p.sha.slice(0, 7)}\`, \`${shortHash(p.hash)}\`); update or rebase this branch to apply it.`, "");
 	}
 	lines.push(`**Gate:** ${d.gate.enforcedConclusion} – ${d.gate.reasons.map(esc).join("; ")}`);
 	if (d.missCandidate) lines.push("", "⚠️ Flagged `review-miss:candidate` for maintainer review.");
@@ -82702,6 +82709,13 @@ function hashPolicyText(text) {
 	return `sha256:${createHash("sha256").update(text).digest("hex")}`;
 }
 /**
+* The hash recorded for a policy: the policy text, plus the triage instructions file it
+* refers to (read from the same commit), so changing either recomputes decisions.
+*/
+function policyHash(policyText, instructions) {
+	return hashPolicyText(instructions ? `${policyText}\u0000${instructions.path}\u0000${instructions.text}` : policyText);
+}
+/**
 * Parse and validate a policy file. `${VAR}` references are substituted from `env`
 * so that model names and endpoints can live in repository variables.
 */
@@ -83529,6 +83543,42 @@ async function decide(opts) {
 	};
 }
 
+// src/engine/policy-drift.ts
+/**
+* The policy is read from the PR's base commit, so a PR opened before a policy change is
+* still judged by the old one. Returns the default branch's policy when it differs, so the
+* check can say so. Costs one call when the base already is the default branch head, and
+* never fails the run: on any error the note is simply skipped.
+*/
+async function newerDefaultBranchPolicy(args) {
+	const { gh, repo, baseSha, policyPath, usedHash, env, log } = args;
+	try {
+		const head = await gh.getDefaultBranchHead(repo);
+		if (head.sha === baseSha) return void 0;
+		const text = await gh.getFileText(repo, policyPath, head.sha);
+		if (text === null) return void 0;
+		const instructionsPath = loadPolicy(text, env).policy.triage?.prompt?.instructions_path;
+		let instructions;
+		if (instructionsPath) {
+			const body = await gh.getFileText(repo, instructionsPath, head.sha);
+			if (body === null) return void 0;
+			instructions = {
+				path: instructionsPath,
+				text: body
+			};
+		}
+		const hash = policyHash(text, instructions);
+		return hash === usedHash ? void 0 : {
+			branch: head.branch,
+			sha: head.sha,
+			hash
+		};
+	} catch (e) {
+		log(`could not compare with the default branch policy: ${e.message}`);
+		return;
+	}
+}
+
 // src/adapters/human.ts
 function maintainersOf(policy) {
 	return Object.values(policy.reviewers).flatMap((r) => r.adapter === "human" ? r.maintainers : []).map((m) => m.replace(/^@/, "").toLowerCase());
@@ -83843,7 +83893,10 @@ async function handlePullRequest(opts) {
 		triageInstructions = text;
 		loaded = {
 			...loaded,
-			hash: hashPolicyText(`${fileText}\u0000${instructionsPath}\u0000${text}`)
+			hash: policyHash(fileText ?? BUILTIN_POLICY, {
+				path: instructionsPath,
+				text
+			})
 		};
 	}
 	const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
@@ -83878,9 +83931,20 @@ async function handlePullRequest(opts) {
 		buttonsAvailable: opts.buttonsAvailable ?? false
 	};
 	const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log);
+	const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters);
+	const drift = opts.policyText === void 0 ? await newerDefaultBranchPolicy({
+		gh,
+		repo,
+		baseSha: ctx.baseSha,
+		policyPath,
+		usedHash: loaded.hash,
+		env: opts.env,
+		log
+	}) : void 0;
 	const updated = {
-		...await progress(decision, run, adapters),
-		policySource
+		...rest,
+		policySource,
+		...drift ? { policyDrift: drift } : {}
 	};
 	if (opts.dryRun) return {
 		decision: updated,
@@ -86716,6 +86780,17 @@ var OctokitPort = class {
 		return {
 			files,
 			truncated: files.length >= MAX_FILES
+		};
+	}
+	async getDefaultBranchHead(r) {
+		const { data: repo } = await this.octokit.repos.get({ ...r });
+		const { data } = await this.octokit.repos.getBranch({
+			...r,
+			branch: repo.default_branch
+		});
+		return {
+			branch: repo.default_branch,
+			sha: data.commit.sha
 		};
 	}
 	async getFileText(r, path, ref) {

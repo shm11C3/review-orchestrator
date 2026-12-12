@@ -1,0 +1,89 @@
+name: release
+
+# Pushing a tag like v0.5.0 publishes a GitHub release with generated notes and moves the
+# major tag (v0 for v0.x.y) to the same commit, so `uses: ...@v0` follows the latest
+# release. Only the gh CLI and GITHUB_TOKEN are used: no third-party action runs here.
+# Pre-release tags (v0.5.0-rc.1) get a pre-release and never move the major tag.
+# Steps for the maintainer: docs/releasing.md.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check the tag name
+        run: |
+          if [[ ! "$TAG" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$TAG is not vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease"
+            exit 1
+          fi
+          echo "MAJOR_TAG=v${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          if [[ "$TAG" == *-* ]]; then
+            echo "PRERELEASE=true" >> "$GITHUB_ENV"
+          else
+            echo "PRERELEASE=false" >> "$GITHUB_ENV"
+          fi
+
+      # A release must come from the default branch, because users track the major tag.
+      - name: Check the tagged commit is on the default branch
+        run: |
+          status=$(gh api "repos/$GH_REPO/compare/$DEFAULT_BRANCH...$SHA" --jq .status)
+          if [[ "$status" != "identical" && "$status" != "behind" ]]; then
+            echo "::error::$TAG ($SHA) is not reachable from $DEFAULT_BRANCH (compare status: $status)"
+            exit 1
+          fi
+
+      - name: Create the release
+        run: |
+          flags=(--verify-tag --generate-notes --title "$TAG")
+          if [[ "$PRERELEASE" == "true" ]]; then
+            flags+=(--prerelease)
+          else
+            flags+=(--latest)
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving it as is."
+          else
+            gh release create "$TAG" "${flags[@]}"
+          fi
+
+      - name: Move the major tag
+        run: |
+          if [[ "$PRERELEASE" == "true" ]]; then
+            echo "$TAG is a pre-release; $MAJOR_TAG is not moved."
+            exit 0
+          fi
+          if current=$(gh api "repos/$GH_REPO/git/ref/tags/$MAJOR_TAG" --jq .object.sha 2> /dev/null); then
+            if [[ "$current" == "$SHA" ]]; then
+              echo "$MAJOR_TAG already points at $SHA."
+              exit 0
+            fi
+            # Only move forward: re-pushing an older tag must not roll users back.
+            status=$(gh api "repos/$GH_REPO/compare/$current...$SHA" --jq .status)
+            if [[ "$status" != "ahead" ]]; then
+              echo "::error::$SHA is not ahead of $MAJOR_TAG ($current; compare status: $status); not moving it"
+              exit 1
+            fi
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$MAJOR_TAG" -f sha="$SHA" -F force=true --silent
+            echo "Moved $MAJOR_TAG from $current to $SHA."
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$MAJOR_TAG" -f sha="$SHA" --silent
+            echo "Created $MAJOR_TAG at $SHA."
+          fi

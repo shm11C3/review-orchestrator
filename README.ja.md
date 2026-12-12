@@ -114,6 +114,9 @@ model_input:
 
 ## リポジトリへの導入
 
+はじめての方は [docs/getting-started.md](docs/getting-started.md)（英語）の短いガイドから始めてください。
+最初はAPIキーのシークレットで試し、本格的に動かすときにOIDCへ移ります。
+
 ### 1. 設定ゼロ: ワークフローファイル1つ
 
 Actionを使うワークフローを追加します。リポジトリにポリシーファイルがなければ、組み込みの
@@ -134,7 +137,7 @@ jobs:
   orchestrate:
     runs-on: ubuntu-latest
     steps:
-      - uses: shm11C3/review-orchestrator@v0 # コミットSHAで固定する
+      - uses: shm11C3/review-orchestrator@v0 # @v0 は最新の v0.x.y に追従する。本番ではコミットSHAで固定する
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```

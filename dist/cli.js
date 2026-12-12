@@ -422,7 +422,7 @@ function buildQuality(records) {
 	};
 	for (const { decision: d, labels } of records) {
 		const candidate = d.missCandidate || labels.includes("review-miss:candidate");
-		const ran = /* @__PURE__ */ new Set();
+		const ran = /* @__PURE__ */ new Map();
 		for (const s of d.steps) {
 			const q = ensure(s.reviewer);
 			q.runs++;
@@ -431,13 +431,14 @@ function buildQuality(records) {
 			else if (s.state === "skipped") q.skipped++;
 			if (s.state !== "completed") continue;
 			q.completed++;
-			ran.add(s.reviewer);
+			const level = s.role === "audit" ? d.rule.level : d.strategyLevel;
+			if (!ran.has(s.reviewer) || s.role === "audit") ran.set(s.reviewer, level);
 			q.findings += s.findingsCount ?? 0;
 			if (s.maxSeverity) q.maxSeverity[s.maxSeverity]++;
 			else if ((s.findingsCount ?? 0) > 0 && s.severityUnknown) q.severityUnknown++;
 			if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
 		}
-		if (candidate) for (const name of ran) ensure(name).candidatesByLevel[d.strategyLevel]++;
+		if (candidate) for (const [name, level] of ran) ensure(name).candidatesByLevel[level]++;
 		for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
 	}
 	const latest = /* @__PURE__ */ new Map();

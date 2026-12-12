@@ -44,6 +44,19 @@ export function hashPolicyText(text: string): string {
 }
 
 /**
+ * The hash recorded for a policy: the policy text, plus the triage instructions file it
+ * refers to (read from the same commit), so changing either recomputes decisions.
+ */
+export function policyHash(
+  policyText: string,
+  instructions?: { path: string; text: string },
+): string {
+  return hashPolicyText(
+    instructions ? `${policyText}\u0000${instructions.path}\u0000${instructions.text}` : policyText,
+  );
+}
+
+/**
  * Parse and validate a policy file. `${VAR}` references are substituted from `env`
  * so that model names and endpoints can live in repository variables.
  */

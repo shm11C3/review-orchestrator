@@ -27,9 +27,17 @@ const ruleSchema = v.strictObject({
 
 /**
  * With `block_on`, a completed review that reports a finding at or above `min_severity`
- * keeps the gate at action_required until a maintainer approves the head commit.
+ * keeps the gate at action_required until a maintainer approves the head commit. With
+ * `change_requests` (default true), a completed review whose GitHub state is
+ * CHANGES_REQUESTED does the same; this is the only signal reviewers without severity
+ * (CodeRabbit) give.
  */
-const blockOn = v.optional(v.strictObject({ min_severity: v.optional(severity, "high") }));
+const blockOn = v.optional(
+  v.strictObject({
+    min_severity: v.optional(severity, "high"),
+    change_requests: v.optional(v.boolean(), true),
+  }),
+);
 
 const strategySchema = v.variant("type", [
   v.strictObject({

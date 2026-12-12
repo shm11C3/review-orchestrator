@@ -69,13 +69,12 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
     return { state: "triggered", triggeredAt: run.now().toISOString() };
   }
 
-  async observe(run: RunContext, step: ReviewStep): Promise<StepUpdate> {
+  /** CodeRabbit's latest review that counts for this step, if any. */
+  private async latestReview(run: RunContext, step: ReviewStep) {
     const { gh, repo, ctx } = run;
-    if (step.state !== "triggered") return {};
     const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
-
     const reviews = await gh.listReviews(repo, ctx.number);
-    const review = reviews
+    return reviews
       .filter((r) => r.userLogin === this.config.bot_login)
       .filter(
         (r) =>
@@ -83,6 +82,29 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
           (!step.passive && r.submittedAt !== null && r.submittedAt >= since),
       )
       .toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+  }
+
+  /**
+   * A completed step follows CodeRabbit's latest review on the head, so a change request
+   * submitted after an earlier comment-only review still reaches `block_on` (and a later
+   * approving or comment review clears it).
+   */
+  async refresh(run: RunContext, step: ReviewStep): Promise<StepUpdate> {
+    if (step.state !== "completed") return {};
+    const review = await this.latestReview(run, step);
+    if (!review) return {};
+    return {
+      findingsCount: await run.gh.countReviewComments(run.repo, run.ctx.number, review.id),
+      changesRequested: review.state === "CHANGES_REQUESTED",
+    };
+  }
+
+  async observe(run: RunContext, step: ReviewStep): Promise<StepUpdate> {
+    const { gh, repo, ctx } = run;
+    if (step.state !== "triggered") return {};
+    const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
+
+    const review = await this.latestReview(run, step);
     if (review) {
       const count = await gh.countReviewComments(repo, ctx.number, review.id);
       return {

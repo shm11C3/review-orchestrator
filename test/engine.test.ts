@@ -333,6 +333,25 @@ describe("block_on change_requests (CodeRabbit requested changes)", () => {
     expect(cleared.decision.gate.conclusion).toBe("success");
   });
 
+  it("holds when CodeRabbit requests changes after an earlier comment-only review on the same head", async () => {
+    // A completed step is re-read, so a later change request cannot slip past block_on.
+    const { gh, run } = setup(BLOCKING);
+    const pr = gh.addPr(41, [file("apps/api/src/server.ts")]);
+    await run(41);
+    pr.reviews.push(crReview("COMMENTED"));
+    expect((await run(41)).decision.gate.conclusion).toBe("success");
+
+    pr.reviews.push({
+      ...crReview("CHANGES_REQUESTED"),
+      id: 78,
+      submittedAt: "2026-11-29T00:09:00Z",
+    });
+    pr.reviewComments[78] = 2;
+    const held = await run(41);
+    expect(held.decision.steps[0]).toMatchObject({ changesRequested: true, findingsCount: 2 });
+    expect(held.decision.gate.conclusion).toBe("action_required");
+  });
+
   it("does not hold on a COMMENTED CodeRabbit review, however many findings it has", async () => {
     const { gh, run } = setup(BLOCKING);
     const pr = gh.addPr(40, [file("apps/api/src/server.ts")]);

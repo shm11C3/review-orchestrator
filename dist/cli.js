@@ -73387,11 +73387,31 @@ var CodeRabbitReviewer = class {
 			triggeredAt: run.now().toISOString()
 		};
 	}
+	/** CodeRabbit's latest review that counts for this step, if any. */
+	async latestReview(run, step) {
+		const { gh, repo, ctx } = run;
+		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
+		return (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+	}
+	/**
+	* A completed step follows CodeRabbit's latest review on the head, so a change request
+	* submitted after an earlier comment-only review still reaches `block_on` (and a later
+	* approving or comment review clears it).
+	*/
+	async refresh(run, step) {
+		if (step.state !== "completed") return {};
+		const review = await this.latestReview(run, step);
+		if (!review) return {};
+		return {
+			findingsCount: await run.gh.countReviewComments(run.repo, run.ctx.number, review.id),
+			changesRequested: review.state === "CHANGES_REQUESTED"
+		};
+	}
 	async observe(run, step) {
 		const { gh, repo, ctx } = run;
 		if (step.state !== "triggered") return {};
 		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
-		const review = (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+		const review = await this.latestReview(run, step);
 		if (review) {
 			const count = await gh.countReviewComments(repo, ctx.number, review.id);
 			return {
@@ -83594,6 +83614,18 @@ async function progress(decision, run, adapters) {
 	const strategy = strategyFor(run.policy, decision.strategyLevel);
 	let steps = decision.steps.map((s) => ({ ...s }));
 	const shadow = run.policy.mode === "shadow";
+	for (const [i, s] of steps.entries()) {
+		const adapter = adapters.get(s.reviewer);
+		if (s.state !== "completed" || !adapter?.refresh) continue;
+		try {
+			steps[i] = {
+				...s,
+				...await adapter.refresh(run, s)
+			};
+		} catch (e) {
+			run.log(`refresh ${s.reviewer} failed: ${e.message}`);
+		}
+	}
 	const deferred = /* @__PURE__ */ new Set();
 	if (!run.ctx.draft) for (let round = 0; round < MAX_ROUNDS; round++) {
 		for (const [i, s] of steps.entries()) {

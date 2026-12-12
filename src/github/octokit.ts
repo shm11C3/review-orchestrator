@@ -7,6 +7,7 @@ import type {
   GitHubPort,
   PullInfo,
   RepoRef,
+  ReviewCommentRef,
   ReviewInfo,
   ReviewLineComment,
 } from "./port.js";
@@ -97,7 +98,43 @@ export class OctokitPort implements GitHubPort {
       state: v.state,
       commitId: v.commit_id ?? null,
       submittedAt: v.submitted_at ?? null,
+      body: v.body ?? "",
     }));
+  }
+
+  async listReviewComments(r: RepoRef, number: number, reviewId: number) {
+    const raw = await this.octokit.paginate(this.octokit.pulls.listCommentsForReview, {
+      ...r,
+      pull_number: number,
+      review_id: reviewId,
+      per_page: 100,
+    });
+    return raw.map((c): ReviewCommentRef => ({ id: c.id, nodeId: c.node_id }));
+  }
+
+  async updateReviewBody(r: RepoRef, number: number, reviewId: number, body: string) {
+    await this.octokit.pulls.updateReview({
+      ...r,
+      pull_number: number,
+      review_id: reviewId,
+      body,
+    });
+  }
+
+  async minimizeOutdated(nodeId: string): Promise<void> {
+    // @octokit/rest has no GraphQL client; the endpoint is reachable through request().
+    const { data } = await this.octokit.request("POST /graphql", {
+      query: `mutation($id: ID!) {
+        minimizeComment(input: { subjectId: $id, classifier: OUTDATED }) {
+          minimizedComment { isMinimized }
+        }
+      }`,
+      variables: { id: nodeId },
+    });
+    const errors = (data as { errors?: { message: string }[] }).errors;
+    if (errors && errors.length > 0) {
+      throw new Error(errors.map((e) => e.message).join("; "));
+    }
   }
 
   async countReviewComments(r: RepoRef, number: number, reviewId: number): Promise<number> {
@@ -118,6 +155,8 @@ export class OctokitPort implements GitHubPort {
       ...(since ? { since } : {}),
     });
     return raw.map((c) => ({
+      id: c.id,
+      nodeId: c.node_id,
       userLogin: c.user?.login ?? "ghost",
       body: c.body ?? "",
       createdAt: c.created_at,

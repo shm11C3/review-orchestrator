@@ -3,6 +3,7 @@ import * as core from "@actions/core";
 import { handlePullRequest } from "../../engine/handle.js";
 import { isPolicyProblem, reportPolicyError } from "../../engine/report-error.js";
 import { OctokitPort } from "../../github/octokit.js";
+import { runClaudeAuthCheck } from "./anthropic-check.js";
 import { provideAnthropicIdentityToken } from "./anthropic-oidc.js";
 
 const SUPPORTED = new Set([
@@ -28,6 +29,11 @@ function prNumberFromEvent(name: string, payload: Record<string, unknown>): numb
 }
 
 async function main(): Promise<void> {
+  // Verifies the Claude credential from this very workflow run; handles no pull request.
+  if (core.getBooleanInput("check-claude-auth")) {
+    await runClaudeAuthCheck(process.env);
+    return;
+  }
   const token = core.getInput("github-token", { required: true });
   const policyPath = core.getInput("policy-path") || ".review-policy.yaml";
   const dryRun = core.getBooleanInput("dry-run");

@@ -122,6 +122,22 @@ describe("renderWorkflow with Anthropic OIDC", () => {
     expect(wf).toContain("docs/anthropic-oidc.md");
   });
 
+  it("lets a manual run check the Claude credential without a pull request number", () => {
+    // Protects: the check can be started with workflow_dispatch alone, and every other event
+    // passes 'false' so a normal run never turns into a check.
+    expect(wf).toContain("check-claude-auth:\n        description:");
+    expect(wf).toMatch(/pr-number:\n\s+description: .*\n\s+required: false/);
+    expect(wf).toContain("check-claude-auth: ${{ inputs.check-claude-auth || 'false' }}");
+    expect(wf).toContain("|| github.run_id }}");
+    expect(reevaluate).not.toContain("check-claude-auth: $");
+    const key = renderWorkflow("acme/review-orchestrator@v0", {
+      triage: "none",
+      self: "anthropic",
+    });
+    expect(key).not.toContain("check-claude-auth");
+    expect(key).toContain("required: true");
+  });
+
   it("writes a policy without an API key that still loads", () => {
     const text = renderStarterPolicy({
       mode: "shadow",

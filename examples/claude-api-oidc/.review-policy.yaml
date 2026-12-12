@@ -1,0 +1,27 @@
+# .review-policy.yaml (excerpt): Claude reviewers authenticated through GitHub OIDC.
+# Only the parts that differ from a starter policy are shown; see ../acme-bookmarks.
+version: 1
+mode: shadow
+default_level: L2
+
+strategies:
+  L0: { type: skip }
+  L1: { type: review, reviewers: [claude-fast] }
+  # Cheap model first; the deeper reviewer runs only if it finds something high-severity.
+  L2: { type: cascade, reviewers: [claude-fast, claude-deep], escalate_on: { min_severity: high } }
+  # claude-fast covers the review if claude-deep is unavailable (for example on review events,
+  # which get no OIDC token).
+  L3: { type: review, reviewers: [claude-deep], fallback: claude-fast }
+  L4: { type: review, reviewers: [claude-deep], fallback: claude-fast }
+
+triage:
+  adapter: anthropic
+  model: claude-haiku-5-5
+
+reviewers:
+  claude-fast:
+    adapter: anthropic # no api_key_secret: the job exchanges a GitHub OIDC token
+    model: claude-haiku-5-5
+  claude-deep:
+    adapter: anthropic
+    model: claude-opus-5-5

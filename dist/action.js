@@ -52803,6 +52803,21 @@ var AnthropicClient = class {
 		this.model = config.model;
 		this.effort = config.effort;
 	}
+	/**
+	* Counts the input tokens of a message on the configured model, with the same credential
+	* as a review. Anthropic's token-counting endpoint creates no message and is not billed
+	* (it is only rate limited), so it verifies authentication at no cost.
+	*/
+	async countTokens(text) {
+		const { input_tokens } = await this.client.messages.countTokens({
+			model: this.model,
+			messages: [{
+				role: "user",
+				content: text
+			}]
+		});
+		return input_tokens;
+	}
 	generateJson(req) {
 		return generateWithMessages(this.client.messages, {
 			model: this.model,
@@ -104520,6 +104535,77 @@ async function provideAnthropicIdentityToken(env, deps = {
 	}
 }
 
+// src/apps/action/anthropic-check.ts
+/** Cheap model for the check; override with ANTHROPIC_CHECK_MODEL. */
+const DEFAULT_CHECK_MODEL = "claude-haiku-5-5";
+/** Claims of the GitHub OIDC token that are safe to log and decide whether a rule matches. */
+const LOGGED_CLAIMS = [
+	"sub",
+	"aud",
+	"environment",
+	"workflow_ref",
+	"ref",
+	"event_name",
+	"repository",
+	"repository_id",
+	"repository_owner",
+	"repository_owner_id"
+];
+const defaultDeps = {
+	provideToken: (env) => provideAnthropicIdentityToken(env),
+	countTokens: (model, env, text) => new AnthropicClient({
+		adapter: "anthropic",
+		model,
+		api_key_secret: "ANTHROPIC_API_KEY"
+	}, env).countTokens(text),
+	info: (m) => info(m),
+	setFailed: (m) => setFailed(m)
+};
+/** The payload of a JWT, decoded without verification (only to show non-secret claims). */
+function decodeJwtClaims(token) {
+	const part = token.split(".")[1];
+	if (!part) return null;
+	try {
+		const parsed = JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+		return parsed && typeof parsed === "object" ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+const HINTS = [
+	"The federation rule's subject must equal repo:<owner>/<repo>:environment:review-orchestrator exactly (compare it with `sub` above); a rule made from the wizard's guided fields uses a ref-based subject. Do not click 'regenerate from guided fields' after editing it.",
+	"The job must run in the environment review-orchestrator (an absent `environment` claim means it did not).",
+	"A CEL condition on workflow_ref must match the `workflow_ref` above, workflow file and ref included.",
+	"The rule must cover the workspace of the rule's organization: select one workspace, or set ANTHROPIC_WORKSPACE_ID.",
+	"ANTHROPIC_FEDERATION_RULE_ID and ANTHROPIC_ORGANIZATION_ID must be set as variables of the environment and passed to the step.",
+	"The job needs `permissions: id-token: write`.",
+	"An old ANTHROPIC_API_KEY secret outranks federation; remove it."
+];
+/**
+* Verifies the Claude credential the way a review would use it, without handling a pull
+* request: gets the GitHub OIDC token, logs its non-secret claims, and calls the token
+* counting endpoint (no message is created, nothing is billed). Never throws.
+*/
+async function runClaudeAuthCheck(env, deps = defaultDeps) {
+	const model = env.ANTHROPIC_CHECK_MODEL || "claude-haiku-5-5";
+	const viaKey = Boolean(env.ANTHROPIC_API_KEY);
+	try {
+		if (!viaKey) {
+			await deps.provideToken(env);
+			const claims = env.ANTHROPIC_IDENTITY_TOKEN ? decodeJwtClaims(env.ANTHROPIC_IDENTITY_TOKEN) : null;
+			if (claims) {
+				deps.info("GitHub OIDC token claims (compare them with the federation rule):");
+				for (const name of LOGGED_CLAIMS) deps.info(`  ${name}: ${JSON.stringify(claims[name] ?? null)}`);
+			}
+		}
+		const tokens = await deps.countTokens(model, env, "ping");
+		deps.info(`Claude auth OK: counted ${tokens} tokens on ${model} using ${viaKey ? "an API key (ANTHROPIC_API_KEY)" : "workload identity federation (GitHub OIDC)"}. Token counting is not billed.`);
+	} catch (e) {
+		const message = e instanceof Error ? e.message : String(e);
+		deps.setFailed(`Claude auth check failed (${viaKey ? "API key" : "workload identity federation"}): ${message}\nCommon causes:\n${HINTS.map((h) => `- ${h}`).join("\n")}\nSee docs/anthropic-oidc.md.`);
+	}
+}
+
 // src/apps/action/main.ts
 const SUPPORTED = /* @__PURE__ */ new Set([
 	"issue_comment",
@@ -104540,6 +104626,10 @@ function prNumberFromEvent(name, payload) {
 	return payload.pull_request?.number ?? null;
 }
 async function main() {
+	if (getBooleanInput("check-claude-auth")) {
+		await runClaudeAuthCheck(process.env);
+		return;
+	}
 	const token = getInput("github-token", { required: true });
 	const policyPath = getInput("policy-path") || ".review-policy.yaml";
 	const dryRun = getBooleanInput("dry-run");

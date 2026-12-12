@@ -13,6 +13,9 @@ inputs:
   dry-run:
     description: Compute and log the decision without writing to GitHub or calling paid reviewers.
     default: "false"
+  check-claude-auth:
+    description: Instead of handling a pull request, verify the Claude credential (API key or GitHub OIDC federation) with a free token-counting call and log the non-secret OIDC claims. Run it from the real workflow file through workflow_dispatch. See docs/anthropic-oidc.md.
+    default: "false"
 outputs:
   level:
     description: Final risk level (L0-L4).

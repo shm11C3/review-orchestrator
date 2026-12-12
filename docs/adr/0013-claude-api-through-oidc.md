@@ -27,4 +27,5 @@ AnthropicのWorkload Identity Federationは、GitHub ActionsのOIDCトークン�
 - レビューイベントでは、Claude APIを使うレビュアーが「利用不可」になり、ゲートがそれを報告する。保存した判断は再利用するので、トリアージはやり直さない。
 - SDKの `config` は、トークンをファイルでしか指定できない。値で渡す `ANTHROPIC_IDENTITY_TOKEN` は、SDKが `process.env` から読むので、環境が `process.env` でない場所（Cloudflare Workers）では使えない。そこではファイルかAPIキーを使う。
 - 古いAPIキーのSecretがワークフローに残っていると、フェデレーションより優先される。手順書に書いた。
+- Actionの入力 `check-claude-auth` で、実際のワークフローファイルから認証を検証できる（OIDCトークンのclaimを記録し、課金されないトークン数の計算を呼ぶ）。Consoleのテスト手順はenvironmentなしで別のワークフローから動くので、このルールでは通らない。
 - ルールの `subject_prefix` を誤ると、他のワークフローがClaudeを使えてしまう。environmentの `sub` を使う理由はADR 0011と同じである。

@@ -24,6 +24,8 @@ export function extractDecision(summary: string | null | undefined): Decision | 
   }
 }
 
+const shortHash = (h: string) => h.replace(/^sha256:/, "").slice(0, 12);
+
 const esc = (s: string) => s.replace(/[<>|]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\n/g, " ");
 
 export function checkTitle(d: Decision): string {
@@ -47,6 +49,8 @@ export function renderSummary(d: Decision): string {
   }
   lines.push("| | |");
   lines.push("|---|---|");
+  lines.push(`| Base commit | \`${d.baseSha.slice(0, 7)}\` |`);
+  lines.push(`| Policy | \`${shortHash(d.policyHash)}\` (read from the base commit) |`);
   lines.push(`| Rule level | ${d.rule.level} (floor ${d.rule.floor}) |`);
   lines.push(`| Matched rules | ${d.rule.matched.join(", ") || "none"} |`);
   lines.push(
@@ -89,6 +93,13 @@ export function renderSummary(d: Decision): string {
     lines.push("");
     lines.push("</details>");
     lines.push("");
+  }
+  if (d.policyDrift) {
+    const p = d.policyDrift;
+    lines.push(
+      `> This PR was judged by the policy at its base commit (\`${d.baseSha.slice(0, 7)}\`, \`${shortHash(d.policyHash)}\`). \`${esc(p.branch)}\` now has a different policy (\`${p.sha.slice(0, 7)}\`, \`${shortHash(p.hash)}\`); update or rebase this branch to apply it.`,
+      "",
+    );
   }
   lines.push(`**Gate:** ${d.gate.enforcedConclusion} – ${d.gate.reasons.map(esc).join("; ")}`);
   if (d.missCandidate) lines.push("", "⚠️ Flagged `review-miss:candidate` for maintainer review.");

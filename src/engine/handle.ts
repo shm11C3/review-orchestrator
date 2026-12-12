@@ -6,10 +6,11 @@ import type { Decision } from "../core/types.js";
 import { collectContext } from "../github/context.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
-import { hashPolicyText, type LoadedPolicy, loadPolicy, PolicyError } from "../policy/load.js";
+import { type LoadedPolicy, loadPolicy, PolicyError, policyHash } from "../policy/load.js";
 import type { LlmConfig } from "../policy/schema.js";
 import { BUILTIN_POLICY } from "../setup/starter.js";
 import { decide } from "./decide.js";
+import { newerDefaultBranchPolicy } from "./policy-drift.js";
 import { progress } from "./progress.js";
 import { CHECK_NAME, publish } from "./publish.js";
 
@@ -97,7 +98,7 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
     triageInstructions = text;
     loaded = {
       ...loaded,
-      hash: hashPolicyText(`${fileText}\u0000${instructionsPath}\u0000${text}`),
+      hash: policyHash(fileText ?? BUILTIN_POLICY, { path: instructionsPath, text }),
     };
   }
 
@@ -148,7 +149,22 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
   };
   const adapters =
     opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log);
-  const updated = { ...(await progress(decision, run, adapters)), policySource } as Decision;
+  const progressed = await progress(decision, run, adapters);
+  // Recomputed on every run, never carried over from an earlier decision.
+  const { policyDrift: _stale, ...rest } = progressed;
+  const drift =
+    opts.policyText === undefined
+      ? await newerDefaultBranchPolicy({
+          gh,
+          repo,
+          baseSha: ctx.baseSha,
+          policyPath,
+          usedHash: loaded.hash,
+          env: opts.env,
+          log,
+        })
+      : undefined;
+  const updated = { ...rest, policySource, ...(drift ? { policyDrift: drift } : {}) } as Decision;
 
   if (opts.dryRun) return { decision: updated, reused: reuse };
   const checkRunId = await publish(gh, repo, ctx, updated, {

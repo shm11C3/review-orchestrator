@@ -17,7 +17,8 @@ How a policy is evaluated:
 - `require_human: true` needs approval from a maintainer listed under a `human` reviewer.
 - `block_on: { min_severity: high }` on a `review`/`cascade` strategy holds the gate
   (`action_required`) when a reviewer that reports severity (an LLM `self` reviewer; not
-  CodeRabbit) finds something at or above the threshold, until a maintainer approves.
+  CodeRabbit) finds something at or above the threshold, or when a CodeRabbit review
+  requests changes (`change_requests`, default true), until a maintainer approves.
   It needs a `human` reviewer. It does not change `escalate_on`.
 - A renamed file is matched on both its old and new path.
 

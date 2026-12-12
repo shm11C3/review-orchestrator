@@ -202,6 +202,9 @@ export function evaluateGate(input: GateInput): GateState {
   };
 }
 
+/** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
+export const BLOCK_ON_MARKER = "(block_on ";
+
 /**
  * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
  * primary, cascade and fallback steps with a reported severity at or above the threshold
@@ -223,7 +226,7 @@ export function blockingFinding(strategy: StrategyConfig, steps: ReviewStep[]): 
     severityAtLeast(b.maxSeverity as Severity, a.maxSeverity as Severity) ? b : a,
   ).maxSeverity as Severity;
   const names = hits.map((s) => s.reviewer).join(", ");
-  return `${names} reported a ${worst} finding (block_on ${min}); a maintainer must approve`;
+  return `${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); a maintainer must approve`;
 }
 
 function foundSomething(s: ReviewStep, min: Severity): boolean {

@@ -1,0 +1,207 @@
+import { LEVELS, type Level } from "./levels.js";
+import { BLOCK_ON_MARKER } from "./strategy.js";
+import { SEVERITIES, type ReviewStep, severityAtLeast, type Severity } from "./types.js";
+import type { DecisionRecord } from "./report.js";
+
+/** A finding at or above this severity counts as "flagged" when comparing reviewers. */
+export const FLAG_SEVERITY: Severity = "high";
+
+export interface ReviewerQuality {
+  name: string;
+  /** Steps recorded for this reviewer, in any role and state. */
+  runs: number;
+  completed: number;
+  unavailable: number;
+  failed: number;
+  skipped: number;
+  /** Sum of findingsCount over completed steps. */
+  findings: number;
+  /** Completed steps with no findings. */
+  clean: number;
+  /** Completed steps by the worst severity they reported. */
+  maxSeverity: Record<Severity, number>;
+  /** Completed steps that found something but cannot report a severity. */
+  severityUnknown: number;
+  /** Decisions where block_on held the gate on a finding from this reviewer. */
+  blockOnHolds: number;
+  /** review-miss:candidate decisions, by the risk level the reviewer ran at. */
+  candidatesByLevel: Record<Level, number>;
+}
+
+export type Agreement = "both_flagged" | "both_clean" | "disagree" | "other";
+
+export interface PairAgreement {
+  a: string;
+  b: string;
+  /** Pull request heads where both reviewers completed. */
+  compared: number;
+  counts: Record<Agreement, number>;
+}
+
+export interface QualityReport {
+  reviewers: ReviewerQuality[];
+  pairs: PairAgreement[];
+}
+
+type Verdict = "flagged" | "clean" | "minor";
+
+const zeroSeverities = (): Record<Severity, number> =>
+  Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<Severity, number>;
+const zeroLevels = (): Record<Level, number> =>
+  Object.fromEntries(LEVELS.map((l) => [l, 0])) as Record<Level, number>;
+
+/**
+ * A reviewer that cannot report severity is "flagged" by any finding, since there is no
+ * way to tell a serious one from a minor one; the report says so next to the pair table.
+ */
+function verdict(s: ReviewStep): Verdict {
+  if (s.maxSeverity) return severityAtLeast(s.maxSeverity, FLAG_SEVERITY) ? "flagged" : "minor";
+  if ((s.findingsCount ?? 0) > 0) return s.severityUnknown ? "flagged" : "minor";
+  return "clean";
+}
+
+/** Reviewers named in a block_on reason produced by `blockingFinding`. */
+export function blockOnReviewers(reasons: string[]): string[] {
+  const out: string[] = [];
+  for (const r of reasons) {
+    const i = r.indexOf(` reported a `);
+    if (!r.includes(BLOCK_ON_MARKER) || i < 0) continue;
+    out.push(...r.slice(0, i).split(", "));
+  }
+  return out;
+}
+
+const WORSE: Record<Verdict, number> = { clean: 0, minor: 1, flagged: 2 };
+
+export function buildQuality(records: DecisionRecord[]): QualityReport {
+  const byName = new Map<string, ReviewerQuality>();
+  const ensure = (name: string) => {
+    let q = byName.get(name);
+    if (!q) {
+      q = {
+        name,
+        runs: 0,
+        completed: 0,
+        unavailable: 0,
+        failed: 0,
+        skipped: 0,
+        findings: 0,
+        clean: 0,
+        maxSeverity: zeroSeverities(),
+        severityUnknown: 0,
+        blockOnHolds: 0,
+        candidatesByLevel: zeroLevels(),
+      };
+      byName.set(name, q);
+    }
+    return q;
+  };
+
+  for (const { decision: d, labels } of records) {
+    const candidate = d.missCandidate || labels.includes("review-miss:candidate");
+    const ran = new Set<string>();
+    for (const s of d.steps) {
+      const q = ensure(s.reviewer);
+      q.runs++;
+      if (s.state === "unavailable") q.unavailable++;
+      else if (s.state === "failed") q.failed++;
+      else if (s.state === "skipped") q.skipped++;
+      if (s.state !== "completed") continue;
+      q.completed++;
+      ran.add(s.reviewer);
+      q.findings += s.findingsCount ?? 0;
+      if (s.maxSeverity) q.maxSeverity[s.maxSeverity]++;
+      else if ((s.findingsCount ?? 0) > 0 && s.severityUnknown) q.severityUnknown++;
+      if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
+    }
+    if (candidate) for (const name of ran) ensure(name).candidatesByLevel[d.strategyLevel]++;
+    for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
+  }
+
+  // Agreement: one decision per PR head (the latest), a reviewer's worst completed step.
+  const latest = new Map<string, DecisionRecord>();
+  for (const r of records) {
+    const key = `${r.decision.repo}#${r.decision.pr}@${r.decision.headSha}`;
+    const prev = latest.get(key);
+    if (!prev || r.decision.updatedAt >= prev.decision.updatedAt) latest.set(key, r);
+  }
+  const pairs = new Map<string, PairAgreement>();
+  for (const { decision: d } of latest.values()) {
+    const verdicts = new Map<string, Verdict>();
+    for (const s of d.steps) {
+      if (s.state !== "completed") continue;
+      const v = verdict(s);
+      const prev = verdicts.get(s.reviewer);
+      if (!prev || WORSE[v] > WORSE[prev]) verdicts.set(s.reviewer, v);
+    }
+    const names = [...verdicts.keys()].toSorted();
+    for (let i = 0; i < names.length; i++) {
+      for (let j = i + 1; j < names.length; j++) {
+        const a = names[i] as string;
+        const b = names[j] as string;
+        const va = verdicts.get(a) as Verdict;
+        const vb = verdicts.get(b) as Verdict;
+        const kind: Agreement =
+          va === "flagged" && vb === "flagged"
+            ? "both_flagged"
+            : va === "clean" && vb === "clean"
+              ? "both_clean"
+              : (va === "flagged") !== (vb === "flagged")
+                ? "disagree"
+                : "other";
+        const key = `${a}\u0000${b}`;
+        let p = pairs.get(key);
+        if (!p) {
+          p = {
+            a,
+            b,
+            compared: 0,
+            counts: { both_flagged: 0, both_clean: 0, disagree: 0, other: 0 },
+          };
+          pairs.set(key, p);
+        }
+        p.compared++;
+        p.counts[kind]++;
+      }
+    }
+  }
+
+  return {
+    reviewers: [...byName.values()].toSorted((x, y) => x.name.localeCompare(y.name)),
+    pairs: [...pairs.values()],
+  };
+}
+
+export function renderQuality(q: QualityReport): string[] {
+  if (q.reviewers.length === 0) return [];
+  const out: string[] = [];
+  out.push("Reviewer quality (per reviewer, over all recorded steps):");
+  for (const r of q.reviewers) {
+    out.push(
+      `  ${r.name}: runs ${r.runs}, completed ${r.completed}, unavailable ${r.unavailable}, failed ${r.failed}, skipped ${r.skipped}`,
+    );
+    const sev = SEVERITIES.toReversed()
+      .map((s) => `${s} ${r.maxSeverity[s]}`)
+      .join(", ");
+    out.push(
+      `    findings ${r.findings}; max severity per run: clean ${r.clean}, ${sev}, severity unknown ${r.severityUnknown}`,
+    );
+    const cands = LEVELS.map((l) => `${l} ${r.candidatesByLevel[l]}`).join(", ");
+    out.push(`    block_on holds ${r.blockOnHolds}; review-miss:candidate by level: ${cands}`);
+  }
+  out.push("");
+  out.push(
+    `Reviewer agreement (same PR and head, both completed; flagged = a ${FLAG_SEVERITY}+ finding, or any finding from a reviewer that cannot report severity):`,
+  );
+  if (q.pairs.length === 0) out.push("  no PR head has two completed reviewers");
+  for (const p of q.pairs) {
+    out.push(
+      `  ${p.a} / ${p.b}: ${p.compared} compared, both flagged ${p.counts.both_flagged}, both clean ${p.counts.both_clean}, disagree ${p.counts.disagree}, other ${p.counts.other}`,
+    );
+  }
+  out.push("");
+  out.push(
+    "Cost is not estimated: decisions do not record token usage. Agreement is not accuracy; without a human verdict (review-miss labels) neither reviewer is ground truth.",
+  );
+  return out;
+}

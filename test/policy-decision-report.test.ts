@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { embedDecision, extractDecision } from "../src/core/decision.js";
-import { buildReport, type DecisionRecord } from "../src/core/report.js";
+import { buildReport, type DecisionRecord, renderReport } from "../src/core/report.js";
 import type { Decision } from "../src/core/types.js";
 import { labelsFor } from "../src/engine/publish.js";
 import { loadPolicy, PolicyError } from "../src/policy/load.js";
@@ -152,5 +152,106 @@ describe("labelsFor", () => {
     expect(labelsFor(decision({ reason: "author_not_eligible" }))).not.toContain(
       "rv:class:llm-judgment",
     );
+  });
+});
+
+const step = (
+  reviewer: string,
+  over: Partial<Decision["steps"][number]> = {},
+): Decision["steps"][number] => ({ reviewer, role: "primary", state: "completed", ...over });
+const rec = (over: Partial<Decision>, labels: string[] = []): DecisionRecord => ({
+  decision: decision(over),
+  labels,
+  source: "replay",
+});
+
+describe("reviewer quality in the report", () => {
+  it("counts runs, states, findings and the worst severity per reviewer", () => {
+    const q = buildReport([
+      rec({
+        steps: [
+          step("self", { findingsCount: 2, maxSeverity: "high" }),
+          step("coderabbit", { state: "unavailable" }),
+        ],
+      }),
+      rec({
+        pr: 2,
+        steps: [step("self", { findingsCount: 0 }), step("coderabbit", { state: "skipped" })],
+      }),
+    ]).quality;
+    const self = q.reviewers.find((r) => r.name === "self");
+    expect(self).toMatchObject({ runs: 2, completed: 2, findings: 2, clean: 1 });
+    expect(self?.maxSeverity.high).toBe(1);
+    expect(q.reviewers.find((r) => r.name === "coderabbit")).toMatchObject({
+      runs: 2,
+      completed: 0,
+      unavailable: 1,
+      skipped: 1,
+    });
+  });
+
+  it("attributes block_on holds to the reviewers named in the gate reason", () => {
+    const reason = "self reported a high finding (block_on high); a maintainer must approve";
+    const q = buildReport([
+      rec({
+        steps: [step("self", { findingsCount: 1, maxSeverity: "high" }), step("coderabbit")],
+        gate: {
+          conclusion: "action_required",
+          enforcedConclusion: "action_required",
+          reasons: [reason],
+          humanRequired: true,
+          humanApproved: false,
+        },
+      }),
+    ]).quality;
+    expect(q.reviewers.find((r) => r.name === "self")?.blockOnHolds).toBe(1);
+    expect(q.reviewers.find((r) => r.name === "coderabbit")?.blockOnHolds).toBe(0);
+  });
+
+  it("compares two reviewers only on the same PR head where both completed", () => {
+    const flag = (r: string) => step(r, { findingsCount: 1, maxSeverity: "critical" });
+    const q = buildReport([
+      rec({ pr: 1, steps: [flag("self"), flag("coderabbit")] }),
+      rec({
+        pr: 2,
+        steps: [step("self", { findingsCount: 0 }), step("coderabbit", { findingsCount: 0 })],
+      }),
+      rec({ pr: 3, steps: [flag("self"), step("coderabbit", { findingsCount: 0 })] }),
+      rec({ pr: 4, steps: [flag("self"), step("coderabbit", { state: "unavailable" })] }),
+    ]).quality;
+    expect(q.pairs).toHaveLength(1);
+    expect(q.pairs[0]).toMatchObject({
+      a: "coderabbit",
+      b: "self",
+      compared: 3,
+      counts: { both_flagged: 1, both_clean: 1, disagree: 1, other: 0 },
+    });
+  });
+
+  it("treats any finding from a reviewer without severity as flagged", () => {
+    const q = buildReport([
+      rec({
+        steps: [
+          step("self", { findingsCount: 1, maxSeverity: "critical" }),
+          step("coderabbit", { findingsCount: 3, severityUnknown: true }),
+        ],
+      }),
+    ]).quality;
+    expect(q.pairs[0]?.counts.both_flagged).toBe(1);
+  });
+
+  it("counts review-miss candidates by the level the reviewer ran at", () => {
+    const q = buildReport([
+      rec({ strategyLevel: "L3", steps: [step("self")] }, ["review-miss:candidate"]),
+      rec({ pr: 2, strategyLevel: "L3", steps: [step("self")], missCandidate: true }),
+      rec({ pr: 3, strategyLevel: "L1", steps: [step("self")] }),
+    ]).quality;
+    expect(q.reviewers[0]?.candidatesByLevel).toMatchObject({ L3: 2, L1: 0 });
+  });
+
+  it("states that cost is not estimated", () => {
+    const text = renderReport(buildReport([rec({ steps: [step("self")] })]));
+    expect(text).toContain("Cost is not estimated");
+    expect(text).toContain("Reviewer quality");
   });
 });

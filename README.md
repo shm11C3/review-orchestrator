@@ -114,6 +114,9 @@ A matching file (or a rename from or to one) stays in the changed-files list wit
 
 ## Set up in a repository
 
+New here? [docs/getting-started.md](docs/getting-started.md) is the short guide: start
+with an API key secret, then move to OIDC when you run it for real.
+
 ### 1. Zero config: one workflow file
 
 Add a workflow that uses the action. With no policy file in the repository, a built-in
@@ -134,7 +137,7 @@ jobs:
   orchestrate:
     runs-on: ubuntu-latest
     steps:
-      - uses: shm11C3/review-orchestrator@v0 # pin to a commit SHA
+      - uses: shm11C3/review-orchestrator@v0 # @v0 follows the latest v0.x.y; pin to a commit SHA for real use
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```

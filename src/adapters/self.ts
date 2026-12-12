@@ -233,14 +233,17 @@ export class SelfReviewer implements ReviewerAdapter {
       this.exclude,
     );
     let { user } = prompt;
-    let { truncated } = prompt;
+    // Only an incomplete diff blocks approval; omitted optional full-file context does not.
+    const truncated = prompt.truncated;
+    let contextOmitted = false;
     if (this.options.fullFiles) {
       const context = await this.fileContext(run, prompt.remaining);
       if (context.text) user = `${user}\n\n${context.text}`;
-      truncated ||= context.truncated;
+      contextOmitted = context.truncated;
     }
     const notes = [
       ...(truncated ? ["diff truncated for review"] : []),
+      ...(contextOmitted ? ["some full-file context omitted"] : []),
       ...(withheldPaths.length > 0
         ? [`${withheldPaths.length} file(s) withheld from model input`]
         : []),

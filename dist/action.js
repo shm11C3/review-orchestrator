@@ -93507,13 +93507,18 @@ var SelfReviewer = class {
 			unmatchedFiles: 0
 		}, this.maxPatchChars, this.exclude);
 		let { user } = prompt;
-		let { truncated } = prompt;
+		const truncated = prompt.truncated;
+		let contextOmitted = false;
 		if (this.options.fullFiles) {
 			const context = await this.fileContext(run, prompt.remaining);
 			if (context.text) user = `${user}\n\n${context.text}`;
-			truncated ||= context.truncated;
+			contextOmitted = context.truncated;
 		}
-		const notes = [...truncated ? ["diff truncated for review"] : [], ...withheldPaths.length > 0 ? [`${withheldPaths.length} file(s) withheld from model input`] : []];
+		const notes = [
+			...truncated ? ["diff truncated for review"] : [],
+			...contextOmitted ? ["some full-file context omitted"] : [],
+			...withheldPaths.length > 0 ? [`${withheldPaths.length} file(s) withheld from model input`] : []
+		];
 		try {
 			const out = await this.client.generateJson({
 				system: buildReviewSystemPrompt(this.options.instructions),
@@ -101941,6 +101946,18 @@ var NoPolicyError = class extends Error {
 		this.name = "NoPolicyError";
 	}
 };
+const LLM_ADAPTERS = /* @__PURE__ */ new Set([
+	"anthropic",
+	"openai-compatible",
+	"bedrock"
+]);
+/**
+* A decision recorded before LLM reviews returned a verdict (ADR 0016) has completed LLM
+* steps without one; reusing it would let the gate pass without the verdict now required.
+*/
+function hasLlmReviewWithoutVerdict(d, policy) {
+	return d.steps.some((s) => s.state === "completed" && s.verdict === void 0 && LLM_ADAPTERS.has(policy.reviewers[s.reviewer]?.adapter ?? ""));
+}
 /**
 * Handle a pull request event end to end. The policy always comes from the base commit,
 * so a pull request cannot change the rules it is judged by.
@@ -101977,7 +101994,7 @@ async function handlePullRequest(opts) {
 	};
 	const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
 	const previous = extractDecision(existing?.summary);
-	const reuse = !opts.fresh && previous !== null && previous.headSha === ctx.headSha && previous.policyHash === loaded.hash;
+	const reuse = !opts.fresh && previous !== null && previous.headSha === ctx.headSha && previous.policyHash === loaded.hash && !hasLlmReviewWithoutVerdict(previous, loaded.policy);
 	const decision = reuse ? previous : await decide({
 		gh,
 		repo,
@@ -105426,6 +105443,10 @@ async function main() {
 		return;
 	}
 	if (merged) {
+		if (dryRun) {
+			info(`dry run: not recording the merge of #${number}`);
+			return;
+		}
 		const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
 		const recorded = await recordMerge({
 			gh,

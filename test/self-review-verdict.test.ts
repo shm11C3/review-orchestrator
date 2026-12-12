@@ -98,6 +98,26 @@ describe("SelfReviewer verdict", () => {
     expect(gh.commentReviews[0]?.body).toContain("Verdict: request changes");
   });
 
+  // Protects: optional full-file context that did not fit never blocks an approval on a
+  // diff the model saw in full.
+  it("still approves when only the optional full-file context was omitted", async () => {
+    const small = { ...file("src/a.ts", { patch: "@@ -1 +1 @@\n+x" }), blobSha: "b1" };
+    const { gh, rc } = run([small]);
+    gh.blobs.set("b1", "y".repeat(10_000));
+    const reviewer = new SelfReviewer(
+      "self",
+      new FakeLlm({
+        review: { summary: "s", findings: [], verdict: "approve", verdict_reason: "ok" },
+      }),
+      500,
+      [],
+      { fullFiles: true },
+    );
+    const step = await reviewer.trigger(rc);
+    expect(step).toMatchObject({ state: "completed", verdict: "approve" });
+    expect(step.note).toContain("full-file context omitted");
+  });
+
   // Protects: the system prompt tells the model what each verdict means.
   it("explains approve and request_changes in the system prompt", () => {
     const prompt = buildReviewSystemPrompt();

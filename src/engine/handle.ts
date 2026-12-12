@@ -69,6 +69,21 @@ export class NoPolicyError extends Error {
   }
 }
 
+const LLM_ADAPTERS = new Set(["anthropic", "openai-compatible", "bedrock"]);
+
+/**
+ * A decision recorded before LLM reviews returned a verdict (ADR 0016) has completed LLM
+ * steps without one; reusing it would let the gate pass without the verdict now required.
+ */
+export function hasLlmReviewWithoutVerdict(d: Decision, policy: LoadedPolicy["policy"]): boolean {
+  return d.steps.some(
+    (s) =>
+      s.state === "completed" &&
+      s.verdict === undefined &&
+      LLM_ADAPTERS.has(policy.reviewers[s.reviewer]?.adapter ?? ""),
+  );
+}
+
 /**
  * Handle a pull request event end to end. The policy always comes from the base commit,
  * so a pull request cannot change the rules it is judged by.
@@ -117,7 +132,8 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
     !opts.fresh &&
     previous !== null &&
     previous.headSha === ctx.headSha &&
-    previous.policyHash === loaded.hash;
+    previous.policyHash === loaded.hash &&
+    !hasLlmReviewWithoutVerdict(previous, loaded.policy);
 
   const decision = reuse
     ? (previous as Decision)

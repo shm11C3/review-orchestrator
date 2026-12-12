@@ -3,10 +3,16 @@ import { CodeRabbitReviewer } from "../src/adapters/coderabbit.js";
 import { SelfReviewer } from "../src/adapters/self.js";
 import type { ReviewerAdapter } from "../src/adapters/types.js";
 import { extractDecision } from "../src/core/decision.js";
-import { handlePullRequest, NoPolicyError } from "../src/engine/handle.js";
+import type { Decision } from "../src/core/types.js";
+import {
+  handlePullRequest,
+  hasLlmReviewWithoutVerdict,
+  NoPolicyError,
+} from "../src/engine/handle.js";
 import { mergeFromEvent, recordMerge } from "../src/engine/merge.js";
 import { FakeGitHub, FakeLlm, file, REPO } from "./fakes.js";
 import { POLICY_YAML } from "./policy-fixture.js";
+import { loadPolicy } from "../src/policy/load.js";
 
 const NOW = () => new Date("2026-11-29T00:00:00Z");
 
@@ -653,5 +659,28 @@ describe("mergeFromEvent", () => {
     expect(mergeFromEvent("pull_request", closed({ merged: false }))).toBe("ignore");
     expect(mergeFromEvent("pull_request_target", { action: "synchronize" })).toBeNull();
     expect(mergeFromEvent("pull_request_review", closed({ merged: true }))).toBeNull();
+  });
+});
+
+/** A recorded decision with an LLM step (optionally with a verdict) and CodeRabbit. */
+const recorded = (verdict?: "approve") =>
+  ({
+    steps: [
+      {
+        reviewer: "self",
+        role: "primary",
+        state: "completed",
+        ...(verdict ? { verdict } : {}),
+      },
+      { reviewer: "coderabbit", role: "cascade", state: "completed" },
+    ],
+  }) as unknown as Decision;
+
+describe("decisions recorded before LLM verdicts existed", () => {
+  // Protects: an upgraded installation never passes the gate on a pre-verdict LLM review.
+  it("are not reused when a completed LLM review has no verdict", () => {
+    const { policy } = loadPolicy(POLICY_YAML, {});
+    expect(hasLlmReviewWithoutVerdict(recorded(), policy)).toBe(true);
+    expect(hasLlmReviewWithoutVerdict(recorded("approve"), policy)).toBe(false);
   });
 });

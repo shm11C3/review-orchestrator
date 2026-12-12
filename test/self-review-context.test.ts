@@ -248,7 +248,7 @@ describe("SelfReviewer: full_files context", () => {
     const user = t.llm.calls[0]?.user ?? "";
     expect(user).toContain("small");
     expect(user).not.toContain(big);
-    expect(r.note).toContain("truncated");
+    expect(r.note).toContain("full-file context omitted");
   });
 
   it("cannot be used to close the untrusted fence from inside a file", async () => {

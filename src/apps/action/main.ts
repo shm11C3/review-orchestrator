@@ -63,6 +63,10 @@ async function main(): Promise<void> {
     return;
   }
   if (merged) {
+    if (dryRun) {
+      core.info(`dry run: not recording the merge of #${number}`);
+      return;
+    }
     const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
     const recorded = await recordMerge({
       gh,

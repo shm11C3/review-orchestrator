@@ -100,8 +100,13 @@ secret and its line in the workflow.
   that use the Claude API are unavailable there and the policy's `fallback` applies.
   The decision recorded earlier is reused, so triage does not run again.
 - **How the token gets to the SDK.** The Action requests the OIDC token (about five minutes
-  of validity) and sets it in memory as `ANTHROPIC_IDENTITY_TOKEN`; the SDK exchanges it on
-  first use. If the job has no `id-token: write`, the Action logs a warning and continues.
+  of validity), writes it to a file under `RUNNER_TEMP` (mode 0600), and sets
+  `ANTHROPIC_IDENTITY_TOKEN_FILE` to it; it does not set `ANTHROPIC_IDENTITY_TOKEN`. The
+  SDK re-reads that file on every token exchange, and the Action replaces its content with
+  a new token when less than 60 seconds of the old one are left, so a run longer than five
+  minutes keeps working. The token is masked and never logged; the file is removed when the
+  run ends. If the job has no `id-token: write`, the Action logs a warning and continues. A
+  failed refresh logs a warning (without the token) and is retried every 15 seconds.
 - **Self-hosted server.** It reads the same variables. A token given by value
   (`ANTHROPIC_IDENTITY_TOKEN`) works only where the environment is `process.env`; elsewhere,
   such as Cloudflare Workers, use `ANTHROPIC_IDENTITY_TOKEN_FILE` or an API key.

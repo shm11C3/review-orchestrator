@@ -1,6 +1,10 @@
 import * as core from "@actions/core";
 import { AnthropicClient } from "../../llm/anthropic.js";
-import { provideAnthropicIdentityToken } from "./anthropic-oidc.js";
+import {
+  provideAnthropicIdentityToken,
+  readIdentityToken,
+  type TokenRefresher,
+} from "./anthropic-oidc.js";
 
 /** Cheap model for the check; override with ANTHROPIC_CHECK_MODEL. */
 export const DEFAULT_CHECK_MODEL = "claude-haiku-5-5";
@@ -20,7 +24,7 @@ const LOGGED_CLAIMS = [
 ] as const;
 
 export interface ClaudeAuthCheckDeps {
-  provideToken: (env: NodeJS.ProcessEnv) => Promise<void>;
+  provideToken: (env: NodeJS.ProcessEnv) => Promise<TokenRefresher | void>;
   /** Builds the client the reviewers use and counts the tokens of one message. */
   countTokens: (model: string, env: NodeJS.ProcessEnv, text: string) => Promise<number>;
   info: (message: string) => void;
@@ -73,12 +77,12 @@ export async function runClaudeAuthCheck(
 ): Promise<void> {
   const model = env.ANTHROPIC_CHECK_MODEL || DEFAULT_CHECK_MODEL;
   const viaKey = Boolean(env.ANTHROPIC_API_KEY);
+  let refresher: TokenRefresher | void = undefined;
   try {
     if (!viaKey) {
-      await deps.provideToken(env);
-      const claims = env.ANTHROPIC_IDENTITY_TOKEN
-        ? decodeJwtClaims(env.ANTHROPIC_IDENTITY_TOKEN)
-        : null;
+      refresher = await deps.provideToken(env);
+      const token = readIdentityToken(env);
+      const claims = token ? decodeJwtClaims(token) : null;
       if (claims) {
         deps.info("GitHub OIDC token claims (compare them with the federation rule):");
         for (const name of LOGGED_CLAIMS) {
@@ -95,5 +99,7 @@ export async function runClaudeAuthCheck(
     deps.setFailed(
       `Claude auth check failed (${viaKey ? "API key" : "workload identity federation"}): ${message}\nCommon causes:\n${HINTS.map((h) => `- ${h}`).join("\n")}\nSee docs/anthropic-oidc.md.`,
     );
+  } finally {
+    refresher?.stop();
   }
 }

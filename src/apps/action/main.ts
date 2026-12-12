@@ -55,8 +55,23 @@ async function main(): Promise<void> {
     return;
   }
 
-  await provideAnthropicIdentityToken(process.env);
+  const tokenRefresher = await provideAnthropicIdentityToken(process.env);
+  try {
+    await handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number);
+  } finally {
+    tokenRefresher.stop();
+  }
+}
 
+async function handle(
+  token: string,
+  policyPath: string,
+  dryRun: boolean,
+  builtinPolicyWhenMissing: boolean,
+  owner: string,
+  repoName: string,
+  number: number,
+): Promise<void> {
   const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
   const repo = { owner, repo: repoName };
   try {

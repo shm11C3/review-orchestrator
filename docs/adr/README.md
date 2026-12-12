@@ -18,3 +18,4 @@
 | [0012](0012-withhold-paths-from-model-input.md)          | 指定したパスの内容は、LLMに送らない                                                    |
 | [0013](0013-claude-api-through-oidc.md)                  | Claude APIはGitHub OIDCのWorkload Identity Federationで使い、ルールはenvironmentで絞る |
 | [0014](0014-gate-blocks-on-serious-findings.md)          | ゲートは重大な指摘で止め、メンテナの承認で解除する                                     |
+| [0015](0015-oidc-token-file-and-refresh.md)              | GitHubのOIDCトークンはRUNNER_TEMPのファイルで渡し、期限の前に更新する                  |

@@ -120,6 +120,14 @@ export class FakeGitHub implements GitHubPort {
   async getBlobText(_r: RepoRef, sha: string) {
     return this.blobs.get(sha) ?? null;
   }
+  /** Set to move the default branch past the PR's base commit; null makes the call fail. */
+  defaultBranchHead: { branch: string; sha: string } | null = { branch: "main", sha: "base" };
+  defaultBranchCalls = 0;
+  async getDefaultBranchHead(_r: RepoRef) {
+    this.defaultBranchCalls++;
+    if (!this.defaultBranchHead) throw new Error("boom");
+    return this.defaultBranchHead;
+  }
   async getFileText(_r: RepoRef, path: string, ref: string) {
     return this.files.get(`${ref}:${path}`) ?? null;
   }

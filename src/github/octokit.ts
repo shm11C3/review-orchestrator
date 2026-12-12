@@ -82,6 +82,12 @@ export class OctokitPort implements GitHubPort {
     }
   }
 
+  async getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }> {
+    const { data: repo } = await this.octokit.repos.get({ ...r });
+    const { data } = await this.octokit.repos.getBranch({ ...r, branch: repo.default_branch });
+    return { branch: repo.default_branch, sha: data.commit.sha };
+  }
+
   async getFileText(r: RepoRef, path: string, ref: string): Promise<string | null> {
     try {
       const { data } = await this.octokit.repos.getContent({ ...r, path, ref });

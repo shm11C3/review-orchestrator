@@ -6,10 +6,17 @@ import type { Decision } from "../core/types.js";
 import { collectContext } from "../github/context.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
-import { hashPolicyText, type LoadedPolicy, loadPolicy, PolicyError } from "../policy/load.js";
+import {
+  instructionFiles,
+  type LoadedPolicy,
+  loadPolicy,
+  PolicyError,
+  policyHash,
+} from "../policy/load.js";
 import type { LlmConfig } from "../policy/schema.js";
 import { BUILTIN_POLICY } from "../setup/starter.js";
 import { decide } from "./decide.js";
+import { newerDefaultBranchPolicy } from "./policy-drift.js";
 import { progress } from "./progress.js";
 import { CHECK_NAME, publish } from "./publish.js";
 
@@ -83,7 +90,8 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
 
   // Instruction files (triage and LLM reviewers) are part of the policy: read from the same
   // base commit, and folded into the policy hash so changing one recomputes decisions.
-  const readInstructions = async (path: string, label: string): Promise<string> => {
+  const files: { path: string; text: string }[] = [];
+  for (const { path, label } of instructionFiles(loaded.policy)) {
     const text = opts.readLocalFile
       ? opts.readLocalFile(path)
       : await gh.getFileText(repo, path, ctx.baseSha);
@@ -92,33 +100,16 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
         `${label}: ${path} does not exist${opts.readLocalFile ? "" : ` on the base branch (${ctx.baseSha.slice(0, 7)})`}`,
       ]);
     }
-    return text;
-  };
-  const baseHashInput = `${fileText}`;
-  let hashInput = baseHashInput;
-  let triageInstructions: string | undefined;
-  const instructionsPath = loaded.policy.triage?.prompt?.instructions_path;
-  if (instructionsPath) {
-    triageInstructions = await readInstructions(
-      instructionsPath,
-      "triage.prompt.instructions_path",
-    );
-    hashInput = `${hashInput}\u0000${instructionsPath}\u0000${triageInstructions}`;
+    files.push({ path, text });
   }
+  const textOf = (path: string | undefined) => files.find((f) => f.path === path)?.text;
+  const triageInstructions = textOf(loaded.policy.triage?.prompt?.instructions_path);
   const reviewerInstructions: Record<string, string> = {};
-  const byPath = new Map<string, string>();
   for (const [name, cfg] of Object.entries(loaded.policy.reviewers)) {
-    const path = "prompt" in cfg ? cfg.prompt?.instructions_path : undefined;
-    if (!path) continue;
-    let text = byPath.get(path);
-    if (text === undefined) {
-      text = await readInstructions(path, `reviewers.${name}.prompt.instructions_path`);
-      byPath.set(path, text);
-      hashInput = `${hashInput}\u0000${path}\u0000${text}`;
-    }
-    reviewerInstructions[name] = text;
+    const text = textOf("prompt" in cfg ? cfg.prompt?.instructions_path : undefined);
+    if (text !== undefined) reviewerInstructions[name] = text;
   }
-  if (hashInput !== baseHashInput) loaded = { ...loaded, hash: hashPolicyText(hashInput) };
+  if (files.length > 0) loaded = { ...loaded, hash: policyHash(fileText ?? BUILTIN_POLICY, files) };
 
   const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
   const previous = extractDecision(existing?.summary);
@@ -162,14 +153,29 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
         return latest.headSha === ctx.headSha ? "ready" : "superseded";
       }),
     log,
+    ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
     clicks: opts.clicks ?? [],
     buttonsAvailable: opts.buttonsAvailable ?? false,
-    ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
   };
   const adapters =
     opts.adapters ??
     buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log, reviewerInstructions);
-  const updated = { ...(await progress(decision, run, adapters)), policySource } as Decision;
+  const progressed = await progress(decision, run, adapters);
+  // Recomputed on every run, never carried over from an earlier decision.
+  const { policyDrift: _stale, ...rest } = progressed;
+  const drift =
+    opts.policyText === undefined
+      ? await newerDefaultBranchPolicy({
+          gh,
+          repo,
+          baseSha: ctx.baseSha,
+          policyPath,
+          usedHash: loaded.hash,
+          env: opts.env,
+          log,
+        })
+      : undefined;
+  const updated = { ...rest, policySource, ...(drift ? { policyDrift: drift } : {}) } as Decision;
 
   if (opts.dryRun) return { decision: updated, reused: reuse };
   const checkRunId = await publish(gh, repo, ctx, updated, {

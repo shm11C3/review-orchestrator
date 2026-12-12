@@ -3937,6 +3937,17 @@ var OctokitPort = class {
 			throw e;
 		}
 	}
+	async getDefaultBranchHead(r) {
+		const { data: repo } = await this.octokit.repos.get({ ...r });
+		const { data } = await this.octokit.repos.getBranch({
+			...r,
+			branch: repo.default_branch
+		});
+		return {
+			branch: repo.default_branch,
+			sha: data.commit.sha
+		};
+	}
 	async getFileText(r, path, ref) {
 		try {
 			const { data } = await this.octokit.repos.getContent({
@@ -4190,6 +4201,7 @@ function extractDecision(summary) {
 		return null;
 	}
 }
+const shortHash = (h) => h.replace(/^sha256:/, "").slice(0, 12);
 const esc = (s) => s.replace(/[<>|]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\n/g, " ");
 function checkTitle(d) {
 	const g = d.gate;
@@ -4209,6 +4221,8 @@ function renderSummary(d) {
 	}
 	lines.push("| | |");
 	lines.push("|---|---|");
+	lines.push(`| Base commit | \`${d.baseSha.slice(0, 7)}\` |`);
+	lines.push(`| Policy | \`${shortHash(d.policyHash)}\` (read from the base commit) |`);
 	lines.push(`| Rule level | ${d.rule.level} (floor ${d.rule.floor}) |`);
 	lines.push(`| Matched rules | ${d.rule.matched.join(", ") || "none"} |`);
 	lines.push(`| Triage | ${d.triage.ok ? d.triage.proposedLevel : `unavailable (${esc(d.triage.error ?? "not configured")})`} |`);
@@ -4234,6 +4248,10 @@ function renderSummary(d) {
 		lines.push("");
 		lines.push("</details>");
 		lines.push("");
+	}
+	if (d.policyDrift) {
+		const p = d.policyDrift;
+		lines.push(`> This PR was judged by the policy at its base commit (\`${d.baseSha.slice(0, 7)}\`, \`${shortHash(d.policyHash)}\`). \`${esc(p.branch)}\` now has a different policy (\`${p.sha.slice(0, 7)}\`, \`${shortHash(p.hash)}\`); update or rebase this branch to apply it.`, "");
 	}
 	lines.push(`**Gate:** ${d.gate.enforcedConclusion} – ${d.gate.reasons.map(esc).join("; ")}`);
 	if (d.missCandidate) lines.push("", "⚠️ Flagged `review-miss:candidate` for maintainer review.");
@@ -39345,6 +39363,22 @@ function federationConfig(env) {
 		}
 	};
 }
+/**
+* One SDK client per federation setting, shared by every reviewer and triage in the
+* process. Anthropic rejects a second exchange of the same GitHub OIDC token
+* (`jti_reused`), so separate clients, each with its own token cache, made every Claude
+* call after the first fail. A shared client exchanges once and reuses the access token.
+*/
+const federatedClients = /* @__PURE__ */ new Map();
+function federatedClient(config) {
+	const key = JSON.stringify(config);
+	let client = federatedClients.get(key);
+	if (!client) {
+		client = new Anthropic({ config });
+		federatedClients.set(key, client);
+	}
+	return client;
+}
 /** Claude via the official SDK, using structured outputs for schema-valid JSON. */
 var AnthropicClient = class {
 	id = "anthropic";
@@ -39358,7 +39392,7 @@ var AnthropicClient = class {
 			const federated = federationConfig(env);
 			if (!federated) throw new LlmError(`no Claude credential: set ${config.api_key_secret}, or the workload identity federation variables ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_IDENTITY_TOKEN (or ANTHROPIC_IDENTITY_TOKEN_FILE)`, "config");
 			try {
-				this.client = new Anthropic({ config: federated });
+				this.client = federatedClient(federated);
 			} catch (e) {
 				throw new LlmError(`Claude workload identity federation is misconfigured: ${e.message}`, "config");
 			}
@@ -77689,18 +77723,39 @@ var CodeRabbitReviewer = class {
 			triggeredAt: run.now().toISOString()
 		};
 	}
+	/** CodeRabbit's latest review that counts for this step, if any. */
+	async latestReview(run, step) {
+		const { gh, repo, ctx } = run;
+		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
+		return (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+	}
+	/**
+	* A completed step follows CodeRabbit's latest review on the head, so a change request
+	* submitted after an earlier comment-only review still reaches `block_on` (and a later
+	* approving or comment review clears it).
+	*/
+	async refresh(run, step) {
+		if (step.state !== "completed") return {};
+		const review = await this.latestReview(run, step);
+		if (!review) return {};
+		return {
+			findingsCount: await run.gh.countReviewComments(run.repo, run.ctx.number, review.id),
+			changesRequested: review.state === "CHANGES_REQUESTED"
+		};
+	}
 	async observe(run, step) {
 		const { gh, repo, ctx } = run;
 		if (step.state !== "triggered") return {};
 		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
-		const review = (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+		const review = await this.latestReview(run, step);
 		if (review) {
 			const count = await gh.countReviewComments(repo, ctx.number, review.id);
 			return {
 				state: "completed",
 				completedAt: review.submittedAt ?? run.now().toISOString(),
 				findingsCount: count,
-				severityUnknown: true
+				severityUnknown: true,
+				...review.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
 			};
 		}
 		if ((await gh.listIssueComments(repo, ctx.number, step.passive ? void 0 : since)).some((c) => c.userLogin === this.config.bot_login && c.body.includes("rate limited by coderabbit.ai"))) return {
@@ -86888,9 +86943,15 @@ const ruleSchema = strictObject({
 });
 /**
 * With `block_on`, a completed review that reports a finding at or above `min_severity`
-* keeps the gate at action_required until a maintainer approves the head commit.
+* keeps the gate at action_required until a maintainer approves the head commit. With
+* `change_requests` (default true), a completed review whose GitHub state is
+* CHANGES_REQUESTED does the same; this is the only signal reviewers without severity
+* (CodeRabbit) give.
 */
-const blockOn = optional(strictObject({ min_severity: optional(severity, "high") }));
+const blockOn = optional(strictObject({
+	min_severity: optional(severity, "high"),
+	change_requests: optional(boolean(), true)
+}));
 const strategySchema = variant("type", [
 	strictObject({
 		type: literal("skip"),
@@ -87164,6 +87225,33 @@ function substituteEnv(value, env) {
 }
 function hashPolicyText(text) {
 	return `sha256:${createHash("sha256").update(text).digest("hex")}`;
+}
+/**
+* The hash recorded for a policy: the policy text, plus the triage instructions file it
+* refers to (read from the same commit), so changing either recomputes decisions.
+*/
+function policyHash(policyText, instructions = []) {
+	return hashPolicyText(policyText + instructions.map((f) => `\u0000${f.path}\u0000${f.text}`).join(""));
+}
+/**
+* Instruction files that belong to the policy, in hashing order: the triage file, then
+* each distinct reviewer file. `label` names the policy key, for errors.
+*/
+function instructionFiles(policy) {
+	const out = [];
+	const triage = policy.triage?.prompt?.instructions_path;
+	if (triage) out.push({
+		path: triage,
+		label: "triage.prompt.instructions_path"
+	});
+	for (const [name, cfg] of Object.entries(policy.reviewers)) {
+		const path = "prompt" in cfg ? cfg.prompt?.instructions_path : void 0;
+		if (path && !out.some((f) => f.path === path)) out.push({
+			path,
+			label: `reviewers.${name}.prompt.instructions_path`
+		});
+	}
+	return out;
 }
 /**
 * Parse and validate a policy file. `${VAR}` references are substituted from `env`
@@ -87737,19 +87825,35 @@ function evaluateGate(input) {
 		...input.approvals?.length ? { approvals: input.approvals } : {}
 	};
 }
+/** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
+const BLOCK_ON_MARKER = "(block_on ";
 /**
 * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
-* primary, cascade and fallback steps with a reported severity at or above the threshold
-* count: audit steps never block, and a reviewer that cannot report severity (for example
-* CodeRabbit, whose output is not parsed for severity) never blocks.
+* primary, cascade and fallback steps count, and audit steps never block. A step blocks
+* when it reported a severity at or above the threshold, or (with `change_requests`) when
+* its review requested changes. A reviewer that cannot report severity (for example
+* CodeRabbit, whose output is not parsed for severity) and did not request changes never
+* blocks, however many findings it has.
 */
 function blockingFinding(strategy, steps) {
 	if (strategy.type === "skip" || !strategy.block_on) return void 0;
 	const min = strategy.block_on.min_severity;
-	const hits = steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
-	if (hits.length === 0) return void 0;
-	const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
-	return `${hits.map((s) => s.reviewer).join(", ")} reported a ${worst} finding (block_on ${min}); a maintainer must approve`;
+	const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
+	const reasons = [];
+	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
+	if (hits.length > 0) {
+		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
+		const names = hits.map((s) => s.reviewer).join(", ");
+		reasons.push(`${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); a maintainer must approve`);
+	}
+	if (strategy.block_on.change_requests) {
+		const requested = counted.filter((s) => s.changesRequested);
+		if (requested.length > 0) {
+			const names = requested.map((s) => s.reviewer).join(", ");
+			reasons.push(`${names} requested changes ${BLOCK_ON_MARKER}change_requests); a maintainer must approve`);
+		}
+	}
+	return reasons.length > 0 ? reasons.join("; ") : void 0;
 }
 function foundSomething(s, min) {
 	if (s.state !== "completed") return false;
@@ -87857,6 +87961,41 @@ async function decide(opts) {
 	};
 }
 
+// src/engine/policy-drift.ts
+/**
+* The policy is read from the PR's base commit, so a PR opened before a policy change is
+* still judged by the old one. Returns the default branch's policy when it differs, so the
+* check can say so. Costs one call when the base already is the default branch head, and
+* never fails the run: on any error the note is simply skipped.
+*/
+async function newerDefaultBranchPolicy(args) {
+	const { gh, repo, baseSha, policyPath, usedHash, env, log } = args;
+	try {
+		const head = await gh.getDefaultBranchHead(repo);
+		if (head.sha === baseSha) return void 0;
+		const text = await gh.getFileText(repo, policyPath, head.sha);
+		if (text === null) return void 0;
+		const files = [];
+		for (const { path } of instructionFiles(loadPolicy(text, env).policy)) {
+			const body = await gh.getFileText(repo, path, head.sha);
+			if (body === null) return void 0;
+			files.push({
+				path,
+				text: body
+			});
+		}
+		const hash = policyHash(text, files);
+		return hash === usedHash ? void 0 : {
+			branch: head.branch,
+			sha: head.sha,
+			hash
+		};
+	} catch (e) {
+		log(`could not compare with the default branch policy: ${e.message}`);
+		return;
+	}
+}
+
 // src/adapters/human.ts
 function maintainersOf(policy) {
 	return Object.values(policy.reviewers).flatMap((r) => r.adapter === "human" ? r.maintainers : []).map((m) => m.replace(/^@/, "").toLowerCase());
@@ -87962,6 +88101,18 @@ async function progress(decision, run, adapters) {
 	const strategy = strategyFor(run.policy, decision.strategyLevel);
 	let steps = decision.steps.map((s) => ({ ...s }));
 	const shadow = run.policy.mode === "shadow";
+	for (const [i, s] of steps.entries()) {
+		const adapter = adapters.get(s.reviewer);
+		if (s.state !== "completed" || !adapter?.refresh) continue;
+		try {
+			steps[i] = {
+				...s,
+				...await adapter.refresh(run, s)
+			};
+		} catch (e) {
+			run.log(`refresh ${s.reviewer} failed: ${e.message}`);
+		}
+	}
 	const deferred = /* @__PURE__ */ new Set();
 	if (!run.ctx.draft) for (let round = 0; round < MAX_ROUNDS; round++) {
 		for (const [i, s] of steps.entries()) {
@@ -88076,35 +88227,25 @@ async function handlePullRequest(opts) {
 	if (fileText === null && !opts.builtinPolicyWhenMissing) throw new NoPolicyError(policyPath, ctx.baseSha);
 	const policySource = fileText === null ? "builtin" : "file";
 	let loaded = loadPolicy(fileText ?? BUILTIN_POLICY, opts.env);
-	const readInstructions = async (path, label) => {
+	const files = [];
+	for (const { path, label } of instructionFiles(loaded.policy)) {
 		const text = opts.readLocalFile ? opts.readLocalFile(path) : await gh.getFileText(repo, path, ctx.baseSha);
 		if (text === null) throw new PolicyError("policy failed validation", [`${label}: ${path} does not exist${opts.readLocalFile ? "" : ` on the base branch (${ctx.baseSha.slice(0, 7)})`}`]);
-		return text;
-	};
-	const baseHashInput = `${fileText}`;
-	let hashInput = baseHashInput;
-	let triageInstructions;
-	const instructionsPath = loaded.policy.triage?.prompt?.instructions_path;
-	if (instructionsPath) {
-		triageInstructions = await readInstructions(instructionsPath, "triage.prompt.instructions_path");
-		hashInput = `${hashInput}\u0000${instructionsPath}\u0000${triageInstructions}`;
+		files.push({
+			path,
+			text
+		});
 	}
+	const textOf = (path) => files.find((f) => f.path === path)?.text;
+	const triageInstructions = textOf(loaded.policy.triage?.prompt?.instructions_path);
 	const reviewerInstructions = {};
-	const byPath = /* @__PURE__ */ new Map();
 	for (const [name, cfg] of Object.entries(loaded.policy.reviewers)) {
-		const path = "prompt" in cfg ? cfg.prompt?.instructions_path : void 0;
-		if (!path) continue;
-		let text = byPath.get(path);
-		if (text === void 0) {
-			text = await readInstructions(path, `reviewers.${name}.prompt.instructions_path`);
-			byPath.set(path, text);
-			hashInput = `${hashInput}\u0000${path}\u0000${text}`;
-		}
-		reviewerInstructions[name] = text;
+		const text = textOf("prompt" in cfg ? cfg.prompt?.instructions_path : void 0);
+		if (text !== void 0) reviewerInstructions[name] = text;
 	}
-	if (hashInput !== baseHashInput) loaded = {
+	if (files.length > 0) loaded = {
 		...loaded,
-		hash: hashPolicyText(hashInput)
+		hash: policyHash(fileText ?? BUILTIN_POLICY, files)
 	};
 	const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
 	const previous = extractDecision(existing?.summary);
@@ -88134,14 +88275,25 @@ async function handlePullRequest(opts) {
 			return (await gh.getPull(repo, ctx.number)).headSha === ctx.headSha ? "ready" : "superseded";
 		}),
 		log,
+		...opts.botLogin ? { botLogin: opts.botLogin } : {},
 		clicks: opts.clicks ?? [],
-		buttonsAvailable: opts.buttonsAvailable ?? false,
-		...opts.botLogin ? { botLogin: opts.botLogin } : {}
+		buttonsAvailable: opts.buttonsAvailable ?? false
 	};
 	const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log, reviewerInstructions);
+	const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters);
+	const drift = opts.policyText === void 0 ? await newerDefaultBranchPolicy({
+		gh,
+		repo,
+		baseSha: ctx.baseSha,
+		policyPath,
+		usedHash: loaded.hash,
+		env: opts.env,
+		log
+	}) : void 0;
 	const updated = {
-		...await progress(decision, run, adapters),
-		policySource
+		...rest,
+		policySource,
+		...drift ? { policyDrift: drift } : {}
 	};
 	if (opts.dryRun) return {
 		decision: updated,

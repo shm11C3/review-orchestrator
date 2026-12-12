@@ -116,7 +116,7 @@ or sent.
 
 ### Holding the gate on serious findings
 
-By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Only reviewers that report a severity (the `self` LLM reviewers) can block; CodeRabbit's result is not parsed for severity and never blocks. `block_on` is independent of `escalate_on`.
+By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.
 
 ```yaml
 strategies:
@@ -135,6 +135,9 @@ model_input:
 A matching file (or a rename from or to one) stays in the changed-files list with its path and counts, marked as withheld, but its patch is never sent to triage or to the `self` reviewer. When something was withheld, triage cannot lower the level on its own judgment (the LLM-only downgrade class does not match; raising still works). If every changed file is withheld, the `self` reviewer makes no call and reports itself unavailable so a fallback can take over. The PR title and description are still sent, so authors must not paste withheld content into them. External reviewers such as CodeRabbit are outside this setting.
 
 ## Set up in a repository
+
+New here? [docs/getting-started.md](docs/getting-started.md) is the short guide: start
+with an API key secret, then move to OIDC when you run it for real.
 
 ### 1. Zero config: one workflow file
 
@@ -156,7 +159,7 @@ jobs:
   orchestrate:
     runs-on: ubuntu-latest
     steps:
-      - uses: shm11C3/review-orchestrator@v0 # pin to a commit SHA
+      - uses: shm11C3/review-orchestrator@v0 # @v0 follows the latest v0.x.y; pin to a commit SHA for real use
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -211,6 +214,12 @@ $RO report --in replay.jsonl --policy .review-policy.yaml
 `explain` and `replay` never write to GitHub and never trigger reviewers. They use
 `GITHUB_TOKEN`, or `gh auth token` if it is unset.
 
+`report` also prints a per-reviewer section from the recorded steps: runs and outcomes,
+findings and the worst severity per run, `block_on` holds, `review-miss:candidate` counts
+by level, and how often two reviewers that both completed on the same PR head agree. Use
+it as evidence before moving to `enforce` or choosing a cheaper model for a level. It
+estimates no cost, because decisions do not record token usage.
+
 ### 4. Or run your own GitHub App
 
 The Action cannot receive clicks on check-run buttons or re-evaluate fork PRs when reviews
@@ -229,6 +238,12 @@ review, and make `review-gate` a required check once `report` supports it.
 The workflow uses `pull_request_target` so it works for forks. That is safe only because
 nothing from the PR is checked out or executed. The policy is always read from the base
 commit, so a PR cannot change the rules it is judged by.
+
+A PR opened before a policy change therefore keeps being judged by the old policy, even
+on a manual re-run. The `review-gate` table shows the base commit and policy hash used,
+and when the default branch has a different policy it adds a note saying so. To apply the
+newer policy, update or rebase the PR branch onto the default branch. (The note costs one
+API call per run, and is skipped silently if that call fails.)
 
 ## Layout
 

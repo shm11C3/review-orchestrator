@@ -137,6 +137,8 @@ export interface ReviewStep {
   maxSeverity?: Severity;
   /** True when the reviewer cannot report severity. */
   severityUnknown?: boolean;
+  /** True when the reviewer's GitHub review requested changes (state CHANGES_REQUESTED). */
+  changesRequested?: boolean;
   /** Observed only: the service runs on its own (shadow mode) and was not triggered. */
   passive?: boolean;
   note?: string;
@@ -171,6 +173,11 @@ export interface Decision {
   policyHash: string;
   /** "builtin" when the repository had no policy file. */
   policySource?: "file" | "builtin";
+  /**
+   * Set when the default branch's current policy differs from the one this decision used
+   * (read from the PR's base commit). Recomputed on every run; display only.
+   */
+  policyDrift?: { branch: string; sha: string; hash: string };
   mode: "shadow" | "enforce";
   author: { login: string; association: AuthorAssociation };
   rule: RuleResult;

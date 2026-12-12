@@ -168,7 +168,7 @@ function initRepository(values: {
   if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
   if (oidcVariables.length) {
     steps.push(
-      `Claude API through GitHub OIDC: create a workload identity federation rule in the Claude Console that trusts the environment review-orchestrator (deployment branches: default branch), and set the variables ${oidcVariables.join(", ")} there (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). See docs/anthropic-oidc.md.`,
+      `Claude API through GitHub OIDC: create a workload identity federation rule in the Claude Console that trusts the environment review-orchestrator (deployment branches: default branch), and set the variables ${oidcVariables.join(", ")} there (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). Verify it with: gh workflow run review-orchestrator.yml -f check-claude-auth=true. See docs/anthropic-oidc.md.`,
     );
   }
   if (bedrock) {

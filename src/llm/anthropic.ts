@@ -128,6 +128,19 @@ export class AnthropicClient implements LlmClient {
     this.effort = config.effort;
   }
 
+  /**
+   * Counts the input tokens of a message on the configured model, with the same credential
+   * as a review. Anthropic's token-counting endpoint creates no message and is not billed
+   * (it is only rate limited), so it verifies authentication at no cost.
+   */
+  async countTokens(text: string): Promise<number> {
+    const { input_tokens } = await this.client.messages.countTokens({
+      model: this.model,
+      messages: [{ role: "user", content: text }],
+    });
+    return input_tokens;
+  }
+
   generateJson<T>(req: JsonRequest<T>): Promise<T> {
     return generateWithMessages(
       this.client.messages,

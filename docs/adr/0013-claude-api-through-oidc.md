@@ -1,6 +1,6 @@
 # ADR 0013: Claude APIはGitHub OIDCのWorkload Identity Federationで使い、ルールはenvironmentで絞る
 
-- ステータス: 採用
+- ステータス: 採用（トークンの渡し方は [ADR 0015](0015-oidc-token-file-and-refresh.md) で変更）
 - 日付: 2026-12-12
 
 ## 背景

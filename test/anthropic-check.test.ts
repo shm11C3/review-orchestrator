@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   type ClaudeAuthCheckDeps,
@@ -51,6 +54,41 @@ describe("runClaudeAuthCheck", () => {
     expect(log).not.toContain(jwt);
     expect(log).not.toContain(SECRET_SIGNATURE);
     expect(log).not.toContain("jti");
+  });
+
+  it("reads the claims from the token file the Action keeps fresh", async () => {
+    // Protects: the claims log still works now that the token is no longer passed by value.
+    const dir = mkdtempSync(join(tmpdir(), "ro-check-"));
+    try {
+      writeFileSync(join(dir, "t"), jwt);
+      const { out, deps } = setup({
+        provideToken: async (env) => {
+          env.ANTHROPIC_IDENTITY_TOKEN_FILE = join(dir, "t");
+        },
+      });
+      await runClaudeAuthCheck({ ANTHROPIC_FEDERATION_RULE_ID: "r" }, deps);
+      expect(out.info.join("\n")).toContain(`repository_id: "42"`);
+      expect(out.info.join("\n")).not.toContain(SECRET_SIGNATURE);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops the token refresher when the check ends, success or failure", async () => {
+    // Protects: the timer and token file do not outlive the check step.
+    let stops = 0;
+    const provideToken = async () => ({ stop: () => void stops++ });
+    await runClaudeAuthCheck({}, setup({ provideToken }).deps);
+    await runClaudeAuthCheck(
+      {},
+      setup({
+        provideToken,
+        countTokens: async () => {
+          throw new Error("x");
+        },
+      }).deps,
+    );
+    expect(stops).toBe(2);
   });
 
   it("on success, counts tokens on the default model and reports federation", async () => {

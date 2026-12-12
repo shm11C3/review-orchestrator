@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import * as fs$3 from "node:fs";
-import { ReadStream, createReadStream, fstatSync, lstatSync, readFileSync } from "node:fs";
+import { ReadStream, createReadStream, fstatSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as os$1 from "os";
 import os$2, { EOL } from "os";
 import * as crypto$2 from "crypto";
@@ -15,10 +15,10 @@ import * as crypto$1 from "node:crypto";
 import { createHash, createHmac, getRandomValues } from "node:crypto";
 import * as util from "node:util";
 import * as os from "node:os";
-import { homedir, platform as platform$1, release } from "node:os";
+import { homedir, platform as platform$1, release, tmpdir } from "node:os";
 import * as zlib from "node:zlib";
 import * as path$1 from "node:path";
-import { join, sep as sep$1 } from "node:path";
+import { dirname, join, sep as sep$1 } from "node:path";
 import * as fs from "node:fs/promises";
 import { readFile as readFile$1 } from "node:fs/promises";
 import * as child from "child_process";
@@ -104993,28 +104993,129 @@ var OctokitPort = class {
 // src/apps/action/anthropic-oidc.ts
 /** The audience Anthropic's workload identity federation expects in the GitHub OIDC token. */
 const ANTHROPIC_OIDC_AUDIENCE = "https://api.anthropic.com";
+/** The token is replaced when less than this is left of its validity. */
+const REFRESH_MARGIN_MS = 6e4;
+/** Without a readable `exp`, refresh on this interval (GitHub's token lives about five minutes). */
+const FALLBACK_INTERVAL_MS = 24e4;
+/** Never wake up more often than this, whatever the token says. */
+const MIN_DELAY_MS = 5e3;
+/** After a failed refresh, try again after this long. */
+const RETRY_DELAY_MS = 15e3;
+const NOOP = { stop: () => void 0 };
+/**
+* Writes the token atomically (the SDK re-reads the file on every exchange and must never
+* see half of it). The directory is created once, under RUNNER_TEMP, readable only by us.
+*/
+function writeTokenFile(env, token, existing) {
+	let path = existing;
+	if (!path) {
+		const base = env.RUNNER_TEMP || tmpdir();
+		mkdirSync(base, { recursive: true });
+		path = join(mkdtempSync(join(base, "anthropic-oidc-")), "identity-token");
+	}
+	const staging = `${path}.next`;
+	writeFileSync(staging, token, { mode: 384 });
+	renameSync(staging, path);
+	return path;
+}
+/** Removes the private directory the token file lives in. */
+function removeTokenFile(path) {
+	rmSync(dirname(path), {
+		recursive: true,
+		force: true
+	});
+}
+const defaultDeps$1 = {
+	getIDToken: (audience) => getIDToken(audience),
+	setSecret: (value) => setSecret(value),
+	warning: (message) => warning$1(message),
+	writeToken: writeTokenFile,
+	removeToken: removeTokenFile,
+	now: () => Date.now(),
+	setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
+	clearTimer: (handle) => clearTimeout(handle)
+};
+/** `exp` of a JWT in milliseconds since the epoch, or null when it cannot be read. */
+function tokenExpiryMs(token) {
+	const part = token.split(".")[1];
+	if (!part) return null;
+	try {
+		const exp = JSON.parse(Buffer.from(part, "base64url").toString("utf8"))?.exp;
+		return typeof exp === "number" && Number.isFinite(exp) ? exp * 1e3 : null;
+	} catch {
+		return null;
+	}
+}
+/** When to fetch the next token: REFRESH_MARGIN_MS before expiry, never sooner than MIN_DELAY_MS. */
+function refreshDelayMs(token, now) {
+	const exp = tokenExpiryMs(token);
+	if (exp === null) return FALLBACK_INTERVAL_MS;
+	return Math.max(MIN_DELAY_MS, exp - now - REFRESH_MARGIN_MS);
+}
+/** The token a client would use now: the file the Action keeps fresh, else the value. */
+function readIdentityToken(env) {
+	const file = env.ANTHROPIC_IDENTITY_TOKEN_FILE;
+	if (file) try {
+		return readFileSync(file, "utf8").trim() || null;
+	} catch {
+		return null;
+	}
+	return env.ANTHROPIC_IDENTITY_TOKEN || null;
+}
 /**
 * Lets the Claude API client use workload identity federation in GitHub Actions: when a
 * federation rule is configured and no other credential is present, fetch a GitHub OIDC
-* token and hand it to the SDK through the process environment (in memory, no file).
+* token, keep it in a file under RUNNER_TEMP (mode 0600) and point
+* ANTHROPIC_IDENTITY_TOKEN_FILE at it. The SDK re-reads that file on every token
+* exchange, so a timer replaces the token shortly before it expires (it lives about five
+* minutes, a run may take longer). The token is masked and never logged.
 *
 * Never throws. Without `id-token: write` (review events) there is no token; the
 * `anthropic` reviewers then report themselves unavailable and the policy's fallback applies.
+* Call `stop()` on the result when the run ends.
 */
-async function provideAnthropicIdentityToken(env, deps = {
-	getIDToken: (audience) => getIDToken(audience),
-	setSecret: (value) => setSecret(value),
-	warning: (message) => warning$1(message)
-}) {
-	if (!env.ANTHROPIC_FEDERATION_RULE_ID) return;
-	if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_IDENTITY_TOKEN || env.ANTHROPIC_IDENTITY_TOKEN_FILE) return;
-	try {
+async function provideAnthropicIdentityToken(env, deps = defaultDeps$1) {
+	if (!env.ANTHROPIC_FEDERATION_RULE_ID) return NOOP;
+	if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_IDENTITY_TOKEN || env.ANTHROPIC_IDENTITY_TOKEN_FILE) return NOOP;
+	let path = null;
+	let timer = null;
+	let stopped = false;
+	const fetchAndStore = async () => {
 		const token = await deps.getIDToken(ANTHROPIC_OIDC_AUDIENCE);
 		deps.setSecret(token);
-		env.ANTHROPIC_IDENTITY_TOKEN = token;
+		if (stopped) return token;
+		path = deps.writeToken(env, token, path);
+		env.ANTHROPIC_IDENTITY_TOKEN_FILE = path;
+		return token;
+	};
+	const schedule = (ms) => {
+		if (stopped) return;
+		timer = deps.setTimer(() => void refresh(), ms);
+	};
+	const refresh = async () => {
+		if (stopped) return;
+		try {
+			const token = await fetchAndStore();
+			schedule(refreshDelayMs(token, deps.now()));
+		} catch (e) {
+			deps.warning(`could not refresh the GitHub OIDC token for the Claude API (${e instanceof Error ? e.message : String(e)}); retrying`);
+			schedule(RETRY_DELAY_MS);
+		}
+	};
+	try {
+		schedule(refreshDelayMs(await fetchAndStore(), deps.now()));
 	} catch (e) {
 		deps.warning(`could not get a GitHub OIDC token for the Claude API (${e instanceof Error ? e.message : String(e)}); Claude reviewers are unavailable for this run`);
+		return NOOP;
 	}
+	return { stop() {
+		if (stopped) return;
+		stopped = true;
+		if (timer !== null) deps.clearTimer(timer);
+		if (path) try {
+			deps.removeToken(path);
+		} catch {}
+	} };
 }
 
 // src/apps/action/anthropic-check.ts
@@ -105071,10 +105172,12 @@ const HINTS = [
 async function runClaudeAuthCheck(env, deps = defaultDeps) {
 	const model = env.ANTHROPIC_CHECK_MODEL || "claude-haiku-5-5";
 	const viaKey = Boolean(env.ANTHROPIC_API_KEY);
+	let refresher = void 0;
 	try {
 		if (!viaKey) {
-			await deps.provideToken(env);
-			const claims = env.ANTHROPIC_IDENTITY_TOKEN ? decodeJwtClaims(env.ANTHROPIC_IDENTITY_TOKEN) : null;
+			refresher = await deps.provideToken(env);
+			const token = readIdentityToken(env);
+			const claims = token ? decodeJwtClaims(token) : null;
 			if (claims) {
 				deps.info("GitHub OIDC token claims (compare them with the federation rule):");
 				for (const name of LOGGED_CLAIMS) deps.info(`  ${name}: ${JSON.stringify(claims[name] ?? null)}`);
@@ -105085,6 +105188,8 @@ async function runClaudeAuthCheck(env, deps = defaultDeps) {
 	} catch (e) {
 		const message = e instanceof Error ? e.message : String(e);
 		deps.setFailed(`Claude auth check failed (${viaKey ? "API key" : "workload identity federation"}): ${message}\nCommon causes:\n${HINTS.map((h) => `- ${h}`).join("\n")}\nSee docs/anthropic-oidc.md.`);
+	} finally {
+		refresher?.stop();
 	}
 }
 
@@ -105128,7 +105233,14 @@ async function main() {
 		info("no pull request number in the event; nothing to do");
 		return;
 	}
-	await provideAnthropicIdentityToken(process.env);
+	const tokenRefresher = await provideAnthropicIdentityToken(process.env);
+	try {
+		await handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number);
+	} finally {
+		tokenRefresher.stop();
+	}
+}
+async function handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number) {
 	const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
 	const repo = {
 		owner,

@@ -30,6 +30,8 @@ export interface RunContext {
   log: (message: string) => void;
   /** Approve-button clicks received by the GitHub App since the last run. */
   clicks?: ButtonClick[];
+  /** Login the orchestrator posts as, when known; used to recognise its own earlier output. */
+  botLogin?: string;
   /** True when running as the GitHub App, so the Approve button works. */
   buttonsAvailable?: boolean;
 }

@@ -145,6 +145,7 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
     log,
     clicks: opts.clicks ?? [],
     buttonsAvailable: opts.buttonsAvailable ?? false,
+    ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
   };
   const adapters =
     opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log);

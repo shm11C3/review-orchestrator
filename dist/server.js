@@ -3948,8 +3948,40 @@ var OctokitPort = class {
 			userLogin: v.user?.login ?? "ghost",
 			state: v.state,
 			commitId: v.commit_id ?? null,
-			submittedAt: v.submitted_at ?? null
+			submittedAt: v.submitted_at ?? null,
+			body: v.body ?? ""
 		}));
+	}
+	async listReviewComments(r, number, reviewId) {
+		return (await this.octokit.paginate(this.octokit.pulls.listCommentsForReview, {
+			...r,
+			pull_number: number,
+			review_id: reviewId,
+			per_page: 100
+		})).map((c) => ({
+			id: c.id,
+			nodeId: c.node_id
+		}));
+	}
+	async updateReviewBody(r, number, reviewId, body) {
+		await this.octokit.pulls.updateReview({
+			...r,
+			pull_number: number,
+			review_id: reviewId,
+			body
+		});
+	}
+	async minimizeOutdated(nodeId) {
+		const { data } = await this.octokit.request("POST /graphql", {
+			query: `mutation($id: ID!) {
+        minimizeComment(input: { subjectId: $id, classifier: OUTDATED }) {
+          minimizedComment { isMinimized }
+        }
+      }`,
+			variables: { id: nodeId }
+		});
+		const errors = data.errors;
+		if (errors && errors.length > 0) throw new Error(errors.map((e) => e.message).join("; "));
 	}
 	async countReviewComments(r, number, reviewId) {
 		return (await this.octokit.paginate(this.octokit.pulls.listCommentsForReview, {
@@ -3966,6 +3998,8 @@ var OctokitPort = class {
 			per_page: 100,
 			...since ? { since } : {}
 		})).map((c) => ({
+			id: c.id,
+			nodeId: c.node_id,
 			userLogin: c.user?.login ?? "ghost",
 			body: c.body ?? "",
 			createdAt: c.created_at
@@ -79846,6 +79880,13 @@ function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = 
 	}
 	return lines.join("\n");
 }
+/** The sha an earlier self review of `reviewer` was made for, or null when `body` is not one. */
+function selfReviewSha(body, reviewer) {
+	const prefix = `<!-- ${SELF_REVIEW_MARKER}:${reviewer}:`;
+	if (!body.startsWith(prefix)) return null;
+	return /^([0-9a-f]{7,64}) -->/i.exec(body.slice(prefix.length))?.[1] ?? null;
+}
+const SUPERSEDED = "Superseded by review of";
 /** One review thread's text for a finding. */
 function renderInlineFinding(f) {
 	return [`**${f.severity}** – ${f.title}`, f.body.trim()].filter(Boolean).join("\n\n");
@@ -79930,6 +79971,7 @@ var SelfReviewer = class {
 				body: f.body.slice(0, 2e3)
 			}));
 			await this.publish(run, out.summary.slice(0, 2e3), findings, withheldPaths);
+			await this.supersedeEarlier(run);
 			const sev = maxSeverity(findings);
 			return {
 				state: "completed",
@@ -79962,6 +80004,39 @@ var SelfReviewer = class {
 			run.log(`self review ${this.id}: posting as a review failed (${e.message}); falling back to a comment`);
 		}
 		await run.gh.createIssueComment(run.repo, run.ctx.number, renderSelfReview(this.id, run.ctx.headSha, summary, findings, withheldPaths));
+	}
+	/**
+	* Hide this reviewer's reviews of older heads so a long-lived pull request shows one
+	* current review. Best effort: a failure is logged and never fails the run.
+	*/
+	async supersedeEarlier(run) {
+		const { gh, repo } = run;
+		const number = run.ctx.number;
+		const head = run.ctx.headSha;
+		const ours = (login) => !run.botLogin || login === run.botLogin;
+		const hide = async (nodeId, what) => {
+			try {
+				await gh.minimizeOutdated(nodeId);
+			} catch (e) {
+				run.log(`self review ${this.id}: could not minimize ${what}: ${e.message}`);
+			}
+		};
+		try {
+			for (const r of await gh.listReviews(repo, number)) {
+				const body = r.body ?? "";
+				const sha = selfReviewSha(body, this.id);
+				if (!sha || sha === head || !ours(r.userLogin) || body.includes(SUPERSEDED)) continue;
+				for (const c of await gh.listReviewComments(repo, number, r.id)) await hide(c.nodeId, `review comment ${c.id}`);
+				await gh.updateReviewBody(repo, number, r.id, `<!-- ${SELF_REVIEW_MARKER}:${this.id}:${sha} -->\n_${SUPERSEDED} ${head.slice(0, 7)}._`);
+			}
+			for (const c of await gh.listIssueComments(repo, number)) {
+				const sha = selfReviewSha(c.body, this.id);
+				if (!sha || sha === head || !ours(c.userLogin) || !c.nodeId) continue;
+				await hide(c.nodeId, `comment ${c.id ?? ""}`);
+			}
+		} catch (e) {
+			run.log(`self review ${this.id}: could not supersede earlier reviews: ${e.message}`);
+		}
 	}
 	async observe() {
 		return {};
@@ -87919,7 +87994,8 @@ async function handlePullRequest(opts) {
 		}),
 		log,
 		clicks: opts.clicks ?? [],
-		buttonsAvailable: opts.buttonsAvailable ?? false
+		buttonsAvailable: opts.buttonsAvailable ?? false,
+		...opts.botLogin ? { botLogin: opts.botLogin } : {}
 	};
 	const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log);
 	const updated = {

@@ -87,6 +87,16 @@ export function renderSelfReview(
   return lines.join("\n");
 }
 
+/** The sha an earlier self review of `reviewer` was made for, or null when `body` is not one. */
+export function selfReviewSha(body: string, reviewer: string): string | null {
+  const prefix = `<!-- ${SELF_REVIEW_MARKER}:${reviewer}:`;
+  if (!body.startsWith(prefix)) return null;
+  const m = /^([0-9a-f]{7,64}) -->/i.exec(body.slice(prefix.length));
+  return m?.[1] ?? null;
+}
+
+const SUPERSEDED = "Superseded by review of";
+
 /** One review thread's text for a finding. */
 export function renderInlineFinding(f: Finding): string {
   return [`**${f.severity}** – ${f.title}`, f.body.trim()].filter(Boolean).join("\n\n");
@@ -181,6 +191,7 @@ export class SelfReviewer implements ReviewerAdapter {
         body: f.body.slice(0, 2000),
       }));
       await this.publish(run, out.summary.slice(0, 2000), findings, withheldPaths);
+      await this.supersedeEarlier(run);
       const sev = maxSeverity(findings);
       return {
         state: "completed",
@@ -234,6 +245,49 @@ export class SelfReviewer implements ReviewerAdapter {
       run.ctx.number,
       renderSelfReview(this.id, run.ctx.headSha, summary, findings, withheldPaths),
     );
+  }
+
+  /**
+   * Hide this reviewer's reviews of older heads so a long-lived pull request shows one
+   * current review. Best effort: a failure is logged and never fails the run.
+   */
+  private async supersedeEarlier(run: RunContext): Promise<void> {
+    const { gh, repo } = run;
+    const number = run.ctx.number;
+    const head = run.ctx.headSha;
+    const ours = (login: string) => !run.botLogin || login === run.botLogin;
+    const hide = async (nodeId: string, what: string) => {
+      try {
+        await gh.minimizeOutdated(nodeId);
+      } catch (e) {
+        run.log(`self review ${this.id}: could not minimize ${what}: ${(e as Error).message}`);
+      }
+    };
+    try {
+      for (const r of await gh.listReviews(repo, number)) {
+        const body = r.body ?? "";
+        const sha = selfReviewSha(body, this.id);
+        if (!sha || sha === head || !ours(r.userLogin) || body.includes(SUPERSEDED)) continue;
+        for (const c of await gh.listReviewComments(repo, number, r.id)) {
+          await hide(c.nodeId, `review comment ${c.id}`);
+        }
+        await gh.updateReviewBody(
+          repo,
+          number,
+          r.id,
+          `<!-- ${SELF_REVIEW_MARKER}:${this.id}:${sha} -->\n_${SUPERSEDED} ${head.slice(0, 7)}._`,
+        );
+      }
+      for (const c of await gh.listIssueComments(repo, number)) {
+        const sha = selfReviewSha(c.body, this.id);
+        if (!sha || sha === head || !ours(c.userLogin) || !c.nodeId) continue;
+        await hide(c.nodeId, `comment ${c.id ?? ""}`);
+      }
+    } catch (e) {
+      run.log(
+        `self review ${this.id}: could not supersede earlier reviews: ${(e as Error).message}`,
+      );
+    }
   }
 
   async observe(): Promise<StepUpdate> {

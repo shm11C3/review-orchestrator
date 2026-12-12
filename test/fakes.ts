@@ -6,6 +6,7 @@ import type {
   GitHubPort,
   PullInfo,
   RepoRef,
+  ReviewCommentRef,
   ReviewInfo,
   ReviewLineComment,
 } from "../src/github/port.js";
@@ -48,11 +49,16 @@ export function prContext(
   };
 }
 
+export interface FakeReviewComment extends ReviewCommentRef {
+  reviewId: number;
+}
+
 interface FakePr {
   pull: PullInfo;
   files: ChangedFile[];
   reviews: ReviewInfo[];
   reviewComments: Record<number, number>;
+  lineComments: FakeReviewComment[];
   comments: CommentInfo[];
 }
 
@@ -90,6 +96,7 @@ export class FakeGitHub implements GitHubPort {
       files,
       reviews: [],
       reviewComments: {},
+      lineComments: [],
       comments: [],
     };
     this.prs.set(number, pr);
@@ -114,6 +121,21 @@ export class FakeGitHub implements GitHubPort {
   async listReviews(_r: RepoRef, number: number) {
     return this.pr(number).reviews;
   }
+  /** Node ids passed to minimizeOutdated, in order. */
+  minimized: string[] = [];
+  /** When set, minimizeOutdated rejects with it. */
+  minimizeError: Error | null = null;
+  async listReviewComments(_r: RepoRef, number: number, reviewId: number) {
+    return this.pr(number).lineComments.filter((c) => c.reviewId === reviewId);
+  }
+  async updateReviewBody(_r: RepoRef, number: number, reviewId: number, body: string) {
+    const review = this.pr(number).reviews.find((x) => x.id === reviewId);
+    if (review) review.body = body;
+  }
+  async minimizeOutdated(nodeId: string) {
+    if (this.minimizeError) throw this.minimizeError;
+    this.minimized.push(nodeId);
+  }
   async countReviewComments(_r: RepoRef, number: number, reviewId: number) {
     return this.pr(number).reviewComments[reviewId] ?? 0;
   }
@@ -121,7 +143,11 @@ export class FakeGitHub implements GitHubPort {
     return this.pr(number).comments.filter((c) => !since || c.createdAt >= since);
   }
   async createIssueComment(_r: RepoRef, number: number, body: string) {
-    this.pr(number).comments.push({
+    const pr = this.pr(number);
+    const id = this.nextId++;
+    pr.comments.push({
+      id,
+      nodeId: `IC_${id}`,
       userLogin: "github-actions[bot]",
       body,
       createdAt: new Date().toISOString(),
@@ -199,7 +225,12 @@ export class FakeGitHub implements GitHubPort {
       state: review.event === "APPROVE" ? "APPROVED" : "COMMENTED",
       commitId: review.commitId,
       submittedAt: new Date().toISOString(),
+      body: review.body,
     });
+    for (const _ of review.comments ?? []) {
+      const cid = this.nextId++;
+      this.pr(number).lineComments.push({ id: cid, nodeId: `RC_${cid}`, reviewId: id });
+    }
     return id;
   }
   async dismissReview(_r: RepoRef, number: number, reviewId: number) {

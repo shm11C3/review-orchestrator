@@ -31,6 +31,13 @@ export interface ReviewInfo {
   state: string;
   commitId: string | null;
   submittedAt: string | null;
+  body?: string;
+}
+
+export interface ReviewCommentRef {
+  id: number;
+  /** GraphQL node id, needed to minimize the comment. */
+  nodeId: string;
 }
 
 export interface ReviewLineComment {
@@ -40,6 +47,9 @@ export interface ReviewLineComment {
 }
 
 export interface CommentInfo {
+  id?: number;
+  /** GraphQL node id, needed to minimize the comment. */
+  nodeId?: string;
   userLogin: string;
   body: string;
   createdAt: string;
@@ -80,6 +90,11 @@ export interface GitHubPort {
   listFiles(r: RepoRef, number: number): Promise<{ files: ChangedFile[]; truncated: boolean }>;
   getFileText(r: RepoRef, path: string, ref: string): Promise<string | null>;
   listReviews(r: RepoRef, number: number): Promise<ReviewInfo[]>;
+  listReviewComments(r: RepoRef, number: number, reviewId: number): Promise<ReviewCommentRef[]>;
+  /** Replaces the body of a submitted review. */
+  updateReviewBody(r: RepoRef, number: number, reviewId: number, body: string): Promise<void>;
+  /** Collapses a comment (issue comment or review comment) as outdated, by GraphQL node id. */
+  minimizeOutdated(nodeId: string): Promise<void>;
   countReviewComments(r: RepoRef, number: number, reviewId: number): Promise<number>;
   listIssueComments(r: RepoRef, number: number, since?: string): Promise<CommentInfo[]>;
   createIssueComment(r: RepoRef, number: number, body: string): Promise<void>;

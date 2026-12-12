@@ -249,6 +249,23 @@ describe("reviewer quality in the report", () => {
     expect(q.reviewers[0]?.candidatesByLevel).toMatchObject({ L3: 2, L1: 0 });
   });
 
+  it("counts an audit reviewer's candidate at the pre-downgrade rule level, not the downgraded one", () => {
+    const q = buildReport([
+      rec({
+        rule: { level: "L3", floor: "L1", matched: [], requireHuman: false, unmatchedFiles: 0 },
+        strategyLevel: "L1",
+        steps: [
+          step("cheap"),
+          step("deep", { role: "audit", maxSeverity: "high", findingsCount: 1 }),
+        ],
+        missCandidate: true,
+      }),
+    ]).quality;
+    const by = (n: string) => q.reviewers.find((r) => r.name === n)?.candidatesByLevel;
+    expect(by("deep")).toMatchObject({ L3: 1, L1: 0 });
+    expect(by("cheap")).toMatchObject({ L1: 1, L3: 0 });
+  });
+
   it("states that cost is not estimated", () => {
     const text = renderReport(buildReport([rec({ steps: [step("self")] })]));
     expect(text).toContain("Cost is not estimated");

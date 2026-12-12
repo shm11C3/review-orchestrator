@@ -234,6 +234,15 @@ function crossFieldIssues(p: PolicyShape): string[] {
   return issues;
 }
 
+/**
+ * Files whose content is never sent to an LLM (triage or the `self` reviewer). The path
+ * and change counts are still sent; only the patch is replaced by a placeholder.
+ */
+const modelInputSchema = v.strictObject({
+  exclude: v.optional(v.array(nonEmpty), () => []),
+});
+export type ModelInput = v.InferOutput<typeof modelInputSchema>;
+
 const policyObject = v.strictObject({
   version: v.literal(1),
   mode: v.optional(v.picklist(["shadow", "enforce"]), "shadow"),
@@ -246,6 +255,7 @@ const policyObject = v.strictObject({
   rules: v.optional(v.array(ruleSchema), () => []),
   strategies: v.record(level, strategySchema),
   triage: v.optional(triageConfig),
+  model_input: v.optional(modelInputSchema, () => ({ exclude: [] })),
   reviewers: v.optional(v.record(v.string(), reviewerSchema), () => ({})),
   downgrade: v.optional(downgradeSchema),
   approval: v.optional(approvalSchema, () => ({ bot: "off" as const, human: ["review" as const] })),

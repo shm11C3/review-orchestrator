@@ -74,12 +74,19 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
   }
   const triage = clientError
     ? { ok: false, proposedLevel: rule.level, reasons: [], error: clientError }
-    : await runTriage(client, ctx, rule, policy.triage?.max_patch_chars ?? 60_000, {
-        ...(policy.triage?.prompt?.levels ? { levels: policy.triage.prompt.levels } : {}),
-        instructions: [policy.triage?.prompt?.instructions, opts.triageInstructions].filter(
-          (t): t is string => Boolean(t),
-        ),
-      });
+    : await runTriage(
+        client,
+        ctx,
+        rule,
+        policy.triage?.max_patch_chars ?? 60_000,
+        {
+          ...(policy.triage?.prompt?.levels ? { levels: policy.triage.prompt.levels } : {}),
+          instructions: [policy.triage?.prompt?.instructions, opts.triageInstructions].filter(
+            (t): t is string => Boolean(t),
+          ),
+        },
+        policy.model_input.exclude,
+      );
   if (opts.noLlm && policy.triage) triage.error = "triage skipped (--no-llm)";
 
   const checkers = runCheckers(ctx, policy);

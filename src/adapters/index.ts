@@ -29,7 +29,15 @@ export function buildAdapters(
       case "openai-compatible":
       case "bedrock":
         try {
-          out.set(name, new SelfReviewer(name, llmFactory(cfg), cfg.max_patch_chars));
+          out.set(
+            name,
+            new SelfReviewer(
+              name,
+              llmFactory(cfg),
+              cfg.max_patch_chars,
+              policy.model_input.exclude,
+            ),
+          );
         } catch (e) {
           log(`reviewer ${name} disabled: ${(e as Error).message}`);
         }

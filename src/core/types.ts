@@ -84,6 +84,8 @@ export interface TriageResult {
   model?: string;
   inputHash?: string;
   error?: string;
+  /** Files whose content was withheld from the model by `model_input.exclude`. */
+  withheldFiles?: number;
 }
 
 export type DowngradeReason =
@@ -91,6 +93,7 @@ export type DowngradeReason =
   | "author_not_eligible"
   | "blocked_by_floor"
   | "no_matching_class"
+  | "model_input_withheld"
   | "stage_off"
   | "shadow"
   | "applied";

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import * as v from "valibot";
+import { matchesAny, pathsOf } from "../core/glob.js";
 import { isLevel, LEVELS, type Level } from "../core/levels.js";
-import type { PullRequestContext, RuleResult, TriageResult } from "../core/types.js";
+import type { ChangedFile, PullRequestContext, RuleResult, TriageResult } from "../core/types.js";
 import type { LlmClient } from "../llm/client.js";
 
 // Kept free of numeric bounds and enums so every provider's structured-output mode accepts
@@ -68,21 +69,31 @@ function fence(tag: string, body: string): string {
   return `<untrusted kind="${tag}">\n${safe}\n</untrusted>`;
 }
 
+const WITHHELD = "content withheld by policy";
+
 export function buildTriagePrompt(
   ctx: PullRequestContext,
   rule: RuleResult,
   maxPatchChars: number,
-): { user: string; truncated: boolean } {
+  exclude: readonly string[] = [],
+): { user: string; truncated: boolean; withheld: number } {
+  const isWithheld = (f: ChangedFile) => pathsOf(f).some((p) => matchesAny(p, exclude));
   const fileList = ctx.files
     .map(
       (f) =>
-        `${f.status}\t+${f.additions}/-${f.deletions}\t${f.previousPath ? `${f.previousPath} -> ` : ""}${f.path}`,
+        `${f.status}\t+${f.additions}/-${f.deletions}\t${f.previousPath ? `${f.previousPath} -> ` : ""}${f.path}${isWithheld(f) ? `\t(${WITHHELD})` : ""}`,
     )
     .join("\n");
+  let withheld = 0;
   let budget = maxPatchChars;
   let truncated = ctx.filesTruncated;
   const patches: string[] = [];
   for (const f of ctx.files) {
+    if (isWithheld(f)) {
+      withheld++;
+      patches.push(`--- ${f.path}\n(${WITHHELD})`);
+      continue;
+    }
     const p = f.patch ?? "(no patch available)";
     const chunk = `--- ${f.path}\n${p}`;
     if (chunk.length > budget) {
@@ -97,6 +108,9 @@ export function buildTriagePrompt(
     `Rule level: ${rule.level} (floor ${rule.floor}). Matched rules: ${rule.matched.join(", ") || "none"}.`,
     `Author association: ${ctx.author.association}${ctx.author.isBot ? " (bot)" : ""}.`,
     truncated ? "Note: some content was omitted because of size limits." : "",
+    withheld > 0
+      ? `Note: the content of ${withheld} file(s) was withheld by repository policy; do not guess it.`
+      : "",
     "Changed files:",
     fileList,
     fence("title", ctx.title),
@@ -105,7 +119,7 @@ export function buildTriagePrompt(
   ]
     .filter(Boolean)
     .join("\n\n");
-  return { user, truncated };
+  return { user, truncated, withheld };
 }
 
 /**
@@ -118,6 +132,7 @@ export async function runTriage(
   rule: RuleResult,
   maxPatchChars: number,
   guidance: TriageGuidance = {},
+  exclude: readonly string[] = [],
 ): Promise<TriageResult> {
   const fallback = (error: string, extra: Partial<TriageResult> = {}): TriageResult => ({
     ok: false,
@@ -129,7 +144,8 @@ export async function runTriage(
   if (!client) return fallback("triage not configured");
 
   const system = buildTriageSystemPrompt(guidance);
-  const { user } = buildTriagePrompt(ctx, rule, maxPatchChars);
+  const { user, withheld } = buildTriagePrompt(ctx, rule, maxPatchChars, exclude);
+  const withheldInfo = withheld > 0 ? { withheldFiles: withheld } : {};
   const inputHash = `sha256:${createHash("sha256").update(system).update(user).digest("hex")}`;
   try {
     const out = await client.generateJson({
@@ -141,7 +157,11 @@ export async function runTriage(
     });
     const level = out.proposed_level.trim().toUpperCase();
     if (!isLevel(level)) {
-      return fallback(`invalid level "${out.proposed_level}"`, { model: client.model, inputHash });
+      return fallback(`invalid level "${out.proposed_level}"`, {
+        model: client.model,
+        inputHash,
+        ...withheldInfo,
+      });
     }
     return {
       ok: true,
@@ -150,8 +170,13 @@ export async function runTriage(
       confidence: Math.min(Math.max(out.confidence, 0), 1),
       model: client.model,
       inputHash,
+      ...withheldInfo,
     };
   } catch (e) {
-    return fallback((e as Error).message.slice(0, 300), { model: client.model, inputHash });
+    return fallback((e as Error).message.slice(0, 300), {
+      model: client.model,
+      inputHash,
+      ...withheldInfo,
+    });
   }
 }

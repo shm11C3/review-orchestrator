@@ -157,6 +157,10 @@ triage:
 - `instructions_path` のファイルは、ポリシーと同じくベースブランチから読む。内容はポリシーのハッシュに含めるので、変更すると判断が再計算される。
 - `instructions_path` のファイルを変更するPRは、ルールの有無にかかわらずL4・下限L4として扱う（メンテナがいれば承認必須）。判断基準の変更は、ポリシーの変更と同じ重さでレビューする。
 
+#### モデルに送らないファイル
+
+ポリシーの `model_input.exclude`（globの配列、既定は `[]`）に一致するファイルは、パッチをトリアージと `self` レビュアーに送らない（パスと行数は一覧に残し、印を付ける。リネームは変更前後のどちらかが一致すれば対象）。タイトルとPRの説明は送る。トリアージ結果には `withheldFiles` を記録し、1以上のときは `requires: []` のclassは一致しない（理由は `model_input_withheld`）。詳細は [ADR 0012](adr/0012-withhold-paths-from-model-input.md)。
+
 ### 6.2 レベルの決め方
 
 ```text
@@ -182,7 +186,8 @@ for c in policy.downgrade.classes:
 if candidates is empty:
     return (rule_level, applied=true, class=null,
             reason = LLMが下げる提案をしていなければ "not_a_downgrade"、
-                     していれば "blocked_by_floor" か "no_matching_class")
+                     していれば "blocked_by_floor" か "no_matching_class"。
+                     除外したファイルがあって LLMのclassが使えなかったときは "model_input_withheld")
 
 cls = 実効stageが最も進んだ候補（同じなら requires が多い方、次に target が低い方）
 stage = effective_stage(cls)               # §6.4 の自動降格を反映

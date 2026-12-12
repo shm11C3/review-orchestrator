@@ -137,6 +137,29 @@ describe("resolveLevel: the judgment-only class", () => {
   });
 });
 
+describe("resolveLevel: a partial view cannot lower the level", () => {
+  const plain = prContext([file("src/lib/x.ts")]); // L2; only llm-judgment could match
+
+  it("does not let the LLM-only class match, and records why", () => {
+    const r = resolve(plain, { proposedLevel: "L1", withheldFiles: 1 });
+    expect(r.finalLevel).toBe("L2");
+    expect(r.downgrade).toMatchObject({ reason: "model_input_withheld", className: null });
+  });
+
+  it("still lets the LLM-only class match when nothing was withheld", () => {
+    expect(resolve(plain, { proposedLevel: "L1" }).downgrade.className).toBe("llm-judgment");
+  });
+
+  it("still accepts a raise", () => {
+    expect(resolve(plain, { proposedLevel: "L3", withheldFiles: 2 }).finalLevel).toBe("L3");
+  });
+
+  it("does not affect evidence-backed classes", () => {
+    const r = resolve(prContext([file("Cargo.lock")]), { withheldFiles: 1 });
+    expect(r.downgrade).toMatchObject({ className: "lockfile-update", reason: "applied" });
+  });
+});
+
 describe("prompt injection", () => {
   // The worst case: injected text fully controls the triage output. The level must still
   // not drop unless the checkers pass and the author is eligible.

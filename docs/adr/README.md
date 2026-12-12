@@ -15,3 +15,4 @@
 | [0009](0009-toolchain.md)                                | ツールチェーンとリポジトリの運用                                               |
 | [0010](0010-license-apache-2.md)                         | ライセンスはApache License 2.0                                                 |
 | [0011](0011-bedrock-through-oidc.md)                     | Amazon BedrockはGitHub OIDCで使い、AWSのロールはenvironmentで絞る              |
+| [0012](0012-withhold-paths-from-model-input.md)          | 指定したパスの内容は、LLMに送らない                                            |

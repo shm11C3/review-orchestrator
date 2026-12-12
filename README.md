@@ -92,6 +92,17 @@ PR author is never instructions, and the output format is fixed. So guidance cha
 model's judgment, but it cannot make a downgrade apply. The instructions file is read from
 the base branch, is part of the policy hash, and any PR that changes it is treated as L4.
 
+### Withholding files from the model
+
+Some content must never reach an LLM (for example clean-room specs and the code written from them). List globs, with the same semantics as rule paths, in `model_input.exclude`:
+
+```yaml
+model_input:
+  exclude: ["docs/specs/sensors/**", "secret/**"]
+```
+
+A matching file (or a rename from or to one) stays in the changed-files list with its path and counts, marked as withheld, but its patch is never sent to triage or to the `self` reviewer. When something was withheld, triage cannot lower the level on its own judgment (the LLM-only downgrade class does not match; raising still works). If every changed file is withheld, the `self` reviewer makes no call and reports itself unavailable so a fallback can take over. The PR title and description are still sent, so authors must not paste withheld content into them. External reviewers such as CodeRabbit are outside this setting.
+
 ## Set up in a repository
 
 ### 1. Zero config: one workflow file

@@ -52,6 +52,18 @@ rules:
 - Docs-only PRs come out above L0: a docs path is also matched by a stricter rule.
 - A sensitive area comes out below L3: add a rule with a `floor`.
 
+## Withholding files from the model (optional)
+
+If some paths must never be sent to an LLM (clean-room specs, secrets), list globs in
+`model_input.exclude`. Patches of matching files are replaced by a placeholder in triage and
+the `self` reviewer, and triage can then no longer lower the level on its own judgment. The
+PR title and description are still sent. External reviewers (CodeRabbit) are not covered.
+
+```yaml
+model_input:
+  exclude: ["docs/specs/sensors/**"]
+```
+
 ## Tuning the triage model (optional)
 
 If the user has repository-specific risk knowledge ("billing is always high risk",

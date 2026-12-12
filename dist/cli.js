@@ -82680,7 +82680,85 @@ function loadPolicy(text, env = process.env) {
 	};
 }
 
+// src/setup/detect.ts
+/** Lockfile names of the common package managers; any of them, anywhere in the tree. */
+const LOCKFILES = [
+	"package-lock.json",
+	"pnpm-lock.yaml",
+	"yarn.lock",
+	"bun.lock",
+	"bun.lockb",
+	"Cargo.lock",
+	"go.sum",
+	"poetry.lock",
+	"uv.lock",
+	"Gemfile.lock",
+	"composer.lock"
+];
+/** Look at the top of a repository checkout. Reads file names only. */
+function detectRepository(dir) {
+	const top = new Set(existsSync(dir) ? readdirSync(dir) : []);
+	const has = (p) => existsSync(join(dir, p));
+	const bots = [];
+	if (has(".github/dependabot.yml") || has(".github/dependabot.yaml")) bots.push("dependabot[bot]");
+	if ([
+		"renovate.json",
+		"renovate.json5",
+		".renovaterc",
+		".renovaterc.json"
+	].some((f) => top.has(f)) || has(".github/renovate.json")) bots.push("renovate[bot]");
+	return {
+		lockfiles: LOCKFILES.filter((f) => top.has(f)),
+		coderabbit: top.has(".coderabbit.yaml") || top.has(".coderabbit.yml"),
+		bots,
+		hasPolicy: top.has(".review-policy.yaml"),
+		hasWorkflow: has(".github/workflows/review-orchestrator.yml")
+	};
+}
+
 // src/setup/starter.ts
+/**
+* Starter files for a repository: a policy and a workflow. Used by `init` and, with no
+* reviewers configured, as the built-in policy the Action falls back to when a
+* repository has no policy file yet.
+*/
+/**
+* Files that decide what gets released or who may release it: release tooling, registry
+* credentials, and signing material. They are commonly named, so they work without any
+* repository-specific rules.
+*/
+const RELEASE_AND_SIGNING_PATHS = [
+	".goreleaser.yml",
+	".goreleaser.yaml",
+	".releaserc",
+	".releaserc.*",
+	"release.config.*",
+	".changeset/config.json",
+	".npmrc",
+	".pypirc",
+	"*.pem",
+	"*.key",
+	"*.p12",
+	"*.pfx",
+	"*.jks",
+	"*.keystore",
+	"*.entitlements"
+];
+/** Workflow and action definitions: whoever edits them controls the repository's automation. */
+const CI_PATHS = [".github/workflows/**", ".github/actions/**"];
+/** Files that decide who reviews what. */
+const REVIEW_CONFIG_PATHS = [
+	".github/CODEOWNERS",
+	"CODEOWNERS",
+	"docs/CODEOWNERS"
+];
+/**
+* Triage decides the level of every file no rule names, so it is on whenever an LLM is
+* chosen. An explicit choice (including `none`) wins.
+*/
+function defaultTriage(requested, self) {
+	return requested ?? self;
+}
 /** Where the Action is published. Pin it to a commit SHA in real workflows. */
 const DEFAULT_ACTION_REF = "shm11C3/review-orchestrator@v0";
 const TRIAGE_PROMPT_EXAMPLE = `  # Tune how the model judges risk here (optional):
@@ -82745,7 +82823,7 @@ function strategies(o) {
 function renderStarterPolicy(o) {
 	const human = o.maintainers.length > 0;
 	const requireHuman = human ? "    require_human: true" : "    # Add a maintainer (init --maintainer <login>) to require approval here.\n    require_human: false";
-	const deps = [...[
+	const manifests = [
 		"**/package.json",
 		"**/Cargo.toml",
 		"**/go.mod",
@@ -82753,19 +82831,21 @@ function renderStarterPolicy(o) {
 		"**/requirements*.txt",
 		"**/Gemfile",
 		"**/composer.json"
-	], ...o.lockfiles];
+	];
+	const lockfiles = [.../* @__PURE__ */ new Set([...o.lockfiles, ...LOCKFILES])];
+	const deps = [...manifests, ...lockfiles];
 	const reviewers = [];
 	if (o.self !== "none") reviewers.push(`  self:\n${llmBlock(o.self, "REVIEW", "    ", o.anthropicAuth ?? "key")}`);
 	if (o.coderabbit) reviewers.push("  coderabbit:\n    adapter: coderabbit\n    trigger: comment\n    budget: { max_per_head: 1, debounce_seconds: 180 }");
 	if (human) reviewers.push(`  maintainers:\n    adapter: human\n    maintainers: ${q(o.maintainers)}`);
-	const classes = [];
-	if (o.lockfiles.length > 0) classes.push("    - name: lockfile-update\n      requires: [lockfile_only]\n      allowed_levels: [L0, L1]\n      stage: shadow");
+	const classes = ["    - name: lockfile-update\n      requires: [lockfile_only]\n      allowed_levels: [L0, L1]\n      stage: shadow"];
 	classes.push("    - name: rename-only\n      requires: [rename_only]\n      allowed_levels: [L0, L1, L2]\n      stage: shadow", "    - name: whitespace\n      requires: [whitespace_only]\n      allowed_levels: [L0, L1, L2]\n      stage: shadow", "    - name: tests-small\n      requires: [test_only, small_diff]\n      allowed_levels: [L1, L2]\n      stage: shadow");
 	if (o.triage !== "none") classes.push("    # Lowering on the model's judgment alone. Recorded only, to measure it first.\n    - name: llm-judgment\n      requires: []\n      allowed_levels: [L1, L2]\n      stage: shadow");
 	return `# review-orchestrator policy. Read from the base branch of every pull request.
 # Levels: L0 trivial (CI only) · L1 low · L2 medium · L3 high · L4 critical.
 # Per file the strictest matching rule wins; files matching no rule get default_level.
-# Edit the rules to match where risk lives in this repository.
+# The rules below work in any repository (CI, release and signing files, lockfiles, docs);
+# add rules for where risk lives in yours (init --suggest drafts them from recent PRs).
 version: 1
 
 # shadow: the check is always neutral, nothing is gated, and external reviewers keep
@@ -82776,7 +82856,7 @@ default_level: L2
 paths:
   docs_paths: ["**/*.md", "docs/**"]
   test_paths: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/*_test.go"]
-  lockfiles: ${q(o.lockfiles)}
+  lockfiles: ${q(lockfiles)}
 
 rules:
   - name: docs
@@ -82786,12 +82866,21 @@ rules:
     paths: ${q(deps)}
     level: L2
   - name: ci-and-release
-    paths: [".github/workflows/**", ".github/actions/**"]
+    paths: ${q(CI_PATHS)}
+    level: L4
+    floor: L4
+${requireHuman}
+  - name: release-and-signing
+    paths: ${q(RELEASE_AND_SIGNING_PATHS)}
     level: L4
     floor: L4
 ${requireHuman}
   - name: policy-self
-    paths: [".review-policy.yaml"${o.coderabbit ? ", \".coderabbit.yaml\", \".coderabbit.yml\"" : ""}]
+    paths: ${q([
+		".review-policy.yaml",
+		...o.coderabbit ? [".coderabbit.yaml", ".coderabbit.yml"] : [],
+		...REVIEW_CONFIG_PATHS
+	])}
     level: L4
     floor: L4
 ${requireHuman}
@@ -82954,18 +83043,7 @@ const BUILTIN_POLICY = renderStarterPolicy({
 	self: "none",
 	coderabbit: false,
 	maintainers: [],
-	lockfiles: [
-		"package-lock.json",
-		"pnpm-lock.yaml",
-		"yarn.lock",
-		"bun.lock",
-		"Cargo.lock",
-		"go.sum",
-		"poetry.lock",
-		"uv.lock",
-		"Gemfile.lock",
-		"composer.lock"
-	],
+	lockfiles: LOCKFILES,
 	bots: ["dependabot[bot]", "renovate[bot]"]
 });
 
@@ -87188,39 +87266,204 @@ var AnthropicSdkAdminPort = class {
 	}
 };
 
-// src/setup/detect.ts
-const LOCKFILES = [
-	"package-lock.json",
-	"pnpm-lock.yaml",
-	"yarn.lock",
-	"bun.lock",
-	"bun.lockb",
-	"Cargo.lock",
-	"go.sum",
-	"poetry.lock",
-	"uv.lock",
-	"Gemfile.lock",
-	"composer.lock"
-];
-/** Look at the top of a repository checkout. Reads file names only. */
-function detectRepository(dir) {
-	const top = new Set(existsSync(dir) ? readdirSync(dir) : []);
-	const has = (p) => existsSync(join(dir, p));
-	const bots = [];
-	if (has(".github/dependabot.yml") || has(".github/dependabot.yaml")) bots.push("dependabot[bot]");
-	if ([
-		"renovate.json",
-		"renovate.json5",
-		".renovaterc",
-		".renovaterc.json"
-	].some((f) => top.has(f)) || has(".github/renovate.json")) bots.push("renovate[bot]");
-	return {
-		lockfiles: LOCKFILES.filter((f) => top.has(f)),
-		coderabbit: top.has(".coderabbit.yaml") || top.has(".coderabbit.yml"),
-		bots,
-		hasPolicy: top.has(".review-policy.yaml"),
-		hasWorkflow: has(".github/workflows/review-orchestrator.yml")
+// src/setup/suggest.ts
+/**
+* `init --suggest`: a draft of path rules from where recent merged pull requests changed
+* files. Pure; the caller reads the pull requests and prints the result. It proposes, the
+* user decides: nothing here is written to a policy.
+*/
+/**
+* Directories that hold the code of one unit in a repository with several (a monorepo's
+* packages) or the whole project (`src`): the second level is what distinguishes them.
+*/
+const SPLIT_CONTAINERS = /* @__PURE__ */ new Set([
+	"packages",
+	"apps",
+	"crates",
+	"libs",
+	"services",
+	"modules",
+	"plugins",
+	"workspaces",
+	"src",
+	"lib",
+	"internal",
+	"pkg",
+	"cmd"
+]);
+/** The heuristics. A directory is judged by its own name only. */
+const TEST_DIRS = /* @__PURE__ */ new Set([
+	"test",
+	"tests",
+	"__tests__",
+	"spec",
+	"specs",
+	"e2e",
+	"__mocks__"
+]);
+const DOC_DIRS = /* @__PURE__ */ new Set([
+	"doc",
+	"docs",
+	"documentation"
+]);
+const CI_DIRS = /* @__PURE__ */ new Set([
+	".github",
+	".circleci",
+	".buildkite",
+	".gitlab",
+	"ci",
+	"deploy",
+	"deployment",
+	"infra",
+	"infrastructure",
+	"terraform",
+	"k8s",
+	"helm",
+	"charts"
+]);
+/** Covered by rules every starter policy already has, so nothing is proposed for them. */
+const ALREADY_COVERED = /* @__PURE__ */ new Set([".github", "docs"]);
+/** `a` for most directories, `a/b` below a container such as `packages` or `src`. */
+function groupKey(path) {
+	const parts = path.split("/");
+	const [first, second] = parts;
+	if (!first || parts.length < 2) return null;
+	if (SPLIT_CONTAINERS.has(first)) return second && parts.length >= 3 ? `${first}/${second}` : null;
+	return first;
+}
+function classify(dir, defaultLevel) {
+	const last = dir.split("/").at(-1)?.toLowerCase() ?? "";
+	if (CI_DIRS.has(dir.split("/")[0]?.toLowerCase() ?? "")) return {
+		heuristic: "ci-release",
+		level: "L4"
 	};
+	if (TEST_DIRS.has(last)) return {
+		heuristic: "tests",
+		level: "L1"
+	};
+	if (DOC_DIRS.has(last)) return {
+		heuristic: "docs",
+		level: "L0"
+	};
+	return {
+		heuristic: "default",
+		level: defaultLevel
+	};
+}
+const MAX_GROUPS = 15;
+function analyzePulls(pulls, defaultLevel) {
+	const byDir = /* @__PURE__ */ new Map();
+	let looseFiles = 0;
+	for (const pull of pulls) for (const path of pull.paths) {
+		const key = groupKey(path);
+		if (!key) {
+			looseFiles++;
+			continue;
+		}
+		const entry = byDir.get(key) ?? {
+			prs: /* @__PURE__ */ new Set(),
+			files: 0
+		};
+		entry.prs.add(pull.number);
+		entry.files++;
+		byDir.set(key, entry);
+	}
+	const all = [...byDir.entries()].map(([dir, e]) => ({
+		dir,
+		name: dirRuleName(dir),
+		prs: e.prs.size,
+		files: e.files,
+		...classify(dir, defaultLevel),
+		covered: ALREADY_COVERED.has(dir)
+	})).toSorted((a, b) => b.prs - a.prs || b.files - a.files || a.dir.localeCompare(b.dir));
+	return {
+		totalPrs: pulls.length,
+		groups: all.slice(0, MAX_GROUPS),
+		looseFiles,
+		omitted: Math.max(0, all.length - MAX_GROUPS)
+	};
+}
+function dirRuleName(dir) {
+	return dir.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "root";
+}
+const REASON = {
+	tests: "test directory: low risk",
+	docs: "documentation directory: no review needed",
+	"ci-release": "CI, release or infrastructure directory: critical",
+	default: "no heuristic applies: left at default_level, raise or lower it yourself"
+};
+/** The `default_level` of an existing policy text, else L2. */
+function defaultLevelOf(policyText) {
+	const m = /^default_level:\s*(L[0-4])\b/m.exec(policyText ?? "");
+	return m && isLevel(m[1]) ? m[1] : "L2";
+}
+/** The draft as text: a `rules:` YAML block with the evidence beside each rule. */
+function renderSuggestion(result, meta) {
+	const { totalPrs } = result;
+	const lines = [
+		`# Draft rules from the last ${totalPrs} merged pull requests of ${meta.repo.owner}/${meta.repo.repo} (asked for ${meta.limit}).`,
+		"# Read-only: nothing was written. Review the rules, then paste the ones you want under",
+		"# `rules:` in .review-policy.yaml. Per file the strictest matching rule wins.",
+		`# Heuristics, by directory name: tests -> L1, docs -> L0, CI/release/infrastructure -> L4,`,
+		`# anything else -> default_level (${meta.defaultLevel}), left commented out. Evidence: the number of`,
+		`# the ${totalPrs} pull requests that changed files in the directory.`,
+		"# The starter policy already covers .github/workflows, release and signing files,",
+		"# lockfiles and docs/**, so those are not proposed again.",
+		"rules:"
+	];
+	const proposed = result.groups.filter((g) => !g.covered);
+	for (const g of proposed) {
+		const share = totalPrs ? Math.round(g.prs / totalPrs * 100) : 0;
+		const evidence = `${g.prs} of ${totalPrs} PRs (${share}%), ${g.files} files`;
+		const rule = [
+			`- name: ${g.name}`,
+			`  paths: ["${g.dir}/**"]`,
+			`  level: ${g.level}`,
+			...g.level === "L4" ? ["  floor: L4", "  # add require_human: true once a reviewer with adapter: human exists"] : []
+		];
+		const keep = g.heuristic !== "default";
+		lines.push(`  # ${g.dir}/ - ${evidence}; ${REASON[g.heuristic]}`);
+		for (const l of rule) lines.push(keep ? `  ${l}` : `  # ${l}`);
+	}
+	if (proposed.length === 0) lines.push("  []");
+	const covered = result.groups.filter((g) => g.covered);
+	if (covered.length) lines.push("", `# Already covered by the starter rules: ${covered.map((g) => `${g.dir}/ (${g.prs} PRs)`).join(", ")}`);
+	if (result.omitted) lines.push(`# ${result.omitted} more directories were changed by fewer pull requests.`);
+	if (result.looseFiles) lines.push(`# ${result.looseFiles} changed files sit in the repository root or directly in a source container; they get default_level.`);
+	return lines.join("\n");
+}
+function parseGitHubRemote(url) {
+	const m = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(url.trim());
+	return m?.[1] && m[2] ? {
+		owner: m[1],
+		repo: m[2]
+	} : null;
+}
+/**
+* The changed paths of the last `limit` merged pull requests, read-only through the same
+* GitHub calls `replay` uses (list, get, files). Closed-but-unmerged pull requests are
+* skipped; up to three times `limit` closed ones are looked at to find enough merged ones.
+*/
+async function collectMergedPulls(gh, repo, limit, log = () => void 0) {
+	const closed = await gh.listPullNumbers(repo, {
+		state: "closed",
+		limit: limit * 3
+	});
+	const out = [];
+	for (const number of closed) {
+		if (out.length >= limit) break;
+		try {
+			if (!(await gh.getPull(repo, number)).mergedAt) continue;
+			const { files } = await gh.listFiles(repo, number);
+			out.push({
+				number,
+				paths: files.map((f) => f.path)
+			});
+		} catch (e) {
+			log(`#${number}: skipped (${e instanceof Error ? e.message : String(e)})`);
+		}
+	}
+	return out;
 }
 
 // src/setup/github-app.ts
@@ -87350,7 +87593,13 @@ Commands:
            [--self none|anthropic|openai-compatible|bedrock] [--anthropic-auth key|oidc]
            [--coderabbit auto|yes|no]
            [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
-      Write a starter .review-policy.yaml and workflow into a repository checkout.
+      Write a starter .review-policy.yaml and workflow into a repository checkout. The policy
+      has rules that work anywhere (CI, release and signing files, lockfiles, docs); triage
+      uses the --self LLM unless --triage says otherwise (--triage none turns it off).
+  init --suggest [--repo <owner/name>] [--limit <n>] [--dir <path>]
+      Draft path rules from the last <n> (default 50) merged PRs: changed files by directory
+      with the PR count as evidence, and proposed levels (tests L1, docs L0, CI/release L4,
+      else default_level). Read-only: prints a rules: block to paste, writes nothing.
   setup-claude-oidc --repo <owner/name> [--environment review-orchestrator] [--branch <default>]
            [--workspace <id>] [--no-workflow-ref] [--apply]
       Claude API through GitHub OIDC: print (dry run, the default) or with --apply create the
@@ -87420,6 +87669,42 @@ function llmChoice(v, name) {
 	if (c !== "none" && c !== "anthropic" && c !== "openai-compatible" && c !== "bedrock") throw new Error(`--${name} must be none, anthropic, openai-compatible or bedrock`);
 	return c;
 }
+function gitRemote(dir) {
+	try {
+		return execFileSync("git", [
+			"-C",
+			dir,
+			"remote",
+			"get-url",
+			"origin"
+		], {
+			encoding: "utf8",
+			stdio: [
+				"ignore",
+				"pipe",
+				"ignore"
+			]
+		});
+	} catch {
+		return "";
+	}
+}
+/** `init --suggest`: reads merged pull requests, prints a draft, writes nothing. */
+async function suggestRules(values) {
+	const dir = values.dir ?? ".";
+	const repo = values.repo ? repoArg(values.repo) : parseGitHubRemote(gitRemote(dir));
+	if (!repo) throw new Error("--repo owner/name is required (no GitHub origin remote found)");
+	const limit = intArg(values.limit, 50);
+	const policyFile = values.policy ?? join(dir, ".review-policy.yaml");
+	const defaultLevel = defaultLevelOf(existsSync(policyFile) ? readFileSync(policyFile, "utf8") : null);
+	const pulls = await collectMergedPulls(new OctokitPort(token()), repo, limit, log);
+	if (pulls.length === 0) throw new Error(`no merged pull requests found in ${repo.owner}/${repo.repo}`);
+	console.log(renderSuggestion(analyzePulls(pulls, defaultLevel), {
+		repo,
+		limit,
+		defaultLevel
+	}));
+}
 async function setupClaudeOidc(values) {
 	const repo = repoArg(values.repo);
 	const gh = new OctokitSetupPort(token());
@@ -87453,11 +87738,12 @@ function initRepository(values) {
 	if (mode !== "shadow" && mode !== "enforce") throw new Error("--mode must be shadow or enforce");
 	const anthropicAuth = values["anthropic-auth"] ?? "key";
 	if (anthropicAuth !== "key" && anthropicAuth !== "oidc") throw new Error("--anthropic-auth must be key or oidc");
+	const self = llmChoice(values.self, "self");
 	const opts = {
 		mode,
 		anthropicAuth,
-		triage: llmChoice(values.triage, "triage"),
-		self: llmChoice(values.self, "self"),
+		triage: defaultTriage(values.triage === void 0 ? void 0 : llmChoice(values.triage, "triage"), self),
+		self,
 		coderabbit: cr === "auto" ? found.coderabbit : cr === "yes",
 		maintainers: (values.maintainer ?? []).map((m) => m.replace(/^@/, "")),
 		lockfiles: found.lockfiles,
@@ -87481,7 +87767,8 @@ function initRepository(values) {
 	const { secrets, variables, oidcVariables, bedrock } = requiredEnv(opts);
 	console.log("");
 	console.log(`Detected: lockfiles ${found.lockfiles.join(", ") || "none"}; CodeRabbit ${found.coderabbit ? "yes" : "no"}; bots ${found.bots.join(", ") || "none"}`);
-	const steps = ["Edit the rules in .review-policy.yaml to match where risk lives in this repository."];
+	const steps = ["Add rules to .review-policy.yaml where risk lives in this repository; the starter rules cover CI, release and signing files, lockfiles and docs. `init --suggest` drafts rules from recent merged PRs."];
+	if (opts.triage !== "none" && values.triage === void 0) steps.push("Triage is on, using the same LLM as the self reviewer (--triage none turns it off).");
 	if (secrets.length) steps.push(`Add repository secrets: ${secrets.join(", ")}`);
 	if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
 	if (oidcVariables.length) steps.push(`Claude API through GitHub OIDC: run \`review-orchestrator setup-claude-oidc --repo <owner>/<repo>\` (add --apply to create it) to set up the environment review-orchestrator (deployment branches: default branch), the workload identity federation rule in the Claude Console and the variables ${oidcVariables.join(", ")}; or do it by hand (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). Verify it with: gh workflow run review-orchestrator.yml -f check-claude-auth=true. See docs/anthropic-oidc.md.`);
@@ -87532,6 +87819,10 @@ async function main(argv) {
 				default: false
 			},
 			apply: {
+				type: "boolean",
+				default: false
+			},
+			suggest: {
 				type: "boolean",
 				default: false
 			},
@@ -87590,7 +87881,8 @@ async function main(argv) {
 			await setupClaudeOidc(values);
 			return;
 		case "init":
-			initRepository(values);
+			if (values.suggest) await suggestRules(values);
+			else initRepository(values);
 			return;
 		case "validate": {
 			if (!policyText) throw new Error("--policy is required");

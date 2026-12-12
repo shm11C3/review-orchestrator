@@ -16,9 +16,17 @@ import {
   OctokitSetupPort,
 } from "../../setup/claude-oidc-clients.js";
 import { detectRepository } from "../../setup/detect.js";
+import {
+  analyzePulls,
+  collectMergedPulls,
+  defaultLevelOf,
+  parseGitHubRemote,
+  renderSuggestion,
+} from "../../setup/suggest.js";
 import { appManifest, createAppInteractively } from "../../setup/github-app.js";
 import {
   DEFAULT_ACTION_REF,
+  defaultTriage,
   type LlmChoice,
   OIDC_ENVIRONMENT,
   renderStarterPolicy,
@@ -33,7 +41,13 @@ Commands:
            [--self none|anthropic|openai-compatible|bedrock] [--anthropic-auth key|oidc]
            [--coderabbit auto|yes|no]
            [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
-      Write a starter .review-policy.yaml and workflow into a repository checkout.
+      Write a starter .review-policy.yaml and workflow into a repository checkout. The policy
+      has rules that work anywhere (CI, release and signing files, lockfiles, docs); triage
+      uses the --self LLM unless --triage says otherwise (--triage none turns it off).
+  init --suggest [--repo <owner/name>] [--limit <n>] [--dir <path>]
+      Draft path rules from the last <n> (default 50) merged PRs: changed files by directory
+      with the PR count as evidence, and proposed levels (tests L1, docs L0, CI/release L4,
+      else default_level). Read-only: prints a rules: block to paste, writes nothing.
   setup-claude-oidc --repo <owner/name> [--environment review-orchestrator] [--branch <default>]
            [--workspace <id>] [--no-workflow-ref] [--apply]
       Claude API through GitHub OIDC: print (dry run, the default) or with --apply create the
@@ -114,6 +128,38 @@ function llmChoice(v: string | undefined, name: string): LlmChoice {
   return c;
 }
 
+function gitRemote(dir: string): string {
+  try {
+    return execFileSync("git", ["-C", dir, "remote", "get-url", "origin"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return "";
+  }
+}
+
+/** `init --suggest`: reads merged pull requests, prints a draft, writes nothing. */
+async function suggestRules(values: {
+  dir?: string;
+  repo?: string;
+  limit?: string;
+  policy?: string;
+}): Promise<void> {
+  const dir = values.dir ?? ".";
+  const repo = values.repo ? repoArg(values.repo) : parseGitHubRemote(gitRemote(dir));
+  if (!repo) throw new Error("--repo owner/name is required (no GitHub origin remote found)");
+  const limit = intArg(values.limit, 50);
+  const policyFile = values.policy ?? join(dir, ".review-policy.yaml");
+  const defaultLevel = defaultLevelOf(
+    existsSync(policyFile) ? readFileSync(policyFile, "utf8") : null,
+  );
+  const pulls = await collectMergedPulls(new OctokitPort(token()), repo, limit, log);
+  if (pulls.length === 0)
+    throw new Error(`no merged pull requests found in ${repo.owner}/${repo.repo}`);
+  console.log(renderSuggestion(analyzePulls(pulls, defaultLevel), { repo, limit, defaultLevel }));
+}
+
 async function setupClaudeOidc(values: {
   repo?: string;
   environment?: string;
@@ -171,11 +217,18 @@ function initRepository(values: {
   if (anthropicAuth !== "key" && anthropicAuth !== "oidc") {
     throw new Error("--anthropic-auth must be key or oidc");
   }
+  const self = llmChoice(values.self, "self");
+  // Triage decides the level of files no rule names, so it is on whenever an LLM is chosen;
+  // --triage none turns it off.
+  const triage = defaultTriage(
+    values.triage === undefined ? undefined : llmChoice(values.triage, "triage"),
+    self,
+  );
   const opts = {
     mode,
     anthropicAuth,
-    triage: llmChoice(values.triage, "triage"),
-    self: llmChoice(values.self, "self"),
+    triage,
+    self,
     coderabbit: cr === "auto" ? found.coderabbit : cr === "yes",
     maintainers: (values.maintainer ?? []).map((m) => m.replace(/^@/, "")),
     lockfiles: found.lockfiles,
@@ -211,8 +264,13 @@ function initRepository(values: {
     `Detected: lockfiles ${found.lockfiles.join(", ") || "none"}; CodeRabbit ${found.coderabbit ? "yes" : "no"}; bots ${found.bots.join(", ") || "none"}`,
   );
   const steps = [
-    "Edit the rules in .review-policy.yaml to match where risk lives in this repository.",
+    "Add rules to .review-policy.yaml where risk lives in this repository; the starter rules cover CI, release and signing files, lockfiles and docs. `init --suggest` drafts rules from recent merged PRs.",
   ];
+  if (opts.triage !== "none" && values.triage === undefined) {
+    steps.push(
+      "Triage is on, using the same LLM as the self reviewer (--triage none turns it off).",
+    );
+  }
   if (secrets.length) steps.push(`Add repository secrets: ${secrets.join(", ")}`);
   if (variables.length) steps.push(`Add repository variables: ${variables.join(", ")}`);
   if (oidcVariables.length) {
@@ -262,6 +320,7 @@ async function main(argv: string[]): Promise<void> {
       workspace: { type: "string" },
       "no-workflow-ref": { type: "boolean", default: false },
       apply: { type: "boolean", default: false },
+      suggest: { type: "boolean", default: false },
       "webhook-url": { type: "string" },
       name: { type: "string" },
       org: { type: "string" },
@@ -325,7 +384,8 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "init": {
-      initRepository(values);
+      if (values.suggest) await suggestRules(values);
+      else initRepository(values);
       return;
     }
     case "validate": {

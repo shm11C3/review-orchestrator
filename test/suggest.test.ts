@@ -89,17 +89,28 @@ describe("analyzePulls and renderSuggestion", () => {
   });
 });
 
+describe("renderSuggestion with nothing to propose", () => {
+  it("still emits a list when every proposal is commented out", async () => {
+    // Protects: a bare `rules:` parses as null and fails loadPolicy.
+    const { parse } = await import("yaml");
+    const only = analyzePulls([{ number: 1, paths: ["src/core/a.ts"] }], "L2");
+    const text = renderSuggestion(only, { repo, limit: 1, defaultLevel: "L2" });
+    expect((parse(text) as { rules: unknown }).rules).toEqual([]);
+  });
+});
+
 describe("collectMergedPulls", () => {
-  it("reads the last N merged pull requests and skips closed ones that were not merged", async () => {
+  it("reads the N most recently merged pull requests and skips closed ones that were not merged", async () => {
     // Protects: only merged work is evidence of where changes happen; the call is read-only.
+    // The candidates arrive in last-update order, so the sample is chosen by merge time.
     const gh = new FakeGitHub();
     gh.addPr(1, [file("a/x.ts")], { state: "closed", mergedAt: "2026-11-01T00:00:00Z" });
     gh.addPr(2, [file("b/y.ts")], { state: "closed", mergedAt: null });
     gh.addPr(3, [file("c/z.ts")], { state: "closed", mergedAt: "2026-11-02T00:00:00Z" });
     gh.addPr(4, [file("d/w.ts")], { state: "closed", mergedAt: "2026-11-03T00:00:00Z" });
     const pulls = await collectMergedPulls(gh, repo, 2);
-    expect(pulls.map((p) => p.number)).toEqual([1, 3]);
-    expect(pulls[0]?.paths).toEqual(["a/x.ts"]);
+    expect(pulls.map((p) => p.number)).toEqual([4, 3]);
+    expect(pulls[0]?.paths).toEqual(["d/w.ts"]);
     expect(gh.checkRuns).toEqual([]);
   });
 });

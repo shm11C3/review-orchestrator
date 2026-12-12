@@ -87421,6 +87421,7 @@ function renderSuggestion(result, meta) {
 		"rules:"
 	];
 	const proposed = result.groups.filter((g) => !g.covered);
+	let active = 0;
 	for (const g of proposed) {
 		const share = totalPrs ? Math.round(g.prs / totalPrs * 100) : 0;
 		const evidence = `${g.prs} of ${totalPrs} PRs (${share}%), ${g.files} files`;
@@ -87431,10 +87432,11 @@ function renderSuggestion(result, meta) {
 			...g.level === "L4" ? ["  floor: L4", "  # add require_human: true once a reviewer with adapter: human exists"] : []
 		];
 		const keep = g.heuristic !== "default";
+		if (keep) active++;
 		lines.push(`  # ${g.dir}/ - ${evidence}; ${REASON[g.heuristic]}`);
 		for (const l of rule) lines.push(keep ? `  ${l}` : `  # ${l}`);
 	}
-	if (proposed.length === 0) lines.push("  []");
+	if (active === 0) lines.push("  []");
 	const covered = result.groups.filter((g) => g.covered);
 	if (covered.length) lines.push("", `# Already covered by the starter rules: ${covered.map((g) => `${g.dir}/ (${g.prs} PRs)`).join(", ")}`);
 	if (result.omitted) lines.push(`# ${result.omitted} more directories were changed by fewer pull requests.`);
@@ -87450,27 +87452,36 @@ function parseGitHubRemote(url) {
 }
 /**
 * The changed paths of the last `limit` merged pull requests, read-only through the same
-* GitHub calls `replay` uses (list, get, files). Closed-but-unmerged pull requests are
-* skipped; up to three times `limit` closed ones are looked at to find enough merged ones.
+* GitHub calls `replay` uses (list, get, files). Up to three times `limit` closed pull
+* requests are looked at; unmerged ones are skipped and the rest are ordered by merge
+* time, because the list is ordered by last update and an old PR with a new comment would
+* otherwise displace a recently merged one.
 */
 async function collectMergedPulls(gh, repo, limit, log = () => void 0) {
 	const closed = await gh.listPullNumbers(repo, {
 		state: "closed",
 		limit: limit * 3
 	});
+	const merged = [];
+	for (const number of closed) try {
+		const pull = await gh.getPull(repo, number);
+		if (pull.mergedAt) merged.push({
+			number,
+			mergedAt: pull.mergedAt
+		});
+	} catch (e) {
+		log(`#${number}: skipped (${e instanceof Error ? e.message : String(e)})`);
+	}
+	merged.sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
 	const out = [];
-	for (const number of closed) {
-		if (out.length >= limit) break;
-		try {
-			if (!(await gh.getPull(repo, number)).mergedAt) continue;
-			const { files } = await gh.listFiles(repo, number);
-			out.push({
-				number,
-				paths: files.map((f) => f.path)
-			});
-		} catch (e) {
-			log(`#${number}: skipped (${e instanceof Error ? e.message : String(e)})`);
-		}
+	for (const { number } of merged.slice(0, limit)) try {
+		const { files } = await gh.listFiles(repo, number);
+		out.push({
+			number,
+			paths: files.map((f) => f.path)
+		});
+	} catch (e) {
+		log(`#${number}: skipped (${e instanceof Error ? e.message : String(e)})`);
 	}
 	return out;
 }

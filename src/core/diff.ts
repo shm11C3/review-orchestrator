@@ -14,7 +14,7 @@ export function commentableLines(patch: string | undefined): Set<number> {
       continue;
     }
     if (next === null) continue;
-    if (raw.startsWith("+") || raw.startsWith(" ") || raw === "") {
+    if (raw.startsWith("+") || raw.startsWith(" ")) {
       lines.add(next);
       next++;
     }

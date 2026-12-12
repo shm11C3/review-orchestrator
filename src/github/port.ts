@@ -73,6 +73,8 @@ export interface GitHubPort {
   getPull(r: RepoRef, number: number): Promise<PullInfo>;
   listFiles(r: RepoRef, number: number): Promise<{ files: ChangedFile[]; truncated: boolean }>;
   getFileText(r: RepoRef, path: string, ref: string): Promise<string | null>;
+  /** The repository's default branch and the commit it points at now. */
+  getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }>;
   listReviews(r: RepoRef, number: number): Promise<ReviewInfo[]>;
   countReviewComments(r: RepoRef, number: number, reviewId: number): Promise<number>;
   listIssueComments(r: RepoRef, number: number, since?: string): Promise<CommentInfo[]>;

@@ -171,6 +171,11 @@ export interface Decision {
   policyHash: string;
   /** "builtin" when the repository had no policy file. */
   policySource?: "file" | "builtin";
+  /**
+   * Set when the default branch's current policy differs from the one this decision used
+   * (read from the PR's base commit). Recomputed on every run; display only.
+   */
+  policyDrift?: { branch: string; sha: string; hash: string };
   mode: "shadow" | "enforce";
   author: { login: string; association: AuthorAssociation };
   rule: RuleResult;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CodeRabbitReviewer } from "../src/adapters/coderabbit.js";
 import { SelfReviewer } from "../src/adapters/self.js";
 import type { ReviewerAdapter } from "../src/adapters/types.js";
@@ -361,5 +361,72 @@ describe("block_on change_requests (CodeRabbit requested changes)", () => {
     const r = await run(40);
     expect(r.decision.steps[0]?.changesRequested).toBeUndefined();
     expect(r.decision.gate.conclusion).toBe("success");
+  });
+});
+
+const summary = (gh: FakeGitHub) => gh.checkRuns.at(-1)?.summary ?? "";
+
+describe("policy source in the review-gate check", () => {
+  const NEWER = POLICY_YAML.replace("default_level: L2", "default_level: L3");
+
+  it("shows the base commit and policy hash that judged the PR", async () => {
+    const { gh, run } = setup();
+    gh.addPr(50, [file("apps/api/src/server.ts")]);
+    const r = await run(50);
+    expect(summary(gh)).toContain("| Base commit | `base` |");
+    expect(summary(gh)).toContain(`\`${r.decision.policyHash.slice(7, 19)}\``);
+    expect(summary(gh)).not.toContain("update or rebase");
+  });
+
+  it("does not read the policy again when the base already is the default branch head", async () => {
+    const { gh, run } = setup();
+    gh.addPr(51, [file("apps/api/src/server.ts")]);
+    const reads = vi.spyOn(gh, "getFileText");
+    await run(51);
+    expect(gh.defaultBranchCalls).toBe(1);
+    expect(reads.mock.calls.filter(([, , ref]) => ref !== "base")).toHaveLength(0);
+  });
+
+  it("tells the maintainer when the default branch has a different policy, and how to pick it up", async () => {
+    const { gh, run } = setup();
+    gh.addPr(52, [file("apps/api/src/server.ts")]);
+    gh.defaultBranchHead = { branch: "main", sha: "newer1234567" };
+    gh.files.set("newer1234567:.review-policy.yaml", NEWER);
+    const r = await run(52);
+    expect(summary(gh)).toContain("judged by the policy at its base commit");
+    expect(summary(gh)).toContain("`newer12`");
+    expect(summary(gh)).toContain("update or rebase this branch");
+    // Display only: the decision itself is still made by the base policy.
+    expect(r.decision.resolution.finalLevel).toBe("L3");
+  });
+
+  it("stays quiet when the default branch moved but its policy is unchanged", async () => {
+    const { gh, run } = setup();
+    gh.addPr(53, [file("apps/api/src/server.ts")]);
+    gh.defaultBranchHead = { branch: "main", sha: "newer1234567" };
+    gh.files.set("newer1234567:.review-policy.yaml", POLICY_YAML);
+    await run(53);
+    expect(summary(gh)).not.toContain("update or rebase");
+  });
+
+  it("never fails the run when the default branch cannot be read", async () => {
+    const { gh, run } = setup();
+    gh.addPr(54, [file("apps/api/src/server.ts")]);
+    gh.defaultBranchHead = null;
+    const r = await run(54);
+    expect(r.decision.gate.conclusion).toBe("pending");
+    expect(summary(gh)).not.toContain("update or rebase");
+  });
+
+  it("drops the note once the policy matches again on a later run", async () => {
+    const { gh, run } = setup();
+    gh.addPr(55, [file("apps/api/src/server.ts")]);
+    gh.defaultBranchHead = { branch: "main", sha: "newer1234567" };
+    gh.files.set("newer1234567:.review-policy.yaml", NEWER);
+    await run(55);
+    expect(summary(gh)).toContain("update or rebase");
+    gh.defaultBranchHead = { branch: "main", sha: "base" };
+    await run(55);
+    expect(summary(gh)).not.toContain("update or rebase");
   });
 });

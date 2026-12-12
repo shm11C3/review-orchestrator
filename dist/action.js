@@ -52782,6 +52782,22 @@ function federationConfig(env) {
 		}
 	};
 }
+/**
+* One SDK client per federation setting, shared by every reviewer and triage in the
+* process. Anthropic rejects a second exchange of the same GitHub OIDC token
+* (`jti_reused`), so separate clients, each with its own token cache, made every Claude
+* call after the first fail. A shared client exchanges once and reuses the access token.
+*/
+const federatedClients = /* @__PURE__ */ new Map();
+function federatedClient(config) {
+	const key = JSON.stringify(config);
+	let client = federatedClients.get(key);
+	if (!client) {
+		client = new Anthropic({ config });
+		federatedClients.set(key, client);
+	}
+	return client;
+}
 /** Claude via the official SDK, using structured outputs for schema-valid JSON. */
 var AnthropicClient = class {
 	id = "anthropic";
@@ -52795,7 +52811,7 @@ var AnthropicClient = class {
 			const federated = federationConfig(env);
 			if (!federated) throw new LlmError(`no Claude credential: set ${config.api_key_secret}, or the workload identity federation variables ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_IDENTITY_TOKEN (or ANTHROPIC_IDENTITY_TOKEN_FILE)`, "config");
 			try {
-				this.client = new Anthropic({ config: federated });
+				this.client = federatedClient(federated);
 			} catch (e) {
 				throw new LlmError(`Claude workload identity federation is misconfigured: ${e.message}`, "config");
 			}

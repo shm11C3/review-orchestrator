@@ -95,6 +95,29 @@ function federationConfig(env: Record<string, string | undefined>): AnthropicSdk
   };
 }
 
+/**
+ * One SDK client per federation setting, shared by every reviewer and triage in the
+ * process. Anthropic rejects a second exchange of the same GitHub OIDC token
+ * (`jti_reused`), so separate clients, each with its own token cache, made every Claude
+ * call after the first fail. A shared client exchanges once and reuses the access token.
+ */
+const federatedClients = new Map<string, Anthropic>();
+
+function federatedClient(config: AnthropicSdkConfig): Anthropic {
+  const key = JSON.stringify(config);
+  let client = federatedClients.get(key);
+  if (!client) {
+    client = new Anthropic({ config });
+    federatedClients.set(key, client);
+  }
+  return client;
+}
+
+/** For tests: forget the shared federated clients. */
+export function resetFederatedClients(): void {
+  federatedClients.clear();
+}
+
 /** Claude via the official SDK, using structured outputs for schema-valid JSON. */
 export class AnthropicClient implements LlmClient {
   readonly id = "anthropic";
@@ -115,7 +138,7 @@ export class AnthropicClient implements LlmClient {
         );
       }
       try {
-        this.client = new Anthropic({ config: federated });
+        this.client = federatedClient(federated);
       } catch (e) {
         // For example a token given by value while `env` is not `process.env`.
         throw new LlmError(

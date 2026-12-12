@@ -270,10 +270,13 @@ export class SelfReviewer implements ReviewerAdapter {
         truncated = true;
         break;
       }
+      // Read the git blob, never the path: the contents API follows symlinks, so an
+      // allowed symlink could otherwise deliver an excluded file's content.
+      if (!f.blobSha) continue;
       fetched++;
       let content: string | null;
       try {
-        content = await run.gh.getFileText(run.repo, f.path, run.ctx.headSha);
+        content = await run.gh.getBlobText(run.repo, f.blobSha);
       } catch (e) {
         run.log(`self review ${this.id}: could not read ${f.path}: ${(e as Error).message}`);
         continue;

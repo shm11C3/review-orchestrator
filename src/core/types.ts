@@ -18,6 +18,8 @@ export interface ChangedFile {
   changes: number;
   /** Unified diff hunk text. Missing for binary files or very large diffs. */
   patch?: string;
+  /** Git blob of the file at the head commit; a symlink's blob is its target path. */
+  blobSha?: string;
 }
 
 export type AuthorAssociation =

@@ -65,8 +65,21 @@ export class OctokitPort implements GitHubPort {
       deletions: f.deletions,
       changes: f.changes,
       ...(f.patch !== undefined ? { patch: f.patch } : {}),
+      ...(f.sha ? { blobSha: f.sha } : {}),
     }));
     return { files, truncated: files.length >= MAX_FILES };
+  }
+
+  async getBlobText(r: RepoRef, sha: string): Promise<string | null> {
+    try {
+      const { data } = await this.octokit.git.getBlob({ ...r, file_sha: sha });
+      return Buffer.from(data.content, data.encoding === "base64" ? "base64" : "utf8").toString(
+        "utf8",
+      );
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) return null;
+      throw e;
+    }
   }
 
   async getFileText(r: RepoRef, path: string, ref: string): Promise<string | null> {

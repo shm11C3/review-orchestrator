@@ -134,13 +134,15 @@ function reviewRun(
   budget = 50_000,
 ) {
   const gh = new FakeGitHub();
+  // Each changed file's head blob is `blob:<path>`; context is read by blob, never by path.
+  files = files.map((f) => ({ blobSha: `blob:${f.path}`, ...f }));
   gh.addPr(1, files);
-  for (const [path, text] of Object.entries(contents)) gh.files.set(`head000:${path}`, text);
+  for (const [path, text] of Object.entries(contents)) gh.blobs.set(`blob:${path}`, text);
   const fetched: string[] = [];
-  const original = gh.getFileText.bind(gh);
-  gh.getFileText = async (r, path, ref) => {
-    fetched.push(`${ref}:${path}`);
-    return original(r, path, ref);
+  const original = gh.getBlobText.bind(gh);
+  gh.getBlobText = async (r, sha) => {
+    fetched.push(`head000:${sha.replace(/^blob:/, "")}`);
+    return original(r, sha);
   };
   const rc: RunContext = {
     gh,
@@ -203,6 +205,29 @@ describe("SelfReviewer: full_files context", () => {
     await t.reviewer.trigger(t.rc);
     expect(t.llm.calls[0]?.user).not.toContain(SECRET);
     expect(t.fetched).toEqual(["head000:src/a.ts"]);
+  });
+
+  it("does not follow a symlink at an allowed path into an excluded file", async () => {
+    // The contents API would return the target's content for the symlink path; the blob of a
+    // symlink is only its target path, so the excluded content never reaches the model.
+    const link = file("src/link.md", { status: "added", patch: "@@ -0,0 +1 @@\n+x" });
+    const t = reviewRun(
+      [...files, link],
+      { ...contents, "src/link.md": "../docs/specs/sensors/secret.md" },
+      { fullFiles: true },
+      ["docs/specs/sensors/**"],
+    );
+    (t.rc.gh as FakeGitHub).files.set("head000:src/link.md", SECRET); // what following the symlink would give
+    await t.reviewer.trigger(t.rc);
+    expect(t.llm.calls[0]?.user).not.toContain(SECRET);
+    expect(t.llm.calls[0]?.user).toContain("../docs/specs/sensors/secret.md");
+  });
+
+  it("skips a file without a blob instead of reading it by path", async () => {
+    const t = reviewRun(files, contents, { fullFiles: true });
+    t.rc.ctx.files = t.rc.ctx.files.map(({ blobSha: _b, ...f }) => f);
+    await t.reviewer.trigger(t.rc);
+    expect(t.fetched).toEqual([]);
   });
 
   it("stays within max_patch_chars: files that do not fit after the diff are omitted", async () => {

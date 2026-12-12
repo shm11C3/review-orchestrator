@@ -93512,10 +93512,11 @@ var SelfReviewer = class {
 				truncated = true;
 				break;
 			}
+			if (!f.blobSha) continue;
 			fetched++;
 			let content;
 			try {
-				content = await run.gh.getFileText(run.repo, f.path, run.ctx.headSha);
+				content = await run.gh.getBlobText(run.repo, f.blobSha);
 			} catch (e) {
 				run.log(`self review ${this.id}: could not read ${f.path}: ${e.message}`);
 				continue;
@@ -104605,12 +104606,25 @@ var OctokitPort = class {
 			additions: f.additions,
 			deletions: f.deletions,
 			changes: f.changes,
-			...f.patch !== void 0 ? { patch: f.patch } : {}
+			...f.patch !== void 0 ? { patch: f.patch } : {},
+			...f.sha ? { blobSha: f.sha } : {}
 		}));
 		return {
 			files,
 			truncated: files.length >= MAX_FILES
 		};
+	}
+	async getBlobText(r, sha) {
+		try {
+			const { data } = await this.octokit.git.getBlob({
+				...r,
+				file_sha: sha
+			});
+			return Buffer.from(data.content, data.encoding === "base64" ? "base64" : "utf8").toString("utf8");
+		} catch (e) {
+			if (e.status === 404) return null;
+			throw e;
+		}
 	}
 	async getFileText(r, path, ref) {
 		try {

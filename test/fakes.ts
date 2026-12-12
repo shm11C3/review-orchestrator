@@ -115,6 +115,11 @@ export class FakeGitHub implements GitHubPort {
   async listFiles(_r: RepoRef, number: number) {
     return { files: this.pr(number).files, truncated: false };
   }
+  /** Git blobs by sha, for getBlobText. */
+  blobs = new Map<string, string>();
+  async getBlobText(_r: RepoRef, sha: string) {
+    return this.blobs.get(sha) ?? null;
+  }
   async getFileText(_r: RepoRef, path: string, ref: string) {
     return this.files.get(`${ref}:${path}`) ?? null;
   }

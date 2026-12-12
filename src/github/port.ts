@@ -89,6 +89,11 @@ export interface GitHubPort {
   getPull(r: RepoRef, number: number): Promise<PullInfo>;
   listFiles(r: RepoRef, number: number): Promise<{ files: ChangedFile[]; truncated: boolean }>;
   getFileText(r: RepoRef, path: string, ref: string): Promise<string | null>;
+  /**
+   * A git blob's text, without following symlinks (a symlink's blob is its target path),
+   * or null when it does not exist.
+   */
+  getBlobText(r: RepoRef, sha: string): Promise<string | null>;
   listReviews(r: RepoRef, number: number): Promise<ReviewInfo[]>;
   listReviewComments(r: RepoRef, number: number, reviewId: number): Promise<ReviewCommentRef[]>;
   /** Replaces the body of a submitted review. */

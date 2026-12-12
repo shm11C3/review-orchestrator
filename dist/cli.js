@@ -82400,6 +82400,11 @@ const ruleSchema = strictObject({
 	floor: optional(level),
 	require_human: optional(boolean(), false)
 });
+/**
+* With `block_on`, a completed review that reports a finding at or above `min_severity`
+* keeps the gate at action_required until a maintainer approves the head commit.
+*/
+const blockOn = optional(strictObject({ min_severity: optional(severity, "high") }));
 const strategySchema = variant("type", [
 	strictObject({
 		type: literal("skip"),
@@ -82409,6 +82414,7 @@ const strategySchema = variant("type", [
 		type: literal("review"),
 		reviewers: pipe(array(string()), minLength(1)),
 		fallback: optional(string()),
+		block_on: blockOn,
 		require_human: optional(boolean(), false)
 	}),
 	strictObject({
@@ -82416,6 +82422,7 @@ const strategySchema = variant("type", [
 		reviewers: pipe(array(string()), minLength(2)),
 		escalate_on: optional(strictObject({ min_severity: optional(severity, "high") }), () => ({ min_severity: "high" })),
 		fallback: optional(string()),
+		block_on: blockOn,
 		require_human: optional(boolean(), false)
 	})
 ]);
@@ -82714,23 +82721,26 @@ function llmBlock(choice, prefix, indent, anthropicAuth) {
 		`${indent}api_key_secret: ${prefix}_API_KEY`
 	].join("\n");
 }
-const review = (r, fallback, requireHuman = false) => `{ type: review, reviewers: [${r}]${fallback ? `, fallback: ${fallback}` : ""}${requireHuman ? ", require_human: true" : ""} }`;
+const BLOCK_ON = "block_on: { min_severity: high }";
+const review = (r, fallback, requireHuman = false, blockOn = false) => `{ type: review, reviewers: [${r}]${fallback ? `, fallback: ${fallback}` : ""}${blockOn ? `, ${BLOCK_ON}` : ""}${requireHuman ? ", require_human: true" : ""} }`;
 const skip = (requireHuman = false) => requireHuman ? "{ type: skip, require_human: true }" : "{ type: skip }";
 function strategies(o) {
 	const self = o.self !== "none";
 	const cr = o.coderabbit;
 	const human = o.maintainers.length > 0;
-	const l1 = self ? review("self") : cr ? review("coderabbit") : skip();
-	const l2 = self && cr ? "{ type: cascade, reviewers: [self, coderabbit], escalate_on: { min_severity: high } }" : self ? review("self") : cr ? review("coderabbit") : skip();
-	const l3 = cr ? review("coderabbit", self ? "self" : void 0) : self ? review("self") : skip();
-	const l4 = cr ? review("coderabbit", self ? "self" : void 0, human) : self ? review("self", void 0, human) : skip(human);
-	return [
+	const l1 = self ? review("self", void 0, false, true) : cr ? review("coderabbit") : skip();
+	const l2 = self && cr ? `{ type: cascade, reviewers: [self, coderabbit], escalate_on: { min_severity: high }, ${BLOCK_ON} }` : self ? review("self", void 0, false, true) : cr ? review("coderabbit") : skip();
+	const l3 = cr ? review("coderabbit", self ? "self" : void 0, false, self) : self ? review("self", void 0, false, true) : skip();
+	const l4 = cr ? review("coderabbit", self ? "self" : void 0, human, self) : self ? review("self", void 0, human, true) : skip(human);
+	const lines = [
 		`  L0: ${skip()}`,
 		`  L1: ${l1}`,
 		`  L2: ${l2}`,
 		`  L3: ${l3}`,
 		`  L4: ${l4}`
-	].join("\n");
+	];
+	if (self) lines.unshift("  # block_on: a high or critical finding from the self reviewer needs a maintainer's approval.");
+	return lines.join("\n");
 }
 function renderStarterPolicy(o) {
 	const human = o.maintainers.length > 0;
@@ -83320,6 +83330,13 @@ function evaluateGate(input) {
 			}
 		}
 	}
+	if (input.blockReason) {
+		if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
+		else {
+			blocked = true;
+			reasons.push(input.blockReason);
+		}
+	}
 	if (input.humanRequired && !input.humanApproved) {
 		blocked = true;
 		reasons.push(input.humanReason ?? "maintainer approval required");
@@ -83334,6 +83351,20 @@ function evaluateGate(input) {
 		humanApproved: input.humanApproved,
 		...input.approvals?.length ? { approvals: input.approvals } : {}
 	};
+}
+/**
+* The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
+* primary, cascade and fallback steps with a reported severity at or above the threshold
+* count: audit steps never block, and a reviewer that cannot report severity (for example
+* CodeRabbit, whose output is not parsed for severity) never blocks.
+*/
+function blockingFinding(strategy, steps) {
+	if (strategy.type === "skip" || !strategy.block_on) return void 0;
+	const min = strategy.block_on.min_severity;
+	const hits = steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
+	if (hits.length === 0) return void 0;
+	const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
+	return `${hits.map((s) => s.reviewer).join(", ")} reported a ${worst} finding (block_on ${min}); a maintainer must approve`;
 }
 function foundSomething(s, min) {
 	if (s.state !== "completed") return false;
@@ -83598,7 +83629,8 @@ async function progress(decision, run, adapters) {
 			}
 		}
 	}
-	const humanRequired = decision.rule.requireHuman || Boolean("require_human" in strategy && strategy.require_human);
+	const blockReason = blockingFinding(strategy, steps);
+	const humanRequired = decision.rule.requireHuman || Boolean("require_human" in strategy && strategy.require_human) || blockReason !== void 0;
 	const human = humanRequired ? await evaluateHumanApproval({
 		gh: run.gh,
 		repo: run.repo,
@@ -83618,6 +83650,7 @@ async function progress(decision, run, adapters) {
 		steps,
 		humanRequired,
 		humanApproved: human.approved,
+		...blockReason ? { blockReason } : {},
 		approvals: human.approvals,
 		...human.reason ? { humanReason: human.reason } : {},
 		mode: run.policy.mode

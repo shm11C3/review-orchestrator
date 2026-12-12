@@ -15,6 +15,10 @@ How a policy is evaluated:
 - `floor` is a hard lower bound: nothing, including downgrade classes, goes below it.
   Give L3/L4 areas a floor (L3 core → `floor: L2`; L4 → `floor: L4`).
 - `require_human: true` needs approval from a maintainer listed under a `human` reviewer.
+- `block_on: { min_severity: high }` on a `review`/`cascade` strategy holds the gate
+  (`action_required`) when a reviewer that reports severity (an LLM `self` reviewer; not
+  CodeRabbit) finds something at or above the threshold, until a maintainer approves.
+  It needs a `human` reviewer. It does not change `escalate_on`.
 - A renamed file is matched on both its old and new path.
 
 Patterns are globs (`**` crosses directories). A pattern without `/` matches the file

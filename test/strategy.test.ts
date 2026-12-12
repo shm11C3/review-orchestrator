@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   advance,
+  blockingFinding,
   evaluateGate,
   isMissCandidate,
   planSteps,
   strategyFor,
 } from "../src/core/strategy.js";
 import type { ReviewStep } from "../src/core/types.js";
-import { fixturePolicy } from "./policy-fixture.js";
+import { loadPolicy } from "../src/policy/load.js";
+import { fixturePolicy, POLICY_YAML } from "./policy-fixture.js";
 
 const { policy } = fixturePolicy();
 
@@ -168,5 +170,101 @@ describe("isMissCandidate", () => {
     ];
     expect(isMissCandidate("applied", true, steps)).toBe(true);
     expect(isMissCandidate("applied", false, steps)).toBe(false);
+  });
+});
+
+const strategyOf = (strategyLine: string) =>
+  strategyFor(
+    loadPolicy(POLICY_YAML.replace(/ {2}L3: .*\n/, `  L3: ${strategyLine}\n`), {}).policy,
+    "L3",
+  );
+const done = (reviewer: string, role: ReviewStep["role"], patch: Partial<ReviewStep>) =>
+  ({ reviewer, role, state: "completed", ...patch }) as ReviewStep;
+const gateFor = (
+  strategy: ReturnType<typeof strategyOf>,
+  steps: ReviewStep[],
+  blockReason?: string,
+  humanApproved = false,
+) =>
+  evaluateGate({
+    level: "L2",
+    strategy,
+    steps,
+    humanRequired: blockReason !== undefined,
+    humanApproved,
+    ...(blockReason ? { blockReason } : {}),
+    mode: "enforce",
+  });
+
+describe("block_on", () => {
+  const blocking = "{ type: review, reviewers: [coderabbit], fallback: self, block_on: {} }";
+
+  it("defaults min_severity to high when block_on is present, and is off when absent", () => {
+    expect(strategyOf(blocking)).toMatchObject({ block_on: { min_severity: "high" } });
+    const plain = strategyOf("{ type: review, reviewers: [self] }");
+    expect("block_on" in plain && plain.block_on).toBeFalsy();
+  });
+
+  it("does not block a high finding without block_on (unchanged behaviour)", () => {
+    const strategy = strategyOf("{ type: review, reviewers: [self] }");
+    const steps = [done("self", "primary", { maxSeverity: "critical", findingsCount: 3 })];
+    expect(blockingFinding(strategy, steps)).toBeUndefined();
+    expect(gateFor(strategy, steps).enforcedConclusion).toBe("success");
+  });
+
+  it("names the reviewer and severity, and only blocks at or above the threshold", () => {
+    const strategy = strategyOf("{ type: review, reviewers: [self], block_on: {} }");
+    expect(blockingFinding(strategy, [done("self", "primary", { maxSeverity: "high" })])).toContain(
+      "self reported a high finding",
+    );
+    expect(
+      blockingFinding(strategy, [done("self", "primary", { maxSeverity: "medium" })]),
+    ).toBeUndefined();
+  });
+
+  it("holds the gate with the block reason until approved, then passes", () => {
+    const strategy = strategyOf("{ type: review, reviewers: [self], block_on: {} }");
+    const steps = [done("self", "primary", { maxSeverity: "high" })];
+    const reason = blockingFinding(strategy, steps);
+    const held = gateFor(strategy, steps, reason);
+    expect(held.enforcedConclusion).toBe("action_required");
+    expect(held.reasons.join(" ")).toContain("self reported a high finding");
+    expect(gateFor(strategy, steps, reason, true).enforcedConclusion).toBe("success");
+  });
+
+  it("never blocks on a reviewer that cannot report severity, even with findings", () => {
+    const steps = [
+      done("coderabbit", "primary", { severityUnknown: true, findingsCount: 9 }),
+      { reviewer: "self", role: "fallback", state: "skipped" } as ReviewStep,
+    ];
+    expect(blockingFinding(strategyOf(blocking), steps)).toBeUndefined();
+  });
+
+  it("blocks on a fallback's high finding but not on an audit step's", () => {
+    const strategy = strategyOf(blocking);
+    expect(
+      blockingFinding(strategy, [
+        done("coderabbit", "primary", { state: "unavailable" }),
+        done("self", "fallback", { maxSeverity: "high" }),
+      ]),
+    ).toContain("self reported a high finding");
+    expect(
+      blockingFinding(strategy, [
+        done("coderabbit", "primary", { severityUnknown: true }),
+        done("self", "audit", { maxSeverity: "critical" }),
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("is independent of escalate_on", () => {
+    const strategy = strategyOf(
+      "{ type: cascade, reviewers: [self, coderabbit], escalate_on: { min_severity: critical }, block_on: { min_severity: medium } }",
+    );
+    const steps = [
+      done("self", "primary", { maxSeverity: "medium" }),
+      { reviewer: "coderabbit", role: "cascade", state: "planned" } as ReviewStep,
+    ];
+    expect(advance(steps, strategy).toTrigger).toEqual([]);
+    expect(blockingFinding(strategy, steps)).toContain("medium");
   });
 });

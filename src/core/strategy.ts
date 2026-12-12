@@ -117,6 +117,11 @@ export interface GateInput {
   steps: ReviewStep[];
   humanRequired: boolean;
   humanApproved: boolean;
+  /**
+   * Set when a review reported a finding that `block_on` treats as blocking (see
+   * `blockingFinding`). The caller then requires maintainer approval for this head.
+   */
+  blockReason?: string;
   /** Why human approval is missing; defaults to a generic message. */
   humanReason?: string;
   approvals?: HumanApproval[];
@@ -167,6 +172,14 @@ export function evaluateGate(input: GateInput): GateState {
     }
   }
 
+  if (input.blockReason) {
+    if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
+    else {
+      blocked = true;
+      reasons.push(input.blockReason);
+    }
+  }
+
   if (input.humanRequired && !input.humanApproved) {
     blocked = true;
     reasons.push(input.humanReason ?? "maintainer approval required");
@@ -187,6 +200,30 @@ export function evaluateGate(input: GateInput): GateState {
     humanApproved: input.humanApproved,
     ...(input.approvals?.length ? { approvals: input.approvals } : {}),
   };
+}
+
+/**
+ * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
+ * primary, cascade and fallback steps with a reported severity at or above the threshold
+ * count: audit steps never block, and a reviewer that cannot report severity (for example
+ * CodeRabbit, whose output is not parsed for severity) never blocks.
+ */
+export function blockingFinding(strategy: StrategyConfig, steps: ReviewStep[]): string | undefined {
+  if (strategy.type === "skip" || !strategy.block_on) return undefined;
+  const min = strategy.block_on.min_severity;
+  const hits = steps.filter(
+    (s) =>
+      s.role !== "audit" &&
+      s.state === "completed" &&
+      s.maxSeverity !== undefined &&
+      severityAtLeast(s.maxSeverity, min),
+  );
+  if (hits.length === 0) return undefined;
+  const worst = hits.reduce((a, b) =>
+    severityAtLeast(b.maxSeverity as Severity, a.maxSeverity as Severity) ? b : a,
+  ).maxSeverity as Severity;
+  const names = hits.map((s) => s.reviewer).join(", ");
+  return `${names} reported a ${worst} finding (block_on ${min}); a maintainer must approve`;
 }
 
 function foundSomething(s: ReviewStep, min: Severity): boolean {

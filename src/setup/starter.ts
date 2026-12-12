@@ -83,8 +83,9 @@ function llmBlock(
   ].join("\n");
 }
 
-const review = (r: string, fallback?: string, requireHuman = false) =>
-  `{ type: review, reviewers: [${r}]${fallback ? `, fallback: ${fallback}` : ""}${requireHuman ? ", require_human: true" : ""} }`;
+const BLOCK_ON = "block_on: { min_severity: high }";
+const review = (r: string, fallback?: string, requireHuman = false, blockOn = false) =>
+  `{ type: review, reviewers: [${r}]${fallback ? `, fallback: ${fallback}` : ""}${blockOn ? `, ${BLOCK_ON}` : ""}${requireHuman ? ", require_human: true" : ""} }`;
 const skip = (requireHuman = false) =>
   requireHuman ? "{ type: skip, require_human: true }" : "{ type: skip }";
 
@@ -93,22 +94,33 @@ function strategies(o: StarterOptions): string {
   const cr = o.coderabbit;
   const human = o.maintainers.length > 0;
 
-  const l1 = self ? review("self") : cr ? review("coderabbit") : skip();
+  // Every strategy that runs the `self` LLM reviewer (as reviewer or fallback) holds the
+  // gate on a high or critical finding until a maintainer approves.
+  const l1 = self ? review("self", undefined, false, true) : cr ? review("coderabbit") : skip();
   const l2 =
     self && cr
-      ? "{ type: cascade, reviewers: [self, coderabbit], escalate_on: { min_severity: high } }"
+      ? `{ type: cascade, reviewers: [self, coderabbit], escalate_on: { min_severity: high }, ${BLOCK_ON} }`
       : self
-        ? review("self")
+        ? review("self", undefined, false, true)
         : cr
           ? review("coderabbit")
           : skip();
-  const l3 = cr ? review("coderabbit", self ? "self" : undefined) : self ? review("self") : skip();
-  const l4 = cr
-    ? review("coderabbit", self ? "self" : undefined, human)
+  const l3 = cr
+    ? review("coderabbit", self ? "self" : undefined, false, self)
     : self
-      ? review("self", undefined, human)
+      ? review("self", undefined, false, true)
+      : skip();
+  const l4 = cr
+    ? review("coderabbit", self ? "self" : undefined, human, self)
+    : self
+      ? review("self", undefined, human, true)
       : skip(human);
-  return [`  L0: ${skip()}`, `  L1: ${l1}`, `  L2: ${l2}`, `  L3: ${l3}`, `  L4: ${l4}`].join("\n");
+  const lines = [`  L0: ${skip()}`, `  L1: ${l1}`, `  L2: ${l2}`, `  L3: ${l3}`, `  L4: ${l4}`];
+  if (self)
+    lines.unshift(
+      "  # block_on: a high or critical finding from the self reviewer needs a maintainer's approval.",
+    );
+  return lines.join("\n");
 }
 
 export function renderStarterPolicy(o: StarterOptions): string {

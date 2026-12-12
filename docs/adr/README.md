@@ -17,3 +17,4 @@
 | [0011](0011-bedrock-through-oidc.md)                     | Amazon BedrockはGitHub OIDCで使い、AWSのロールはenvironmentで絞る                      |
 | [0012](0012-withhold-paths-from-model-input.md)          | 指定したパスの内容は、LLMに送らない                                                    |
 | [0013](0013-claude-api-through-oidc.md)                  | Claude APIはGitHub OIDCのWorkload Identity Federationで使い、ルールはenvironmentで絞る |
+| [0014](0014-gate-blocks-on-serious-findings.md)          | ゲートは重大な指摘で止め、メンテナの承認で解除する                                     |

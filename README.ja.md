@@ -92,6 +92,15 @@ triage:
 だけで、下げる判断を適用させることはできません。指示ファイルはベースブランチから読み、ポリシーの
 ハッシュに含めます。このファイルを変更するPRはL4として扱います。
 
+### 重大な指摘でゲートを止める
+
+既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、レビューがやり直されて解除されます。止められるのは、重大度を報告するレビュアー（LLMの `self` など）だけです。CodeRabbitの結果は重大度を解析しないので、止めません。`block_on` は `escalate_on` とは独立です。
+
+```yaml
+strategies:
+  L2: { type: review, reviewers: [self], block_on: { min_severity: high } }
+```
+
 ### モデルに送らないファイル
 
 クリーンルーム方式の仕様書とその実装のように、LLMに渡してはならない内容があるリポジトリでは、`model_input.exclude` にglobを書きます（ルールの `paths` と同じ意味です）。

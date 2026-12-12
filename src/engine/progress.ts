@@ -1,6 +1,12 @@
 import { evaluateHumanApproval } from "../adapters/human.js";
 import type { ReviewerAdapter, RunContext } from "../adapters/types.js";
-import { advance, evaluateGate, isMissCandidate, strategyFor } from "../core/strategy.js";
+import {
+  advance,
+  blockingFinding,
+  evaluateGate,
+  isMissCandidate,
+  strategyFor,
+} from "../core/strategy.js";
 import type { Decision, ReviewStep } from "../core/types.js";
 
 const MAX_ROUNDS = 10;
@@ -71,8 +77,13 @@ export async function progress(
     }
   }
 
+  // A serious finding (`block_on`) is cleared the same way as `require_human`: a maintainer
+  // approves this head commit. A new commit gets a fresh review, so it clears naturally.
+  const blockReason = blockingFinding(strategy, steps);
   const humanRequired =
-    decision.rule.requireHuman || Boolean("require_human" in strategy && strategy.require_human);
+    decision.rule.requireHuman ||
+    Boolean("require_human" in strategy && strategy.require_human) ||
+    blockReason !== undefined;
   const human = humanRequired
     ? await evaluateHumanApproval({
         gh: run.gh,
@@ -92,6 +103,7 @@ export async function progress(
     steps,
     humanRequired,
     humanApproved: human.approved,
+    ...(blockReason ? { blockReason } : {}),
     approvals: human.approvals,
     ...(human.reason ? { humanReason: human.reason } : {}),
     mode: run.policy.mode,

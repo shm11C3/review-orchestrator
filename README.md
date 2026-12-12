@@ -92,6 +92,15 @@ PR author is never instructions, and the output format is fixed. So guidance cha
 model's judgment, but it cannot make a downgrade apply. The instructions file is read from
 the base branch, is part of the policy hash, and any PR that changes it is treated as L4.
 
+### Holding the gate on serious findings
+
+By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Only reviewers that report a severity (the `self` LLM reviewers) can block; CodeRabbit's result is not parsed for severity and never blocks. `block_on` is independent of `escalate_on`.
+
+```yaml
+strategies:
+  L2: { type: review, reviewers: [self], block_on: { min_severity: high } }
+```
+
 ### Withholding files from the model
 
 Some content must never reach an LLM (for example clean-room specs and the code written from them). List globs, with the same semantics as rule paths, in `model_input.exclude`:

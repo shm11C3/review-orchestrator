@@ -6,13 +6,30 @@ default_level: L2
 
 strategies:
   L0: { type: skip }
-  L1: { type: review, reviewers: [claude-fast] }
+  # block_on: a high or critical finding needs a maintainer's approval before the gate passes.
+  L1: { type: review, reviewers: [claude-fast], block_on: { min_severity: high } }
   # Cheap model first; the deeper reviewer runs only if it finds something high-severity.
-  L2: { type: cascade, reviewers: [claude-fast, claude-deep], escalate_on: { min_severity: high } }
+  L2:
+    type: cascade
+    reviewers: [claude-fast, claude-deep]
+    escalate_on: { min_severity: high }
+    block_on: { min_severity: high }
   # claude-fast covers the review if claude-deep is unavailable (for example on review events,
   # which get no OIDC token).
-  L3: { type: review, reviewers: [claude-deep], fallback: claude-fast }
-  L4: { type: review, reviewers: [claude-deep], fallback: claude-fast }
+  L3:
+    {
+      type: review,
+      reviewers: [claude-deep],
+      fallback: claude-fast,
+      block_on: { min_severity: high },
+    }
+  L4:
+    {
+      type: review,
+      reviewers: [claude-deep],
+      fallback: claude-fast,
+      block_on: { min_severity: high },
+    }
 
 triage:
   adapter: anthropic

@@ -9,7 +9,7 @@ import { POLICY_YAML } from "./policy-fixture.js";
 
 const NOW = () => new Date("2026-11-29T00:00:00Z");
 
-function setup(policyYaml = POLICY_YAML) {
+function setup(policyYaml = POLICY_YAML, severity = "low") {
   const gh = new FakeGitHub();
   gh.files.set("base:.review-policy.yaml", policyYaml);
   const triage = new FakeLlm({
@@ -18,7 +18,7 @@ function setup(policyYaml = POLICY_YAML) {
   const review = new FakeLlm({
     review: {
       summary: "ok",
-      findings: [{ path: "a.ts", line: 3, severity: "low", title: "nit", body: "" }],
+      findings: [{ path: "a.ts", line: 3, severity, title: "nit", body: "" }],
     },
   });
   const adapters = new Map<string, ReviewerAdapter>([
@@ -236,5 +236,67 @@ describe("handlePullRequest (shadow mode)", () => {
       conclusion: "neutral",
       enforcedConclusion: "action_required",
     });
+  });
+});
+
+const approve = (gh: FakeGitHub, n: number, by: string) =>
+  gh.prs.get(n)?.reviews.push({
+    id: 500 + n,
+    userLogin: by,
+    state: "APPROVED",
+    commitId: `head${n}`,
+    submittedAt: "2026-11-29T00:10:00Z",
+  });
+
+describe("block_on (gate holds on serious findings)", () => {
+  const BLOCKING = POLICY_YAML.replace(
+    "L3: { type: review, reviewers: [coderabbit], fallback: self }",
+    "L3: { type: review, reviewers: [self], block_on: { min_severity: high } }",
+  ).concat("approval:\n  bot: when_gate_passes\n  human: [review]\n");
+  it("holds the gate and the bot approval on a high finding until a maintainer approves", async () => {
+    const { gh, run } = setup(BLOCKING, "high");
+    gh.addPr(30, [file("apps/api/src/server.ts")]);
+    const blocked = await run(30, { botLogin: gh.botLogin });
+    expect(blocked.decision.gate).toMatchObject({
+      conclusion: "action_required",
+      humanRequired: true,
+      humanApproved: false,
+    });
+    expect(blocked.decision.gate.reasons.join(" ")).toContain("self reported a high finding");
+    expect(gh.createdReviews).toHaveLength(0);
+
+    approve(gh, 30, "boss");
+    const cleared = await run(30, { botLogin: gh.botLogin });
+    expect(cleared.decision.gate.conclusion).toBe("success");
+    expect(cleared.decision.gate.reasons.join(" ")).toContain("cleared by maintainer approval");
+    expect(gh.createdReviews).toHaveLength(1);
+  });
+
+  it("is only neutral in shadow mode, with the cause still visible", async () => {
+    const { gh, run } = setup(BLOCKING.replace("mode: enforce", "mode: shadow"), "high");
+    gh.addPr(31, [file("apps/api/src/server.ts")]);
+    const r = await run(31, { botLogin: gh.botLogin });
+    expect(r.decision.gate).toMatchObject({
+      conclusion: "neutral",
+      enforcedConclusion: "action_required",
+    });
+    expect(r.decision.gate.reasons.join(" ")).toContain("a maintainer must approve");
+  });
+
+  it("passes and bot-approves when the finding is below the threshold", async () => {
+    const { gh, run } = setup(BLOCKING, "medium");
+    gh.addPr(32, [file("apps/api/src/server.ts")]);
+    const r = await run(32, { botLogin: gh.botLogin });
+    expect(r.decision.gate).toMatchObject({ conclusion: "success", humanRequired: false });
+    expect(gh.createdReviews).toHaveLength(1);
+  });
+
+  it("is not cleared by an approval from someone who is not a maintainer", async () => {
+    const { gh, run } = setup(BLOCKING, "critical");
+    gh.addPr(33, [file("apps/api/src/server.ts")]);
+    await run(33);
+    approve(gh, 33, "mallory");
+    const r = await run(33);
+    expect(r.decision.gate.conclusion).toBe("action_required");
   });
 });

@@ -58,13 +58,21 @@ rules:
 
 strategies:
   L0: { type: skip }
-  L1: { type: review, reviewers: [self] }
+  # block_on: a high or critical finding from `self` needs a maintainer's approval before the
+  # gate passes. CodeRabbit's own result is not parsed for severity, so it never blocks.
+  L1: { type: review, reviewers: [self], block_on: { min_severity: high } }
   L2:
     type: cascade
     reviewers: [self, coderabbit]
     escalate_on: { min_severity: high }
-  L3: { type: review, reviewers: [coderabbit], fallback: self }
-  L4: { type: review, reviewers: [coderabbit], fallback: self, require_human: true }
+    block_on: { min_severity: high }
+  L3: { type: review, reviewers: [coderabbit], fallback: self, block_on: { min_severity: high } }
+  L4:
+    type: review
+    reviewers: [coderabbit]
+    fallback: self
+    block_on: { min_severity: high }
+    require_human: true
 
 # Triage runs on every PR, so a cheap model is enough. Any OpenAI-compatible endpoint
 # works; for Cloudflare Workers AI the base URL is

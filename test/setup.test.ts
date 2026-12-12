@@ -17,6 +17,20 @@ const placeholders = (text: string) =>
     referencedEnv(text).map((v) => [v, v.endsWith("_URL") ? "https://x.test" : "x"]),
   );
 
+const render = (self: LlmChoice, coderabbit: boolean) =>
+  loadPolicy(
+    renderStarterPolicy({
+      mode: "shadow",
+      triage: "none",
+      self,
+      coderabbit,
+      maintainers: [],
+      lockfiles: [],
+      bots: [],
+    }),
+    { SELF_REVIEW_MODEL: "m", SELF_REVIEW_API_KEY: "k", REVIEW_MODEL: "m" },
+  ).policy;
+
 describe("renderStarterPolicy", () => {
   const llm: LlmChoice[] = ["none", "anthropic", "openai-compatible", "bedrock"];
   for (const triage of llm) {
@@ -41,6 +55,20 @@ describe("renderStarterPolicy", () => {
       }
     }
   }
+
+  it("adds block_on to every strategy that runs the self reviewer, and only then", () => {
+    for (const cr of [false, true]) {
+      const strategies = Object.values(render("anthropic", cr).strategies);
+      for (const s of strategies) {
+        if (s?.type === "skip") continue;
+        const usesSelf = s?.reviewers.includes("self") || s?.fallback === "self";
+        expect(Boolean(s?.block_on)).toBe(Boolean(usesSelf));
+      }
+      expect(strategies.some((s) => s?.type !== "skip" && s?.block_on)).toBe(true);
+    }
+    const none = Object.values(render("none", true).strategies);
+    expect(none.every((s) => s?.type === "skip" || !s?.block_on)).toBe(true);
+  });
 
   it("the built-in policy is valid, uses no reviewers and gates nothing", () => {
     const { policy } = loadPolicy(BUILTIN_POLICY, {});

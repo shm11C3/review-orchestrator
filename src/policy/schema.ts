@@ -25,6 +25,12 @@ const ruleSchema = v.strictObject({
   require_human: v.optional(v.boolean(), false),
 });
 
+/**
+ * With `block_on`, a completed review that reports a finding at or above `min_severity`
+ * keeps the gate at action_required until a maintainer approves the head commit.
+ */
+const blockOn = v.optional(v.strictObject({ min_severity: v.optional(severity, "high") }));
+
 const strategySchema = v.variant("type", [
   v.strictObject({
     type: v.literal("skip"),
@@ -34,6 +40,7 @@ const strategySchema = v.variant("type", [
     type: v.literal("review"),
     reviewers: v.pipe(v.array(v.string()), v.minLength(1)),
     fallback: v.optional(v.string()),
+    block_on: blockOn,
     require_human: v.optional(v.boolean(), false),
   }),
   v.strictObject({
@@ -43,6 +50,7 @@ const strategySchema = v.variant("type", [
       min_severity: "high" as const,
     })),
     fallback: v.optional(v.string()),
+    block_on: blockOn,
     require_human: v.optional(v.boolean(), false),
   }),
 ]);

@@ -180,17 +180,26 @@ const downgradeClass = v.strictObject({
 });
 export type DowngradeClass = v.InferOutput<typeof downgradeClass>;
 
-export const HUMAN_APPROVAL_METHODS = ["review", "button", "comment"] as const;
+export const HUMAN_APPROVAL_METHODS = ["review", "button", "comment", "merge"] as const;
 export type HumanApprovalMethod = (typeof HUMAN_APPROVAL_METHODS)[number];
 
 /** Spec §17. */
 const approvalSchema = v.strictObject({
   /** Approve the PR as the orchestrator once the gate passes (enforce mode only). */
   bot: v.optional(v.picklist(["off", "when_gate_passes"]), "off"),
-  /** Accepted ways for a maintainer to approve. `button` needs the GitHub App. */
+  /**
+   * Accepted ways for a maintainer to approve. `button` needs the GitHub App. `merge` means
+   * the maintainer who merges is the approval: the gate never waits for one (ADR 0016).
+   */
   human: v.optional(v.pipe(v.array(v.picklist(HUMAN_APPROVAL_METHODS)), v.minLength(1)), () => [
     "review" as const,
   ]),
+  /**
+   * Let the bot approve a pull request that needs a maintainer (`require_human`, or held for
+   * one at merge). Off: the bot leaves those to the human. Never applies to policy,
+   * triage-instruction and reviewer-instruction changes.
+   */
+  bot_approves_require_human: v.optional(v.boolean(), false),
 });
 export type ApprovalPolicy = v.InferOutput<typeof approvalSchema>;
 
@@ -260,7 +269,8 @@ function crossFieldIssues(p: PolicyShape): string[] {
   const needsHuman =
     p.rules.some((r) => r.require_human) ||
     Object.values(p.strategies).some((s) => s?.require_human);
-  if (needsHuman && !hasHuman) {
+  // With `merge` the human is whoever merges, so no maintainer list is needed.
+  if (needsHuman && !hasHuman && !p.approval.human.includes("merge")) {
     issues.push(
       "reviewers: require_human is used but no reviewer with adapter: human is configured",
     );
@@ -297,7 +307,11 @@ const policyObject = v.strictObject({
   model_input: v.optional(modelInputSchema, () => ({ exclude: [] })),
   reviewers: v.optional(v.record(v.string(), reviewerSchema), () => ({})),
   downgrade: v.optional(downgradeSchema),
-  approval: v.optional(approvalSchema, () => ({ bot: "off" as const, human: ["review" as const] })),
+  approval: v.optional(approvalSchema, () => ({
+    bot: "off" as const,
+    human: ["review" as const],
+    bot_approves_require_human: false,
+  })),
 });
 
 export const policySchema = v.pipe(

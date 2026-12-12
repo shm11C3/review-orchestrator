@@ -325,6 +325,16 @@ L3: { type: review, reviewers: [coderabbit], fallback: self, block_on: { change_
 - `approval.bot: when_gate_passes` のときは、ゲートが通るまで承認しない。
 - `escalate_on`（cascadeの段階的な実行）とは独立で、見逃しの候補（§6.4）の判定も変えない。
 
+**LLMレビュアーの判定（verdict、ADR 0016）**
+
+`self` のLLMレビュアーは、構造化出力に `verdict`（`approve` / `request_changes`）と `verdict_reason` を持つ。`approve` と完全に一致しないものは `request_changes` として扱う。差分が切り詰められたときも `request_changes` にする。ステップに `verdict`、`verdictReason` を記録し、投稿するレビュー本文の先頭に出す。LLMが使えない・失敗したステップには判定がない。
+
+- 必要なレビューが完了したあと、完了している primary、cascade、fallback のステップのどれかが `request_changes` なら、ゲートは成功にならない。enforce では `action_required`、shadow では `neutral`。理由は `<レビュアー> requested changes: <理由>`。
+- 判定のないステップ（CodeRabbit）は、判定では止めない。`block_on` は独立に働き、同時に止める。
+- `cascade` では、完了したすべてのステップの判定を数える。最初のレビュアーが `request_changes` で、深いレビュアーが `approve` でも `request_changes`（保守的）。
+- `skip` にはレビュアーがいないので、これまでどおり成功する。監査（audit）のステップは判定に関与しない。
+- `request_changes` はメンテナの承認では解除できない。新しいコミットでレビューがやり直されるか、人がそのままマージする。
+
 ### 7.2 Adapterのインターフェース
 
 起動と観測を分けて抽象化する。結果はGitHubのレビュー結果として観測できれば十分、という前提に立つ。
@@ -482,11 +492,12 @@ mode: shadow # shadow: Check runは常に neutral で、ゲートとして機能
 
 ## 9. GitHub Actionとしての実行モデル
 
-| トリガー                                                                  | 処理                                                         |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `pull_request_target`: opened / synchronize / reopened / ready_for_review | 判定と戦略の実行（§5）                                       |
-| `pull_request_review`: submitted                                          | ゲートの再評価（CodeRabbitやメンテナのレビューの完了を反映） |
-| `pull_request_target`: labeled（`review-miss*`）                          | 見逃しの記録を更新する                                       |
+| トリガー                                                                  | 処理                                                                                          |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `pull_request_target`: opened / synchronize / reopened / ready_for_review | 判定と戦略の実行（§5）                                                                        |
+| `pull_request_target` / `pull_request`: closed（`merged: true`）          | マージの記録（判断ログに `merge` を追記。再評価も、レビュアーやLLMの呼び出しもしない。§17.6） |
+| `pull_request_review`: submitted                                          | ゲートの再評価（CodeRabbitやメンテナのレビューの完了を反映）                                  |
+| `pull_request_target`: labeled（`review-miss*`）                          | 見逃しの記録を更新する                                                                        |
 
 - `pull_request_target` を使う。ただし、**PRのブランチはチェックアウトしない**。必要な情報はすべてAPIで取得する。
 - 同じPRに対する実行は直列化する（`concurrency: pr-<number>`）。新しい `head_sha` が来たら、古い実行はキャンセルする。
@@ -667,13 +678,18 @@ approval:
 - 承認の本文に、判断の要約（レベル、完了したレビュー、人の承認の方法）を書く。
 - 新しいコミットがpushされたら、前の承認を取り消す（GitHubの「古い承認を取り消す」設定には頼らない）。ゲートが success でなくなったときも取り消す。
 - `require_human` のレベルでは、人の承認（§17.3）が済むまで承認しない。ボットの承認は人の承認の代わりにはならない。
-- `block_on` が止めている間も、ゲートが通っていないので承認しない（§7.1）。
+- `block_on` が止めている間も、ゲートが通っていないので承認しない（§7.1）。LLMの判定が `request_changes` の間も同じ。
+- `skip` のレベルはゲートがすぐ通るので、`mode: enforce` では機械的に承認される。
+- 次の判断は、ゲートが通っても承認しない（ADR 0016）。
+  - `humanAtMerge` の判断、または人の承認がまだない `require_human` の判断。`approval.bot_approves_require_human: true`（既定は `false`）で解除できる。
+  - `policy-self` / `reviewer-instructions` / `triage-instructions` のルールに当たる変更。設定にかかわらず承認しない。
+- 承認の本文には、レビュアーごとの判定も書く。
 
 ### 17.3 人の承認の受け付け方
 
 ```yaml
 approval:
-  human: [review, button] # 受け付ける方法。既定は [review]
+  human: [review, button] # 受け付ける方法。既定は [review]。merge も書ける
 ```
 
 | 方法      | 内容                                                                             | Agentが同じアカウントで出せるか                                                                                                                               | 条件                                                                     |
@@ -682,7 +698,9 @@ approval:
 | `button`  | `review-gate` のCheck runに「Approve」ボタンを置き、メンテナが押したら承認とする | トークンでは出せない（REST APIにもGraphQL APIにも、ボタンを押す手段がないことを確認済み。§18.7）。ただし、メンテナのブラウザを操作できるAgentはクリックできる | ホスト型のGitHub App（§18 の形態B）が必要。Actionや形態Aでは受け取れない |
 | `comment` | メンテナが `/review-orchestrator approve <headの短いSHA>` とコメントする         | 出せる                                                                                                                                                        | 明示的に有効にした場合だけ。§17.4 の制限つき                             |
 
-- どの方法でも、承認は**現在のheadコミット**に対するものだけを有効とする。
+| `merge` | メンテナがPRをマージすること自体を、人の承認とする（§17.6） | マージできる身元なら出せる（作者本人も可） | なし。ゲートは承認を待たない |
+
+- どの方法でも、承認は**現在のheadコミット**に対するものだけを有効とする（`merge` を除く）。
 - 判断ログに、誰が・どの方法で・いつ・どのコミットに承認したかを記録する。`report` で方法ごとの件数を出す。
 - PRの作者がメンテナ本人で、`review` しか有効でない場合は、ゲートの理由に「GitHubの仕様上、自分のPRは承認できない」と書き、使える方法を案内する。黙って止めない。
 
@@ -714,6 +732,24 @@ downgrade:
 
 - `agents` に挙げた作者のPRは、メンテナの承認が普通に効く。
 - 作者の関係（association）を理由に下げる対象にはしない。`bots` に挙げた場合と同じく、明示したものだけを信頼する。
+
+### 17.6 マージを人の承認とする（ADR 0016）
+
+```yaml
+approval:
+  bot: when_gate_passes
+  human: [merge]
+  bot_approves_require_human: false # 既定
+```
+
+メンテナが1人のとき、コメントによる承認は手間になる。`merge` を書くと、人の承認は「マージすること」になり、ゲートはメンテナの承認を待たない。
+
+- `require_human`（ルールか戦略）と `block_on` の保留は、承認待ちにならない。判断ログのゲートに `humanAtMerge: true` を記録し、理由に「a maintainer decides at merge」と書く。`require_human` に必要な `human` のレビュアーの設定も要らない。
+- `block_on` の指摘と、LLMの `request_changes`（§7.1）は、これまでどおりゲートを `action_required` にする。人はそれでもマージできる（ルールセットのバイパスなど）。それが明示的な人の判断になる。
+- ボットは、`humanAtMerge` の判断と `require_human` の判断を承認しない（§17.2）。
+- `merge` に他の方法も併用すると、その方法での承認があれば、`block_on` の保留をこれまでどおり解除する（`humanAtMerge` は記録しない）。なければマージで決める。
+- **マージの記録**: Actionは `closed` で `merged: true` のイベントを受け、check runの判断ログを読み直し、`merge: { by, at, gateConclusion, verdicts }` を追記する。再評価も、レビュアーやLLMの呼び出しもしない。check runの結論は変えない。以前の判断がなければ何もしない。ワークフローの `types` に `closed` が要る。
+- `report` は、レビュアーごとに「`request_changes` のままマージされた数」と「`approve` のあとにマージされた数」を数える。
 
 ---
 

@@ -92,6 +92,18 @@ PR author is never instructions, and the output format is fixed. So guidance cha
 model's judgment, but it cannot make a downgrade apply. The instructions file is read from
 the base branch, is part of the policy hash, and any PR that changes it is treated as L4.
 
+### Claude decides, a maintainer merges
+
+The `self` reviewer also returns a verdict, `approve` or `request_changes`, with a short reason, shown at the top of its review. A verdict that is not exactly `approve` counts as `request_changes`. Once the required reviews are done, the gate is `action_required` (neutral in shadow mode) if any of them requested changes; in a cascade every completed step counts. Reviewers without a verdict (CodeRabbit) are not held by this, and `block_on` keeps working beside it. `approval.bot: when_gate_passes` approves when the gate passes, so the bot approval follows Claude's verdict.
+
+For a repository with a single maintainer, `approval.human: [merge]` makes merging the maintainer's approval: the gate never waits for one, `require_human` and `block_on` holds are recorded as `humanAtMerge`, and the bot does not approve those decisions (set `approval.bot_approves_require_human: true` to allow it; policy and prompt changes are never bot-approved). Add `closed` to the workflow's `pull_request_target` types and the Action records the merge, with each reviewer's verdict, in the decision log; `report` counts merges after `approve` and merges against `request_changes`. See [ADR 0016](docs/adr/0016-claude-verdict-and-merge-as-human-approval.md).
+
+```yaml
+approval:
+  bot: when_gate_passes
+  human: [merge]
+```
+
 ### Guiding the `self` reviewer
 
 An LLM reviewer can take the same `prompt` (`instructions`, `instructions_path`; no
@@ -149,7 +161,7 @@ policy runs in shadow mode: every PR gets a `risk:L0`–`risk:L4` label and a ne
 # .github/workflows/review-orchestrator.yml
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, closed]
 permissions:
   contents: read
   pull-requests: write

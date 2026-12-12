@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { embedDecision, extractDecision } from "../src/core/decision.js";
+import { embedDecision, extractDecision, renderSummary } from "../src/core/decision.js";
 import { buildReport, type DecisionRecord, renderReport } from "../src/core/report.js";
 import type { Decision } from "../src/core/types.js";
 import { labelsFor } from "../src/engine/publish.js";
@@ -17,6 +17,9 @@ function errorOf(yaml: string): string {
   expect(error).toBeInstanceOf(PolicyError);
   return (error as Error).message;
 }
+
+const withHuman = (human: string) =>
+  loadPolicy(`${POLICY_YAML}approval:\n  human: ${human}\n`, {}).policy.approval;
 
 describe("loadPolicy", () => {
   it("accepts the shipped example policy", () => {
@@ -44,6 +47,28 @@ describe("loadPolicy", () => {
     );
     expect(msg).toContain('unknown reviewer "nobody"');
     expect(msg).toContain("no reviewer with adapter: human");
+  });
+
+  it("accepts merge as a way to approve, alone or with others, and defaults the bot flag off", () => {
+    expect(withHuman("[merge]")).toMatchObject({
+      human: ["merge"],
+      bot_approves_require_human: false,
+    });
+    expect(withHuman("[merge, review, comment, button]").human).toHaveLength(4);
+    expect(
+      loadPolicy(`${POLICY_YAML}approval:\n  bot_approves_require_human: true\n`, {}).policy
+        .approval.bot_approves_require_human,
+    ).toBe(true);
+    expect(fixturePolicy().policy.approval.bot_approves_require_human).toBe(false);
+  });
+
+  it("needs no human reviewer for require_human when the maintainer merges", () => {
+    const noHumans = POLICY_YAML.replace(
+      / {2}humans:\n {4}adapter: human\n {4}maintainers: \["@boss"\]\n/,
+      "",
+    );
+    expect(() => loadPolicy(noHumans, {})).toThrow("no reviewer with adapter: human");
+    expect(() => loadPolicy(`${noHumans}approval:\n  human: [merge]\n`, {})).not.toThrow();
   });
 
   it("hashes the raw text", () => {
@@ -270,5 +295,62 @@ describe("reviewer quality in the report", () => {
     const text = renderReport(buildReport([rec({ steps: [step("self")] })]));
     expect(text).toContain("Cost is not estimated");
     expect(text).toContain("Reviewer quality");
+  });
+});
+
+const merged = (verdicts: Record<string, "approve" | "request_changes">, pr = 1) =>
+  ({
+    decision: decision({
+      pr,
+      merge: { by: "boss", at: "t", gateConclusion: "success", verdicts },
+    }),
+    labels: [],
+    source: "check_run",
+  }) satisfies DecisionRecord;
+
+describe("merge outcomes in the report (ADR 0016)", () => {
+  // Protects: the evidence for trusting the verdict: how often a maintainer merged against it.
+  it("counts merges after an approve and merges while the reviewer requested changes", () => {
+    const q = buildReport(
+      [
+        merged({ self: "approve" }, 1),
+        merged({ self: "approve" }, 2),
+        merged({ self: "request_changes" }, 3),
+        { decision: decision({ pr: 4 }), labels: [], source: "check_run" },
+      ],
+      undefined,
+    ).quality;
+    const self = q.reviewers.find((r) => r.name === "self");
+    expect(self).toMatchObject({ mergedAfterApproval: 2, mergedWhileRequestedChanges: 1 });
+    expect(renderReport(buildReport([merged({ self: "request_changes" })]))).toContain(
+      "merged while it requested changes 1",
+    );
+  });
+});
+
+describe("the merge record in the check summary", () => {
+  it("shows the verdicts in the reviewer table and who merged", () => {
+    const d = decision({
+      steps: [
+        {
+          reviewer: "self",
+          role: "primary",
+          state: "completed",
+          verdict: "request_changes",
+          verdictReason: "bug | here",
+        },
+      ],
+      merge: {
+        by: "boss",
+        at: "t",
+        gateConclusion: "action_required",
+        verdicts: { self: "request_changes" },
+      },
+    });
+    const text = renderSummary(d);
+    expect(text).toContain("request_changes – bug &#124; here");
+    expect(text).toContain(
+      "**Merged** by @boss at t with the gate action_required (self: request_changes)",
+    );
   });
 });

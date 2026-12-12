@@ -309,3 +309,100 @@ describe("block_on", () => {
     expect(blockingFinding(strategy, steps)).toContain("medium");
   });
 });
+
+describe("the LLM verdict (ADR 0016)", () => {
+  const review = strategyOf("{ type: review, reviewers: [self] }");
+  const cascade = strategyFor(policy, "L2");
+  const gate = (strategy: ReturnType<typeof strategyOf>, steps: ReviewStep[], mode = "enforce") =>
+    evaluateGate({
+      level: "L2",
+      strategy,
+      steps,
+      humanRequired: false,
+      humanApproved: false,
+      mode: mode as "enforce" | "shadow",
+    });
+
+  // Protects: Claude's own "good enough" call is what lets a pull request through.
+  it("succeeds on approve and holds on request_changes with the reviewer's reason", () => {
+    expect(gate(review, [done("self", "primary", { verdict: "approve" })]).conclusion).toBe(
+      "success",
+    );
+    const held = gate(review, [
+      done("self", "primary", { verdict: "request_changes", verdictReason: "null deref in parse" }),
+    ]);
+    expect(held.conclusion).toBe("action_required");
+    expect(held.reasons).toEqual(["self requested changes: null deref in parse"]);
+  });
+
+  // Protects: shadow mode stays advisory.
+  it("is neutral in shadow mode while still naming the cause", () => {
+    const g = gate(review, [done("self", "primary", { verdict: "request_changes" })], "shadow");
+    expect(g).toMatchObject({ conclusion: "neutral", enforcedConclusion: "action_required" });
+  });
+
+  // Protects: a reviewer that gives no verdict (CodeRabbit) is not blocked by this rule, and
+  // audit steps never decide the gate.
+  it("ignores steps without a verdict, audit steps and unfinished steps", () => {
+    expect(gate(review, [done("self", "primary", {})]).conclusion).toBe("success");
+    expect(
+      gate(review, [
+        done("self", "primary", { verdict: "approve" }),
+        done("other", "audit", { verdict: "request_changes" }),
+      ]).conclusion,
+    ).toBe("success");
+    expect(
+      gate(review, [
+        { reviewer: "self", role: "primary", state: "triggered", verdict: "request_changes" },
+      ]).conclusion,
+    ).toBe("pending");
+  });
+
+  // Protects: the conservative cascade rule: one request_changes among completed steps holds
+  // the gate, even when the deeper reviewer approved.
+  it("holds a cascade when any completed step requested changes", () => {
+    const g = gate(cascade, [
+      done("self", "primary", { verdict: "request_changes", verdictReason: "bug" }),
+      done("coderabbit", "cascade", { verdict: "approve" }),
+    ]);
+    expect(g.conclusion).toBe("action_required");
+    expect(g.reasons).toEqual(["self requested changes: bug"]);
+    expect(
+      gate(cascade, [
+        done("self", "primary", { verdict: "approve" }),
+        done("coderabbit", "cascade", { verdict: "approve" }),
+      ]).conclusion,
+    ).toBe("success");
+  });
+
+  // Protects: a skip level has no reviewer, so there is nothing to hold it.
+  it("passes a skip strategy", () => {
+    expect(gate(strategyFor(policy, "L0"), []).conclusion).toBe("success");
+  });
+
+  // Protects: a fallback's verdict counts like a primary's.
+  it("counts a fallback reviewer's verdict", () => {
+    const g = gate(strategyOf("{ type: review, reviewers: [coderabbit], fallback: self }"), [
+      { reviewer: "coderabbit", role: "primary", state: "unavailable" },
+      done("self", "fallback", { verdict: "request_changes" }),
+    ]);
+    expect(g.enforcedConclusion).toBe("action_required");
+    expect(g.reasons.join(" ")).toContain("self requested changes");
+  });
+
+  // Protects: with `merge`, block_on and require_human never wait for an approval.
+  it("does not wait for a maintainer when the human decides at merge", () => {
+    const steps = [done("coderabbit", "primary", {})];
+    const g = evaluateGate({
+      level: "L4",
+      strategy: strategyFor(policy, "L4"),
+      steps,
+      humanRequired: true,
+      humanApproved: false,
+      humanAtMerge: true,
+      mode: "enforce",
+    });
+    expect(g).toMatchObject({ conclusion: "success", humanAtMerge: true });
+    expect(g.reasons).toContain("a maintainer decides at merge");
+  });
+});

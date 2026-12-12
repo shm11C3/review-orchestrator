@@ -3,13 +3,20 @@ import { CodeRabbitReviewer } from "../src/adapters/coderabbit.js";
 import { SelfReviewer } from "../src/adapters/self.js";
 import type { ReviewerAdapter } from "../src/adapters/types.js";
 import { extractDecision } from "../src/core/decision.js";
-import { handlePullRequest, NoPolicyError } from "../src/engine/handle.js";
+import type { Decision } from "../src/core/types.js";
+import {
+  handlePullRequest,
+  hasLlmReviewWithoutVerdict,
+  NoPolicyError,
+} from "../src/engine/handle.js";
+import { mergeFromEvent, recordMerge } from "../src/engine/merge.js";
 import { FakeGitHub, FakeLlm, file, REPO } from "./fakes.js";
 import { POLICY_YAML } from "./policy-fixture.js";
+import { loadPolicy } from "../src/policy/load.js";
 
 const NOW = () => new Date("2026-11-29T00:00:00Z");
 
-function setup(policyYaml = POLICY_YAML, severity = "low") {
+function setup(policyYaml = POLICY_YAML, severity = "low", verdict = "approve") {
   const gh = new FakeGitHub();
   gh.files.set("base:.review-policy.yaml", policyYaml);
   const triage = new FakeLlm({
@@ -18,6 +25,8 @@ function setup(policyYaml = POLICY_YAML, severity = "low") {
   const review = new FakeLlm({
     review: {
       summary: "ok",
+      verdict,
+      verdict_reason: verdict === "approve" ? "fine" : "needs a fix",
       findings: [{ path: "a.ts", line: 3, severity, title: "nit", body: "" }],
     },
   });
@@ -430,5 +439,248 @@ describe("policy source in the review-gate check", () => {
     gh.defaultBranchHead = { branch: "main", sha: "base" };
     await run(55);
     expect(summary(gh)).not.toContain("update or rebase");
+  });
+});
+
+const withApproval = (extra: string, human = "[merge]") =>
+  `${POLICY_YAML}approval:\n  bot: when_gate_passes\n  human: ${human}\n${extra}`;
+const WORKFLOW = ".github/workflows/ci.yml";
+const coderabbitDone = (gh: FakeGitHub, n: number) =>
+  gh.prs.get(n)?.reviews.push({
+    id: 900 + n,
+    userLogin: "coderabbitai[bot]",
+    state: "COMMENTED",
+    commitId: `head${n}`,
+    submittedAt: "2026-11-29T00:00:00Z",
+  });
+
+describe("Claude's verdict decides the gate and the bot approval (ADR 0016)", () => {
+  // Protects: the gate follows the LLM reviewer's own judgment, not only its severities.
+  it("approves a change whose reviewer approved, and holds one whose reviewer asked for changes", async () => {
+    const ok = setup(withApproval(""), "low", "approve");
+    ok.gh.addPr(60, [file("src/components/Button.tsx")]);
+    const approved = await ok.run(60, { noLlm: true, botLogin: ok.gh.botLogin });
+    expect(approved.decision.steps[0]).toMatchObject({ verdict: "approve" });
+    expect(approved.decision.gate.conclusion).toBe("success");
+    expect(ok.gh.createdReviews).toHaveLength(1);
+    expect(ok.gh.createdReviews[0]?.body).toContain("self: approve");
+
+    const no = setup(withApproval(""), "low", "request_changes");
+    no.gh.addPr(61, [file("src/components/Button.tsx")]);
+    const held = await no.run(61, { noLlm: true, botLogin: no.gh.botLogin });
+    expect(held.decision.gate.conclusion).toBe("action_required");
+    expect(held.decision.gate.reasons.join(" ")).toContain("self requested changes: needs a fix");
+    expect(no.gh.createdReviews).toHaveLength(0);
+  });
+
+  // Protects: shadow mode never gates, even on a verdict, but still shows why.
+  it("is only neutral in shadow mode", async () => {
+    const { gh, run } = setup(
+      withApproval("").replace("mode: enforce", "mode: shadow"),
+      "low",
+      "request_changes",
+    );
+    gh.addPr(62, [file("src/components/Button.tsx")]);
+    const r = await run(62, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate).toMatchObject({
+      conclusion: "neutral",
+      enforcedConclusion: "action_required",
+    });
+    expect(gh.createdReviews).toHaveLength(0);
+  });
+
+  // Protects: a level with no reviewers passes at once, so the bot approves it mechanically.
+  it("approves a skip level mechanically in enforce mode, never in shadow mode", async () => {
+    const enforce = setup(withApproval(""));
+    enforce.gh.addPr(63, [file("docs/guide.md")]);
+    await enforce.run(63, { noLlm: true, botLogin: enforce.gh.botLogin });
+    expect(enforce.gh.createdReviews).toHaveLength(1);
+
+    const shadow = setup(withApproval("").replace("mode: enforce", "mode: shadow"));
+    shadow.gh.addPr(64, [file("docs/guide.md")]);
+    await shadow.run(64, { noLlm: true, botLogin: shadow.gh.botLogin });
+    expect(shadow.gh.createdReviews).toHaveLength(0);
+  });
+});
+
+describe("approval.human: [merge] (a maintainer decides at merge)", () => {
+  // Protects: the gate never waits for a maintainer, yet the decision says who decides.
+  it("does not wait for a maintainer on require_human, and records humanAtMerge", async () => {
+    const { gh, run } = setup(withApproval(""));
+    gh.addPr(70, [file(WORKFLOW)]);
+    coderabbitDone(gh, 70);
+    const r = await run(70, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate).toMatchObject({
+      conclusion: "success",
+      humanRequired: true,
+      humanApproved: false,
+      humanAtMerge: true,
+    });
+    expect(r.decision.gate.reasons.join(" ")).toContain("a maintainer decides at merge");
+    expect(r.decision.gate.reasons.join(" ")).not.toContain("approval required");
+    expect(gh.checkRuns[0]).not.toHaveProperty("actions");
+  });
+
+  // Protects: the bot never stands in for the human on a require_human change, unless the
+  // policy opts in explicitly.
+  it("never bot-approves a require_human change unless bot_approves_require_human is set", async () => {
+    const off = setup(withApproval(""));
+    off.gh.addPr(71, [file(WORKFLOW)]);
+    coderabbitDone(off.gh, 71);
+    await off.run(71, { noLlm: true, botLogin: off.gh.botLogin });
+    expect(off.gh.createdReviews).toHaveLength(0);
+
+    const on = setup(withApproval("  bot_approves_require_human: true\n"));
+    on.gh.addPr(72, [file(WORKFLOW)]);
+    coderabbitDone(on.gh, 72);
+    await on.run(72, { noLlm: true, botLogin: on.gh.botLogin });
+    expect(on.gh.createdReviews).toHaveLength(1);
+  });
+
+  // Protects: changes to the policy or the prompts are never approved by the bot, flag or not.
+  it("never bot-approves a policy-self change, even with the flag", async () => {
+    const yaml = withApproval("  bot_approves_require_human: true\n").replace(
+      "rules:\n",
+      'rules:\n  - name: policy-self\n    paths: [".review-policy.yaml"]\n    level: L1\n',
+    );
+    const { gh, run } = setup(yaml);
+    gh.addPr(73, [file(".review-policy.yaml")]);
+    const r = await run(73, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate.conclusion).toBe("success");
+    expect(gh.createdReviews).toHaveLength(0);
+  });
+
+  // Protects: a block_on hold or a request_changes verdict still stops the gate; only the
+  // wait for an approval is gone (the human may still merge).
+  it("keeps block_on and request_changes as action_required, without asking for approval", async () => {
+    const blocking = withApproval("").replace(
+      "L3: { type: review, reviewers: [coderabbit], fallback: self }",
+      "L3: { type: review, reviewers: [self], block_on: { min_severity: high } }",
+    );
+    const held = setup(blocking, "high");
+    held.gh.addPr(74, [file("apps/api/src/server.ts")]);
+    const r = await held.run(74, { botLogin: held.gh.botLogin });
+    expect(r.decision.gate).toMatchObject({ conclusion: "action_required", humanAtMerge: true });
+    const text = r.decision.gate.reasons.join(" ");
+    expect(text).toContain("self reported a high finding");
+    expect(text).toContain("a maintainer decides at merge");
+    expect(text).not.toContain("must approve");
+    expect(held.gh.createdReviews).toHaveLength(0);
+  });
+
+  // Protects: `merge` combined with an explicit method still lets that approval clear a hold.
+  it("still honours an explicit approval when combined with another method", async () => {
+    const { gh, run } = setup(withApproval("", "[merge, review]"));
+    gh.addPr(75, [file(WORKFLOW)]);
+    coderabbitDone(gh, 75);
+    approve(gh, 75, "boss");
+    const r = await run(75, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate).toMatchObject({ conclusion: "success", humanApproved: true });
+    expect(r.decision.gate.humanAtMerge).toBeUndefined();
+  });
+});
+
+describe("recording the merge (ADR 0016)", () => {
+  // Protects: a merge only appends to the log: no re-evaluation, no reviewer, no LLM call,
+  // and the check's conclusion stays what it was.
+  it("appends merge to the decision without reviewing again", async () => {
+    const { gh, triage, review, run } = setup(withApproval(""), "low", "request_changes");
+    const pr = gh.addPr(80, [file("src/components/Button.tsx")]);
+    await run(80, { noLlm: true, botLogin: gh.botLogin });
+    const triageCalls = triage.calls.length;
+    const reviewCalls = review.calls.length;
+    const reviewsBefore = gh.commentReviews.length;
+    const checkBefore = gh.checkRuns[0];
+
+    const merged = await recordMerge({
+      gh,
+      repo: REPO,
+      number: 80,
+      by: "boss",
+      at: "2026-12-12T01:00:00Z",
+    });
+    expect(merged?.merge).toEqual({
+      by: "boss",
+      at: "2026-12-12T01:00:00Z",
+      gateConclusion: "action_required",
+      verdicts: { self: "request_changes" },
+    });
+    expect(triage.calls).toHaveLength(triageCalls);
+    expect(review.calls).toHaveLength(reviewCalls);
+    expect(gh.commentReviews).toHaveLength(reviewsBefore);
+    expect(pr.comments).toHaveLength(0);
+    expect(gh.checkRuns).toHaveLength(1);
+    expect(gh.checkRuns[0]).toMatchObject({
+      id: checkBefore?.id,
+      status: "completed",
+      conclusion: "action_required",
+    });
+    expect(extractDecision(gh.checkRuns[0]?.summary)).toMatchObject({
+      merge: { by: "boss" },
+      gate: { conclusion: "action_required" },
+    });
+    expect(gh.checkRuns[0]?.summary).toContain("**Merged** by @boss");
+
+    // Recording twice changes nothing.
+    expect(await recordMerge({ gh, repo: REPO, number: 80, by: "x", at: "later" })).toBeNull();
+  });
+
+  // Protects: a pull request merged before it was ever evaluated does not fail the run.
+  it("skips quietly when there is no earlier decision", async () => {
+    const { gh } = setup();
+    gh.addPr(81, [file("a.ts")]);
+    const logs: string[] = [];
+    const r = await recordMerge({
+      gh,
+      repo: REPO,
+      number: 81,
+      by: "boss",
+      at: "t",
+      log: (m) => logs.push(m),
+    });
+    expect(r).toBeNull();
+    expect(gh.checkRuns).toHaveLength(0);
+    expect(logs.join(" ")).toContain("nothing to record");
+  });
+});
+
+const closed = (pr: Record<string, unknown>) => ({ action: "closed", pull_request: pr });
+
+describe("mergeFromEvent", () => {
+  // Protects: only a merge is recorded; closing without merging, and every other event or
+  // action, never reaches the review path through this function.
+  it("returns who merged and when, ignores an unmerged close, and passes other events on", () => {
+    expect(
+      mergeFromEvent(
+        "pull_request_target",
+        closed({ merged: true, merged_at: "t", merged_by: { login: "boss" } }),
+      ),
+    ).toEqual({ by: "boss", at: "t" });
+    expect(mergeFromEvent("pull_request", closed({ merged: false }))).toBe("ignore");
+    expect(mergeFromEvent("pull_request_target", { action: "synchronize" })).toBeNull();
+    expect(mergeFromEvent("pull_request_review", closed({ merged: true }))).toBeNull();
+  });
+});
+
+/** A recorded decision with an LLM step (optionally with a verdict) and CodeRabbit. */
+const recorded = (verdict?: "approve") =>
+  ({
+    steps: [
+      {
+        reviewer: "self",
+        role: "primary",
+        state: "completed",
+        ...(verdict ? { verdict } : {}),
+      },
+      { reviewer: "coderabbit", role: "cascade", state: "completed" },
+    ],
+  }) as unknown as Decision;
+
+describe("decisions recorded before LLM verdicts existed", () => {
+  // Protects: an upgraded installation never passes the gate on a pre-verdict LLM review.
+  it("are not reused when a completed LLM review has no verdict", () => {
+    const { policy } = loadPolicy(POLICY_YAML, {});
+    expect(hasLlmReviewWithoutVerdict(recorded(), policy)).toBe(true);
+    expect(hasLlmReviewWithoutVerdict(recorded("approve"), policy)).toBe(false);
   });
 });

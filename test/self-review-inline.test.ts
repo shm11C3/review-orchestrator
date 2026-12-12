@@ -58,6 +58,8 @@ function setup(
   const llm = new FakeLlm({
     review: {
       summary: "Overall ok",
+      verdict: "approve",
+      verdict_reason: "fine",
       findings: findings.map((f) => ({ ...f, severity: "high", body: "details" })),
     },
   });

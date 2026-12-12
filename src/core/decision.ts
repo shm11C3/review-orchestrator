@@ -69,19 +69,19 @@ export function renderSummary(d: Decision): string {
   );
   lines.push(`| Audit | ${r.audit ? "yes" : "no"} |`);
   lines.push(
-    `| Maintainer approval | ${d.gate.humanRequired ? (d.gate.humanApproved ? "approved" : "required") : "not required"} |`,
+    `| Maintainer approval | ${d.gate.humanRequired ? (d.gate.humanApproved ? "approved" : d.gate.humanAtMerge ? "decided at merge" : "required") : "not required"} |`,
   );
   lines.push("");
   if (d.steps.length) {
-    lines.push("| Reviewer | Role | State | Findings |");
-    lines.push("|---|---|---|---|");
+    lines.push("| Reviewer | Role | State | Findings | Verdict |");
+    lines.push("|---|---|---|---|---|");
     for (const s of d.steps) {
       const f =
         s.findingsCount === undefined
           ? "-"
           : `${s.findingsCount}${s.maxSeverity ? ` (max ${s.maxSeverity})` : ""}`;
       lines.push(
-        `| ${s.reviewer} | ${s.role} | ${s.state}${s.note ? ` – ${esc(s.note)}` : ""} | ${f} |`,
+        `| ${s.reviewer} | ${s.role} | ${s.state}${s.note ? ` – ${esc(s.note)}` : ""} | ${f} | ${s.verdict ? `${s.verdict}${s.verdictReason ? ` – ${esc(s.verdictReason)}` : ""}` : "-"} |`,
       );
     }
     lines.push("");
@@ -103,6 +103,15 @@ export function renderSummary(d: Decision): string {
   }
   lines.push(`**Gate:** ${d.gate.enforcedConclusion} – ${d.gate.reasons.map(esc).join("; ")}`);
   if (d.missCandidate) lines.push("", "⚠️ Flagged `review-miss:candidate` for maintainer review.");
+  if (d.merge) {
+    const verdicts = Object.entries(d.merge.verdicts)
+      .map(([name, v]) => `${esc(name)}: ${v}`)
+      .join(", ");
+    lines.push(
+      "",
+      `**Merged** by @${esc(d.merge.by)} at ${esc(d.merge.at)} with the gate ${d.merge.gateConclusion}${verdicts ? ` (${verdicts})` : ""}.`,
+    );
+  }
   lines.push("", embedDecision(d));
   return lines.join("\n");
 }

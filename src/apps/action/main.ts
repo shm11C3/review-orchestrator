@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import * as core from "@actions/core";
 import { handlePullRequest } from "../../engine/handle.js";
+import { mergeFromEvent, recordMerge } from "../../engine/merge.js";
 import { isPolicyProblem, reportPolicyError } from "../../engine/report-error.js";
 import { OctokitPort } from "../../github/octokit.js";
 import { runClaudeAuthCheck } from "./anthropic-check.js";
@@ -52,6 +53,33 @@ async function main(): Promise<void> {
   const number = prNumberFromEvent(eventName, payload);
   if (!number) {
     core.info("no pull request number in the event; nothing to do");
+    return;
+  }
+
+  // A merged pull request only gets its merge recorded; it is never reviewed again.
+  const merged = mergeFromEvent(eventName, payload);
+  if (merged === "ignore") {
+    core.info("pull request closed without merging; nothing to do");
+    return;
+  }
+  if (merged) {
+    if (dryRun) {
+      core.info(`dry run: not recording the merge of #${number}`);
+      return;
+    }
+    const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
+    const recorded = await recordMerge({
+      gh,
+      repo: { owner, repo: repoName },
+      number,
+      ...merged,
+      log: (m) => core.info(m),
+    });
+    core.info(
+      recorded
+        ? `PR #${number}: merge by ${merged.by} recorded in the decision log`
+        : `PR #${number}: no merge to record`,
+    );
     return;
   }
 

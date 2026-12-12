@@ -20,6 +20,17 @@ How a policy is evaluated:
   CodeRabbit) finds something at or above the threshold, or when a CodeRabbit review
   requests changes (`change_requests`, default true), until a maintainer approves.
   It needs a `human` reviewer. It does not change `escalate_on`.
+- The `self` reviewer returns a verdict (`approve` / `request_changes`, anything else counts
+  as `request_changes`). Once the required reviews are done, any completed step that
+  requested changes holds the gate (`action_required`; in a cascade every completed step
+  counts). Reviewers without a verdict (CodeRabbit) are not held by it. A maintainer's
+  approval does not clear it; a new commit gets a fresh review.
+- `approval.human: [merge]` makes merging the maintainer's approval: the gate never waits for
+  one (`require_human` and `block_on` holds are recorded as `humanAtMerge`, no `human`
+  reviewer needed), and the bot does not approve those decisions unless
+  `approval.bot_approves_require_human: true`. Policy and prompt changes are never
+  bot-approved. The workflow's `pull_request_target` types must include `closed` so the merge
+  is recorded in the decision log. ADR 0016.
 - A renamed file is matched on both its old and new path.
 
 Patterns are globs (`**` crosses directories). A pattern without `/` matches the file

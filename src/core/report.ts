@@ -1,5 +1,6 @@
 import type { Policy } from "../policy/schema.js";
 import { LEVELS, type Level } from "./levels.js";
+import { buildQuality, type QualityReport, renderQuality } from "./reviewer-quality.js";
 import type { Decision, Stage } from "./types.js";
 
 /** One line of a collect/replay JSONL file. */
@@ -34,6 +35,7 @@ export interface Report {
   /** Per reviewer: how many decisions run it as primary, and as possible cascade. */
   reviewerLoad: Record<string, { primary: number; cascade: number; audit: number }>;
   classes: ClassReport[];
+  quality: QualityReport;
 }
 
 /** Initial promotion thresholds (spec §6.4); doubled for classes with no checker. */
@@ -84,6 +86,7 @@ export function buildReport(records: DecisionRecord[], policy?: Policy): Report 
     downgradeReasons: {},
     reviewerLoad: {},
     classes: [],
+    quality: buildQuality(records),
   };
   const classes = new Map<string, Omit<ClassReport, "recommendation">>();
   const ensure = (name: string) => {
@@ -169,6 +172,8 @@ export function renderReport(r: Report, reviewersOfInterest: string[] = []): str
     out.push(`  ${name.padEnd(14)} ${load.primary} / ${load.cascade} / ${load.audit}${flag}`);
   }
   out.push("");
+  const quality = renderQuality(r.quality);
+  if (quality.length > 0) out.push(...quality, "");
   out.push("Downgrade classes:");
   for (const c of r.classes) {
     out.push(

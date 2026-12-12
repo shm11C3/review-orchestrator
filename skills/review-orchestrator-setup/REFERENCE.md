@@ -76,3 +76,6 @@ If the user has repository-specific risk knowledge ("billing is always high risk
 `levels` replaces the description of a level, `instructions` adds guidance, and
 `instructions_path` points to a longer file read from the base branch. Guidance changes
 the model's judgment only; it never makes a downgrade apply.
+
+An LLM reviewer takes the same `prompt.instructions` / `prompt.instructions_path` and
+`context.full_files: true` (changed files after the change, within `max_patch_chars`).

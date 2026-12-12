@@ -49,11 +49,28 @@ export function hashPolicyText(text: string): string {
  */
 export function policyHash(
   policyText: string,
-  instructions?: { path: string; text: string },
+  instructions: readonly { path: string; text: string }[] = [],
 ): string {
   return hashPolicyText(
-    instructions ? `${policyText}\u0000${instructions.path}\u0000${instructions.text}` : policyText,
+    policyText + instructions.map((f) => `\u0000${f.path}\u0000${f.text}`).join(""),
   );
+}
+
+/**
+ * Instruction files that belong to the policy, in hashing order: the triage file, then
+ * each distinct reviewer file. `label` names the policy key, for errors.
+ */
+export function instructionFiles(policy: Policy): { path: string; label: string }[] {
+  const out: { path: string; label: string }[] = [];
+  const triage = policy.triage?.prompt?.instructions_path;
+  if (triage) out.push({ path: triage, label: "triage.prompt.instructions_path" });
+  for (const [name, cfg] of Object.entries(policy.reviewers)) {
+    const path = "prompt" in cfg ? cfg.prompt?.instructions_path : undefined;
+    if (path && !out.some((f) => f.path === path)) {
+      out.push({ path, label: `reviewers.${name}.prompt.instructions_path` });
+    }
+  }
+  return out;
 }
 
 /**

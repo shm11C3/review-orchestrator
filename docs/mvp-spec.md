@@ -158,6 +158,24 @@ triage:
 - `instructions_path` のファイルは、ポリシーと同じくベースブランチから読む。内容はポリシーのハッシュに含めるので、変更すると判断が再計算される。
 - `instructions_path` のファイルを変更するPRは、ルールの有無にかかわらずL4・下限L4として扱う（メンテナがいれば承認必須）。判断基準の変更は、ポリシーの変更と同じ重さでレビューする。
 
+#### `self` レビュアーの指針と文脈
+
+LLMのレビュアー（`anthropic` / `openai-compatible` / `bedrock`）には、`triage.prompt` と同じ形の `prompt`（`instructions`、`instructions_path`。`levels` はなし）と、`context.full_files`（既定 `false`）を指定できる。
+
+```yaml
+reviewers:
+  self:
+    adapter: anthropic
+    prompt:
+      instructions_path: .github/review-guidance.md
+    context:
+      full_files: true
+```
+
+- 指針は `<repository-guidance>` で区切って、決まったレビュー規則の間に入れる。決まった規則は指針で変えられない。
+- `instructions_path` のファイルは、トリアージの指示ファイルと同じくベースブランチから読み、ポリシーのハッシュに含める。変更するPRはルールの有無にかかわらずL4・下限L4（`reviewer-instructions`）で、コメントによる承認は受け付けない。
+- `full_files: true` のとき、変更されたファイル（削除を除く）の、headコミットでの内容を差分の後ろに `<untrusted kind="file">` で区切って加える。`max_patch_chars` の残りの範囲内で、入らないファイルは省く（最大50ファイル）。`model_input.exclude` に一致するファイル（リネーム前後のどちらかが一致する場合を含む）は取得も送信もしない。
+
 #### モデルに送らないファイル
 
 ポリシーの `model_input.exclude`（globの配列、既定は `[]`）に一致するファイルは、パッチをトリアージと `self` レビュアーに送らない（パスと行数は一覧に残し、印を付ける。リネームは変更前後のどちらかが一致すれば対象）。タイトルとPRの説明は送る。トリアージ結果には `withheldFiles` を記録し、1以上のときは `requires: []` のclassは一致しない（理由は `model_input_withheld`）。詳細は [ADR 0012](adr/0012-withhold-paths-from-model-input.md)。
@@ -681,7 +699,7 @@ approval:
 - 既定では無効。ポリシーで `comment` を明示したときだけ受け付ける。
 - コメントにheadコミットの短いSHAを含める必要がある。決まった文言を貼るだけでは通らない。
 - ゲートの理由には、コメントの具体的なコマンドを書かない。方法の説明はドキュメントに置く。
-- ポリシーやトリアージの指示ファイルを変更するPR（`policy-self` / `triage-instructions`）では、コメントによる承認を受け付けない。
+- ポリシーやトリアージの指示ファイルを変更するPR（`policy-self` / `triage-instructions` / `reviewer-instructions`）では、コメントによる承認を受け付けない。
 - 判断ログで `method: comment` として区別し、`report` で割合を出す。
 
 ### 17.5 Agentの身元を分ける（推奨）

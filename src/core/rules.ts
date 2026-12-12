@@ -14,18 +14,29 @@ import type { PullRequestContext, RuleResult } from "./types.js";
  * not the policy has a rule for them.
  */
 export function implicitRules(policy: Policy): Policy["rules"] {
-  const path = policy.triage?.prompt?.instructions_path;
-  if (!path) return [];
   const hasHuman = Object.values(policy.reviewers).some((r) => r.adapter === "human");
-  return [
-    {
-      name: "triage-instructions",
-      paths: [path],
-      level: "L4",
-      floor: "L4",
-      require_human: hasHuman,
-    },
-  ];
+  const rule = (name: string, paths: string[]): Policy["rules"][number] => ({
+    name,
+    paths,
+    level: "L4",
+    floor: "L4",
+    require_human: hasHuman,
+  });
+  const out: Policy["rules"] = [];
+  const triagePath = policy.triage?.prompt?.instructions_path;
+  if (triagePath) out.push(rule("triage-instructions", [triagePath]));
+  const reviewerPaths = reviewerInstructionPaths(policy);
+  if (reviewerPaths.length > 0) out.push(rule("reviewer-instructions", reviewerPaths));
+  return out;
+}
+
+/** Distinct `instructions_path` files of the LLM reviewers, in policy order. */
+export function reviewerInstructionPaths(policy: Policy): string[] {
+  const paths = new Set<string>();
+  for (const r of Object.values(policy.reviewers)) {
+    if ("prompt" in r && r.prompt?.instructions_path) paths.add(r.prompt.instructions_path);
+  }
+  return [...paths];
 }
 
 export function evaluateRules(ctx: PullRequestContext, policy: Policy): RuleResult {

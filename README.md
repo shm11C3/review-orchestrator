@@ -92,6 +92,28 @@ PR author is never instructions, and the output format is fixed. So guidance cha
 model's judgment, but it cannot make a downgrade apply. The instructions file is read from
 the base branch, is part of the policy hash, and any PR that changes it is treated as L4.
 
+### Guiding the `self` reviewer
+
+An LLM reviewer can take the same `prompt` (`instructions`, `instructions_path`; no
+`levels`) and, optionally, more context than the diff:
+
+```yaml
+reviewers:
+  self:
+    adapter: anthropic
+    model: claude-opus-5-5
+    prompt:
+      instructions_path: .github/review-guidance.md # read from the base branch
+    context:
+      full_files: true # also send changed files as they are after the change (default false)
+```
+
+Guidance is fenced between the fixed review rules, like the triage guidance; the file is
+part of the policy hash and a PR that changes it is L4. `full_files` adds the content of
+changed files at the head commit after the diff, inside the same `max_patch_chars` budget
+(files that do not fit are left out). Files matching `model_input.exclude` are never fetched
+or sent.
+
 ### Holding the gate on serious findings
 
 By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.

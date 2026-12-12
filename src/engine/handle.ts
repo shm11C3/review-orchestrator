@@ -6,7 +6,13 @@ import type { Decision } from "../core/types.js";
 import { collectContext } from "../github/context.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
-import { type LoadedPolicy, loadPolicy, PolicyError, policyHash } from "../policy/load.js";
+import {
+  instructionFiles,
+  type LoadedPolicy,
+  loadPolicy,
+  PolicyError,
+  policyHash,
+} from "../policy/load.js";
 import type { LlmConfig } from "../policy/schema.js";
 import { BUILTIN_POLICY } from "../setup/starter.js";
 import { decide } from "./decide.js";
@@ -82,25 +88,28 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
   const policySource = fileText === null ? "builtin" : "file";
   let loaded: LoadedPolicy = loadPolicy(fileText ?? BUILTIN_POLICY, opts.env);
 
-  // The triage instructions file is part of the policy: read from the same base commit,
-  // and folded into the policy hash so changing it recomputes decisions.
-  let triageInstructions: string | undefined;
-  const instructionsPath = loaded.policy.triage?.prompt?.instructions_path;
-  if (instructionsPath) {
+  // Instruction files (triage and LLM reviewers) are part of the policy: read from the same
+  // base commit, and folded into the policy hash so changing one recomputes decisions.
+  const files: { path: string; text: string }[] = [];
+  for (const { path, label } of instructionFiles(loaded.policy)) {
     const text = opts.readLocalFile
-      ? opts.readLocalFile(instructionsPath)
-      : await gh.getFileText(repo, instructionsPath, ctx.baseSha);
+      ? opts.readLocalFile(path)
+      : await gh.getFileText(repo, path, ctx.baseSha);
     if (text === null) {
       throw new PolicyError("policy failed validation", [
-        `triage.prompt.instructions_path: ${instructionsPath} does not exist${opts.readLocalFile ? "" : ` on the base branch (${ctx.baseSha.slice(0, 7)})`}`,
+        `${label}: ${path} does not exist${opts.readLocalFile ? "" : ` on the base branch (${ctx.baseSha.slice(0, 7)})`}`,
       ]);
     }
-    triageInstructions = text;
-    loaded = {
-      ...loaded,
-      hash: policyHash(fileText ?? BUILTIN_POLICY, { path: instructionsPath, text }),
-    };
+    files.push({ path, text });
   }
+  const textOf = (path: string | undefined) => files.find((f) => f.path === path)?.text;
+  const triageInstructions = textOf(loaded.policy.triage?.prompt?.instructions_path);
+  const reviewerInstructions: Record<string, string> = {};
+  for (const [name, cfg] of Object.entries(loaded.policy.reviewers)) {
+    const text = textOf("prompt" in cfg ? cfg.prompt?.instructions_path : undefined);
+    if (text !== undefined) reviewerInstructions[name] = text;
+  }
+  if (files.length > 0) loaded = { ...loaded, hash: policyHash(fileText ?? BUILTIN_POLICY, files) };
 
   const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
   const previous = extractDecision(existing?.summary);
@@ -144,12 +153,13 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
         return latest.headSha === ctx.headSha ? "ready" : "superseded";
       }),
     log,
+    ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
     clicks: opts.clicks ?? [],
     buttonsAvailable: opts.buttonsAvailable ?? false,
-    ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
   };
   const adapters =
-    opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log);
+    opts.adapters ??
+    buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log, reviewerInstructions);
   const progressed = await progress(decision, run, adapters);
   // Recomputed on every run, never carried over from an earlier decision.
   const { policyDrift: _stale, ...rest } = progressed;

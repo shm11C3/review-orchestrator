@@ -16,6 +16,8 @@ export function buildAdapters(
   env: Record<string, string | undefined>,
   llmFactory: LlmFactoryFn = (c) => createLlmClient(c, env),
   log: (m: string) => void = () => {},
+  /** Contents of each reviewer's `prompt.instructions_path` file, by reviewer name. */
+  instructionFiles: Record<string, string> = {},
 ): Map<string, ReviewerAdapter> {
   const out = new Map<string, ReviewerAdapter>();
   for (const [name, cfg] of Object.entries(policy.reviewers)) {
@@ -36,6 +38,12 @@ export function buildAdapters(
               llmFactory(cfg),
               cfg.max_patch_chars,
               policy.model_input.exclude,
+              {
+                instructions: [cfg.prompt?.instructions, instructionFiles[name]].filter(
+                  (t): t is string => Boolean(t),
+                ),
+                fullFiles: cfg.context?.full_files ?? false,
+              },
             ),
           );
         } catch (e) {

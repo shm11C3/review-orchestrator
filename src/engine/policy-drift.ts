@@ -1,6 +1,6 @@
 import type { Decision } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
-import { loadPolicy, policyHash } from "../policy/load.js";
+import { instructionFiles, loadPolicy, policyHash } from "../policy/load.js";
 
 /**
  * The policy is read from the PR's base commit, so a PR opened before a policy change is
@@ -23,14 +23,13 @@ export async function newerDefaultBranchPolicy(args: {
     if (head.sha === baseSha) return undefined;
     const text = await gh.getFileText(repo, policyPath, head.sha);
     if (text === null) return undefined;
-    const instructionsPath = loadPolicy(text, env).policy.triage?.prompt?.instructions_path;
-    let instructions: { path: string; text: string } | undefined;
-    if (instructionsPath) {
-      const body = await gh.getFileText(repo, instructionsPath, head.sha);
+    const files: { path: string; text: string }[] = [];
+    for (const { path } of instructionFiles(loadPolicy(text, env).policy)) {
+      const body = await gh.getFileText(repo, path, head.sha);
       if (body === null) return undefined;
-      instructions = { path: instructionsPath, text: body };
+      files.push({ path, text: body });
     }
-    const hash = policyHash(text, instructions);
+    const hash = policyHash(text, files);
     return hash === usedHash ? undefined : { branch: head.branch, sha: head.sha, hash };
   } catch (e) {
     log(`could not compare with the default branch policy: ${(e as Error).message}`);

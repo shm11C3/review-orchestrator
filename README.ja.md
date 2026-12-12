@@ -92,6 +92,27 @@ triage:
 だけで、下げる判断を適用させることはできません。指示ファイルはベースブランチから読み、ポリシーの
 ハッシュに含めます。このファイルを変更するPRはL4として扱います。
 
+### `self` レビュアーに指針と文脈を与える
+
+LLMのレビュアーにも同じ `prompt`（`instructions`、`instructions_path`。`levels` はなし）を指定でき、
+差分以外の文脈も任意で加えられます。
+
+```yaml
+reviewers:
+  self:
+    adapter: anthropic
+    model: claude-opus-5-5
+    prompt:
+      instructions_path: .github/review-guidance.md # ベースブランチから読む
+    context:
+      full_files: true # 変更後のファイル全体も送る（既定は false）
+```
+
+指針はトリアージと同じく、決まったレビューの規則の間に区切りを付けて入れます。ファイルはポリシーの
+ハッシュに含め、変更するPRはL4です。`full_files` は、headコミットの変更後のファイルを差分の後ろに、
+同じ `max_patch_chars` の予算内で加えます（収まらないファイルは省きます）。`model_input.exclude` に
+一致するファイルは取得も送信もしません。
+
 ### 重大な指摘でゲートを止める
 
 既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、レビューがやり直されて解除されます。重大度を報告するレビュアー（LLMの `self` など）は `min_severity` で止めます。CodeRabbitの結果は重大度を解析しませんが、レビューの状態が `CHANGES_REQUESTED` なら止めます（`block_on: { change_requests: false }` で無効にできます）。それ以外の指摘では止めません。`block_on` は `escalate_on` とは独立です。

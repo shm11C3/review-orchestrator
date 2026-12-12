@@ -279,6 +279,14 @@ async function main(argv: string[]): Promise<void> {
           `triage.prompt.instructions_path: ${instructionsPath} does not exist next to the policy`,
         );
       }
+      for (const [name, cfg] of Object.entries(policy.reviewers)) {
+        const path = "prompt" in cfg ? cfg.prompt?.instructions_path : undefined;
+        if (path && readLocalFile(path) === null) {
+          throw new Error(
+            `reviewers.${name}.prompt.instructions_path: ${path} does not exist next to the policy`,
+          );
+        }
+      }
       console.log(
         `ok: ${hash}\nmode ${policy.mode}, ${policy.rules.length} rules, ${Object.keys(policy.reviewers).length} reviewers, ${policy.downgrade?.classes.length ?? 0} downgrade classes`,
       );

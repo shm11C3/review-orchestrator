@@ -135,6 +135,8 @@ export interface ReviewStep {
   maxSeverity?: Severity;
   /** True when the reviewer cannot report severity. */
   severityUnknown?: boolean;
+  /** True when the reviewer's GitHub review requested changes (state CHANGES_REQUESTED). */
+  changesRequested?: boolean;
   /** Observed only: the service runs on its own (shadow mode) and was not triggered. */
   passive?: boolean;
   note?: string;

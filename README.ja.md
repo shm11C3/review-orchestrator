@@ -94,7 +94,7 @@ triage:
 
 ### 重大な指摘でゲートを止める
 
-既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、レビューがやり直されて解除されます。止められるのは、重大度を報告するレビュアー（LLMの `self` など）だけです。CodeRabbitの結果は重大度を解析しないので、止めません。`block_on` は `escalate_on` とは独立です。
+既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、レビューがやり直されて解除されます。重大度を報告するレビュアー（LLMの `self` など）は `min_severity` で止めます。CodeRabbitの結果は重大度を解析しませんが、レビューの状態が `CHANGES_REQUESTED` なら止めます（`block_on: { change_requests: false }` で無効にできます）。それ以外の指摘では止めません。`block_on` は `escalate_on` とは独立です。
 
 ```yaml
 strategies:

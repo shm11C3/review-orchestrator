@@ -91142,18 +91142,39 @@ var CodeRabbitReviewer = class {
 			triggeredAt: run.now().toISOString()
 		};
 	}
+	/** CodeRabbit's latest review that counts for this step, if any. */
+	async latestReview(run, step) {
+		const { gh, repo, ctx } = run;
+		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
+		return (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+	}
+	/**
+	* A completed step follows CodeRabbit's latest review on the head, so a change request
+	* submitted after an earlier comment-only review still reaches `block_on` (and a later
+	* approving or comment review clears it).
+	*/
+	async refresh(run, step) {
+		if (step.state !== "completed") return {};
+		const review = await this.latestReview(run, step);
+		if (!review) return {};
+		return {
+			findingsCount: await run.gh.countReviewComments(run.repo, run.ctx.number, review.id),
+			changesRequested: review.state === "CHANGES_REQUESTED"
+		};
+	}
 	async observe(run, step) {
 		const { gh, repo, ctx } = run;
 		if (step.state !== "triggered") return {};
 		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
-		const review = (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+		const review = await this.latestReview(run, step);
 		if (review) {
 			const count = await gh.countReviewComments(repo, ctx.number, review.id);
 			return {
 				state: "completed",
 				completedAt: review.submittedAt ?? run.now().toISOString(),
 				findingsCount: count,
-				severityUnknown: true
+				severityUnknown: true,
+				...review.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
 			};
 		}
 		if ((await gh.listIssueComments(repo, ctx.number, step.passive ? void 0 : since)).some((c) => c.userLogin === this.config.bot_login && c.body.includes("rate limited by coderabbit.ai"))) return {
@@ -100258,9 +100279,15 @@ const ruleSchema = strictObject({
 });
 /**
 * With `block_on`, a completed review that reports a finding at or above `min_severity`
-* keeps the gate at action_required until a maintainer approves the head commit.
+* keeps the gate at action_required until a maintainer approves the head commit. With
+* `change_requests` (default true), a completed review whose GitHub state is
+* CHANGES_REQUESTED does the same; this is the only signal reviewers without severity
+* (CodeRabbit) give.
 */
-const blockOn = optional(strictObject({ min_severity: optional(severity, "high") }));
+const blockOn = optional(strictObject({
+	min_severity: optional(severity, "high"),
+	change_requests: optional(boolean(), true)
+}));
 const strategySchema = variant("type", [
 	strictObject({
 		type: literal("skip"),
@@ -101074,17 +101101,31 @@ function evaluateGate(input) {
 }
 /**
 * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
-* primary, cascade and fallback steps with a reported severity at or above the threshold
-* count: audit steps never block, and a reviewer that cannot report severity (for example
-* CodeRabbit, whose output is not parsed for severity) never blocks.
+* primary, cascade and fallback steps count, and audit steps never block. A step blocks
+* when it reported a severity at or above the threshold, or (with `change_requests`) when
+* its review requested changes. A reviewer that cannot report severity (for example
+* CodeRabbit, whose output is not parsed for severity) and did not request changes never
+* blocks, however many findings it has.
 */
 function blockingFinding(strategy, steps) {
 	if (strategy.type === "skip" || !strategy.block_on) return void 0;
 	const min = strategy.block_on.min_severity;
-	const hits = steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
-	if (hits.length === 0) return void 0;
-	const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
-	return `${hits.map((s) => s.reviewer).join(", ")} reported a ${worst} finding (block_on ${min}); a maintainer must approve`;
+	const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
+	const reasons = [];
+	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
+	if (hits.length > 0) {
+		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
+		const names = hits.map((s) => s.reviewer).join(", ");
+		reasons.push(`${names} reported a ${worst} finding (block_on ${min}); a maintainer must approve`);
+	}
+	if (strategy.block_on.change_requests) {
+		const requested = counted.filter((s) => s.changesRequested);
+		if (requested.length > 0) {
+			const names = requested.map((s) => s.reviewer).join(", ");
+			reasons.push(`${names} requested changes (block_on); a maintainer must approve`);
+		}
+	}
+	return reasons.length > 0 ? reasons.join("; ") : void 0;
 }
 function foundSomething(s, min) {
 	if (s.state !== "completed") return false;
@@ -101293,6 +101334,18 @@ async function progress(decision, run, adapters) {
 	const strategy = strategyFor(run.policy, decision.strategyLevel);
 	let steps = decision.steps.map((s) => ({ ...s }));
 	const shadow = run.policy.mode === "shadow";
+	for (const [i, s] of steps.entries()) {
+		const adapter = adapters.get(s.reviewer);
+		if (s.state !== "completed" || !adapter?.refresh) continue;
+		try {
+			steps[i] = {
+				...s,
+				...await adapter.refresh(run, s)
+			};
+		} catch (e) {
+			run.log(`refresh ${s.reviewer} failed: ${e.message}`);
+		}
+	}
 	const deferred = /* @__PURE__ */ new Set();
 	if (!run.ctx.draft) for (let round = 0; round < MAX_ROUNDS; round++) {
 		for (const [i, s] of steps.entries()) {

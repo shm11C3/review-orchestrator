@@ -53,10 +53,10 @@ jobs:
       - name: Create the release
         run: |
           flags=(--verify-tag --generate-notes --title "$TAG")
+          # Stable releases leave "Latest" to GitHub's automatic choice, so publishing an
+          # older tag late never replaces a newer release at /releases/latest.
           if [[ "$PRERELEASE" == "true" ]]; then
             flags+=(--prerelease)
-          else
-            flags+=(--latest)
           fi
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "Release $TAG already exists; leaving it as is."

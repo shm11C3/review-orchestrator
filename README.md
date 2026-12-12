@@ -189,6 +189,12 @@ $RO report --in replay.jsonl --policy .review-policy.yaml
 `explain` and `replay` never write to GitHub and never trigger reviewers. They use
 `GITHUB_TOKEN`, or `gh auth token` if it is unset.
 
+`report` also prints a per-reviewer section from the recorded steps: runs and outcomes,
+findings and the worst severity per run, `block_on` holds, `review-miss:candidate` counts
+by level, and how often two reviewers that both completed on the same PR head agree. Use
+it as evidence before moving to `enforce` or choosing a cheaper model for a level. It
+estimates no cost, because decisions do not record token usage.
+
 ### 4. Or run your own GitHub App
 
 The Action cannot receive clicks on check-run buttons or re-evaluate fork PRs when reviews

@@ -251,7 +251,9 @@ describe("block_on", () => {
       { reviewer: "self", role: "fallback", state: "skipped" } as ReviewStep,
     ];
     const reason = blockingFinding(strategy, requested);
-    expect(reason).toBe("coderabbit requested changes (block_on); a maintainer must approve");
+    expect(reason).toBe(
+      "coderabbit requested changes (block_on change_requests); a maintainer must approve",
+    );
     expect(gateFor(strategy, requested, reason).enforcedConclusion).toBe("action_required");
     expect(gateFor(strategy, requested, reason, true).enforcedConclusion).toBe("success");
   });

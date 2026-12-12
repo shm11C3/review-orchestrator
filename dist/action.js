@@ -101113,6 +101113,8 @@ function evaluateGate(input) {
 		...input.approvals?.length ? { approvals: input.approvals } : {}
 	};
 }
+/** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
+const BLOCK_ON_MARKER = "(block_on ";
 /**
 * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
 * primary, cascade and fallback steps count, and audit steps never block. A step blocks
@@ -101130,13 +101132,13 @@ function blockingFinding(strategy, steps) {
 	if (hits.length > 0) {
 		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
 		const names = hits.map((s) => s.reviewer).join(", ");
-		reasons.push(`${names} reported a ${worst} finding (block_on ${min}); a maintainer must approve`);
+		reasons.push(`${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); a maintainer must approve`);
 	}
 	if (strategy.block_on.change_requests) {
 		const requested = counted.filter((s) => s.changesRequested);
 		if (requested.length > 0) {
 			const names = requested.map((s) => s.reviewer).join(", ");
-			reasons.push(`${names} requested changes (block_on); a maintainer must approve`);
+			reasons.push(`${names} requested changes ${BLOCK_ON_MARKER}change_requests); a maintainer must approve`);
 		}
 	}
 	return reasons.length > 0 ? reasons.join("; ") : void 0;

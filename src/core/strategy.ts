@@ -202,6 +202,9 @@ export function evaluateGate(input: GateInput): GateState {
   };
 }
 
+/** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
+export const BLOCK_ON_MARKER = "(block_on ";
+
 /**
  * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
  * primary, cascade and fallback steps count, and audit steps never block. A step blocks
@@ -225,7 +228,7 @@ export function blockingFinding(strategy: StrategyConfig, steps: ReviewStep[]): 
     ).maxSeverity as Severity;
     const names = hits.map((s) => s.reviewer).join(", ");
     reasons.push(
-      `${names} reported a ${worst} finding (block_on ${min}); a maintainer must approve`,
+      `${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); a maintainer must approve`,
     );
   }
 
@@ -233,7 +236,9 @@ export function blockingFinding(strategy: StrategyConfig, steps: ReviewStep[]): 
     const requested = counted.filter((s) => s.changesRequested);
     if (requested.length > 0) {
       const names = requested.map((s) => s.reviewer).join(", ");
-      reasons.push(`${names} requested changes (block_on); a maintainer must approve`);
+      reasons.push(
+        `${names} requested changes ${BLOCK_ON_MARKER}change_requests); a maintainer must approve`,
+      );
     }
   }
   return reasons.length > 0 ? reasons.join("; ") : undefined;

@@ -300,7 +300,7 @@ L3: { type: review, reviewers: [coderabbit], fallback: self, block_on: { change_
 - 書かなければ、これまでどおり、必要なレビューが完了すればゲートは成功する。
 - 「止める指摘」は、役割が primary、cascade、fallback のいずれかで、完了（`completed`）していて、`maxSeverity` が `min_severity` 以上のステップがあること。監査（audit）のステップは止めない。
 - 重大度を報告できないレビュアー（`severityUnknown`。例: CodeRabbit）は、指摘が何件あっても止めない。CodeRabbitの結果から重大度は解析しない。
-- 例外として `change_requests`（`block_on` があれば既定は `true`）が有効なとき、対象のレビュー（GitHubのレビュー）の状態が `CHANGES_REQUESTED` のステップ（`changesRequested: true`。役割と完了の条件は上と同じ）も止める。理由は「`coderabbit requested changes (block_on); a maintainer must approve`」の形で、重大度の理由とは別に出る。状態が `COMMENTED` や `APPROVED` なら止めない。`false` にすれば、重大度だけを見る。
+- 例外として `change_requests`（`block_on` があれば既定は `true`）が有効なとき、対象のレビュー（GitHubのレビュー）の状態が `CHANGES_REQUESTED` のステップ（`changesRequested: true`。役割と完了の条件は上と同じ）も止める。理由は「`coderabbit requested changes (block_on change_requests); a maintainer must approve`」の形で、重大度の理由とは別に出る。状態が `COMMENTED` や `APPROVED` なら止めない。`false` にすれば、重大度だけを見る。
 - 止める指摘があるときは、そのheadコミットについて、メンテナの承認（§17.3、`approval.human` の方法、作者と自己承認の扱いも同じ）を必須にする。承認がなければ、ゲートは `action_required`（shadowでは `neutral`）で、理由に「どのレビュアーが、どの重大度を報告したか」を書く。`require_human` とは別の理由行になる。
 - 承認すればゲートは通る。新しいコミットは新しいheadなので、レビューがやり直され、解除は自然に起きる。
 - `approval.bot: when_gate_passes` のときは、ゲートが通るまで承認しない。

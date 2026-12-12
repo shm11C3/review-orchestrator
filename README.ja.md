@@ -189,6 +189,11 @@ $RO report --in replay.jsonl --policy .review-policy.yaml
 `explain` と `replay` は、GitHubに書き込まず、レビュアーも起動しません。トークンは
 `GITHUB_TOKEN` を使い、未設定なら `gh auth token` を使います。
 
+`report` は、記録されたステップからレビュアーごとの集計も出します。実行数と結果、指摘数と実行ごとの最大の
+重大度、`block_on` で止めた回数、レベルごとの `review-miss:candidate` の数、同じPRの同じheadで2つのレビュアーが
+完了したときの一致度です。`enforce` に上げるときや、レベルごとに安いモデルを選ぶときの根拠に使えます。判断ログに
+トークン使用量は記録されないため、コストの見積もりは出しません。
+
 ### 4. 自分の GitHub App を動かす
 
 Action では、Check run のボタンのクリックを受け取れず、フォークからのPRにレビューが付いたときの

@@ -39,6 +39,8 @@ export class OctokitSetupPort implements GitHubSetupPort {
       repo: r.repo,
     });
     return {
+      owner: data.owner.login,
+      name: data.name,
       ownerId: Number(data.owner.id),
       repoId: Number(data.id),
       defaultBranch: data.default_branch,
@@ -187,6 +189,13 @@ export class AnthropicSdkAdminPort implements AnthropicAdminPort {
     });
   }
 
+  async isServiceAccountInWorkspace(serviceAccountId: string, workspaceId: string) {
+    for await (const m of this.org.serviceAccounts.workspaces.list(serviceAccountId)) {
+      if (m.workspace_id === workspaceId) return true;
+    }
+    return false;
+  }
+
   async upsertRule(args: {
     spec: RuleSpec;
     issuerId: string;
@@ -202,6 +211,13 @@ export class AnthropicSdkAdminPort implements AnthropicAdminPort {
     const target = { type: "service_account" as const, service_account_id: args.serviceAccountId };
     for await (const rule of this.org.federation.rules.list({ issuer_id: args.issuerId })) {
       if (rule.name !== spec.name) continue;
+      // Never take over a rule that pins another repository.
+      const pinned = rule.match?.claims?.repository_id;
+      if (pinned !== undefined && pinned !== spec.claims.repository_id) {
+        throw new Error(
+          `federation rule ${rule.name} (${rule.id}) pins repository ${pinned}, not ${spec.claims.repository_id}; rename or archive it first`,
+        );
+      }
       const updated = await this.org.federation.rules.update(rule.id, {
         match,
         target,

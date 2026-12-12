@@ -30,7 +30,13 @@ function fakes(
   const variables = new Map<string, string>();
   let policies = over.policies ?? [];
   const gh: GitHubSetupPort = {
-    getRepository: async () => ({ ownerId: 7, repoId: 42, defaultBranch: "main" }),
+    getRepository: async () => ({
+      owner: "Acme",
+      name: "bookmarks",
+      ownerId: 7,
+      repoId: 42,
+      defaultBranch: "main",
+    }),
     ensureEnvironment: async () => (calls.push("env"), "created"),
     listBranchPolicies: async () => policies,
     createBranchPolicy: async (_r, _e, b) => {
@@ -54,6 +60,7 @@ function fakes(
     ensureIssuer: async () => ({ id: "fdis_1", created: false }),
     ensureServiceAccount: async () => ({ id: "svac_1", created: true }),
     addServiceAccountToWorkspace: async () => void calls.push("member"),
+    isServiceAccountInWorkspace: async () => false,
     upsertRule: async (args) => {
       calls.push("rule");
       rules.push(args);
@@ -79,7 +86,7 @@ describe("buildRuleSpec", () => {
       'claims.workflow_ref == "Acme/bookmarks/.github/workflows/review-orchestrator.yml@refs/heads/main"',
     );
     expect(r.oauthScope).toBe("workspace:developer");
-    expect(r.name).toBe("review-orchestrator-acme-bookmarks");
+    expect(r.name).toBe("review-orchestrator-acme-bookmarks-42");
   });
 
   it("omits the CEL condition when the workflow pin is switched off", () => {
@@ -191,16 +198,36 @@ describe("applySetup", () => {
     expect(f.calls.some((c) => c.startsWith("var "))).toBe(false);
   });
 
-  it("continues when the service account is already a member of the workspace", async () => {
+  it("continues when adding fails but the service account is already a member", async () => {
     // Protects: the default workspace's implicit membership cannot be added twice.
     const f = fakes();
     f.anthropic.addServiceAccountToWorkspace = async () => {
       throw new Error("already a member");
     };
+    f.anthropic.isServiceAccountInWorkspace = async () => true;
     const logs: string[] = [];
     await applySetup(input, undefined, f.gh, f.anthropic, (m) => logs.push(m));
-    expect(logs.join("\n")).toContain("could not add the service account");
+    expect(logs.join("\n")).toContain("already a member of workspace");
     expect(f.calls).toContain("rule");
+  });
+
+  it("stops before creating the rule when membership cannot be added and does not exist", async () => {
+    // Protects: token exchange checks membership, so such a rule could never authenticate.
+    const f = fakes();
+    f.anthropic.addServiceAccountToWorkspace = async () => {
+      throw new Error("forbidden");
+    };
+    await expect(applySetup(input, undefined, f.gh, f.anthropic, () => {})).rejects.toThrow(
+      "forbidden",
+    );
+    expect(f.calls).not.toContain("rule");
+  });
+
+  it("gives repositories that differ only in punctuation different rule names", () => {
+    // Protects: one repository's setup must never overwrite another's rule.
+    const a = buildRuleSpec({ ...input, repo: { owner: "Acme", repo: "my.repo" }, repoId: 1 });
+    const b = buildRuleSpec({ ...input, repo: { owner: "Acme", repo: "my-repo" }, repoId: 2 });
+    expect(a.name).not.toBe(b.name);
   });
 });
 
@@ -210,7 +237,7 @@ const list = (items: unknown[]) => () =>
   })();
 
 /** A client whose list() calls are async iterables over canned data, recording writes. */
-function fakeClient(existingRules: { id: string; name: string }[]) {
+function fakeClient(existingRules: { id: string; name: string; match?: unknown }[]) {
   const writes: { op: string; id?: string; params: Record<string, unknown> }[] = [];
   const client = {
     beta: {
@@ -270,6 +297,17 @@ describe("AnthropicSdkAdminPort", () => {
       created: false,
     });
     expect(again.writes[0]).toMatchObject({ op: "update", id: "fdrl_old" });
+  });
+
+  it("refuses to update a same-named rule that pins another repository", async () => {
+    // Protects: a name collision never rewrites another repository's subject and ID claims.
+    const other = fakeClient([
+      { id: "fdrl_other", name: args.spec.name, match: { claims: { repository_id: "99" } } },
+    ]);
+    await expect(new AnthropicSdkAdminPort(other.client).upsertRule(args)).rejects.toThrow(
+      "pins repository 99",
+    );
+    expect(other.writes).toEqual([]);
   });
 
   it("finds the GitHub issuer even when the stored URL has a trailing slash", async () => {

@@ -168,9 +168,10 @@ async function setupClaudeOidc(values: {
   "no-workflow-ref"?: boolean;
   apply?: boolean;
 }): Promise<void> {
-  const repo = repoArg(values.repo);
   const gh = new OctokitSetupPort(token());
-  const facts = await gh.getRepository(repo);
+  const facts = await gh.getRepository(repoArg(values.repo));
+  // Use GitHub's spelling: OIDC claims compare case-sensitively with what the user typed.
+  const repo = { owner: facts.owner, repo: facts.name };
   const input: SetupInput = {
     repo,
     environment: values.environment ?? OIDC_ENVIRONMENT,

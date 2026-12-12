@@ -86924,7 +86924,7 @@ function slug(value) {
 function buildRuleSpec(i) {
 	validateSetupInput(i);
 	const { owner, repo } = i.repo;
-	const base = slug(`review-orchestrator-${owner}-${repo}`);
+	const base = `${slug(`review-orchestrator-${owner}-${repo}`).slice(0, 48)}-${i.repoId}`;
 	return {
 		name: base,
 		serviceAccountName: base,
@@ -87026,7 +87026,8 @@ async function applySetup(input, requestedWorkspace, gh, anthropic, log) {
 		try {
 			await anthropic.addServiceAccountToWorkspace(account.id, workspaceId);
 		} catch (e) {
-			log(`note: could not add the service account to workspace ${workspaceId} (${errorMessage(e)}); the rule works only if it is already a member`);
+			if (!await anthropic.isServiceAccountInWorkspace(account.id, workspaceId)) throw e;
+			log(`service account ${account.id}: already a member of workspace ${workspaceId}`);
 		}
 		saved = await anthropic.upsertRule({
 			spec: rule,
@@ -87068,6 +87069,8 @@ var OctokitSetupPort = class {
 			repo: r.repo
 		});
 		return {
+			owner: data.owner.login,
+			name: data.name,
 			ownerId: Number(data.owner.id),
 			repoId: Number(data.id),
 			defaultBranch: data.default_branch
@@ -87226,6 +87229,10 @@ var AnthropicSdkAdminPort = class {
 			workspace_role: "workspace_developer"
 		});
 	}
+	async isServiceAccountInWorkspace(serviceAccountId, workspaceId) {
+		for await (const m of this.org.serviceAccounts.workspaces.list(serviceAccountId)) if (m.workspace_id === workspaceId) return true;
+		return false;
+	}
 	async upsertRule(args) {
 		const { spec } = args;
 		const match = {
@@ -87239,6 +87246,8 @@ var AnthropicSdkAdminPort = class {
 		};
 		for await (const rule of this.org.federation.rules.list({ issuer_id: args.issuerId })) {
 			if (rule.name !== spec.name) continue;
+			const pinned = rule.match?.claims?.repository_id;
+			if (pinned !== void 0 && pinned !== spec.claims.repository_id) throw new Error(`federation rule ${rule.name} (${rule.id}) pins repository ${pinned}, not ${spec.claims.repository_id}; rename or archive it first`);
 			return {
 				id: (await this.org.federation.rules.update(rule.id, {
 					match,
@@ -87706,11 +87715,13 @@ async function suggestRules(values) {
 	}));
 }
 async function setupClaudeOidc(values) {
-	const repo = repoArg(values.repo);
 	const gh = new OctokitSetupPort(token());
-	const facts = await gh.getRepository(repo);
+	const facts = await gh.getRepository(repoArg(values.repo));
 	const input = {
-		repo,
+		repo: {
+			owner: facts.owner,
+			repo: facts.name
+		},
 		environment: values.environment ?? "review-orchestrator",
 		branch: values.branch ?? facts.defaultBranch,
 		ownerId: facts.ownerId,

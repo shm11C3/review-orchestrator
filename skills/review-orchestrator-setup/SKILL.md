@@ -30,9 +30,12 @@ the policy to `mode: enforce`, so start in shadow mode and say so.
    # add --anthropic-auth oidc to use Claude without an API key secret
    ```
    It never overwrites existing files without `--force`.
-3. **Tailor the rules.** List the top-level directories and read enough to see where
-   risk lives, then edit `rules:` in `.review-policy.yaml`. Use the level guide in
-   [REFERENCE.md](REFERENCE.md). Keep `ci-and-release` and `policy-self` at L4.
+3. **Tailor the rules.** The starter already covers CI, release and signing files,
+   lockfiles and docs, and triage is on when an LLM was chosen. Run `RO init --suggest`
+   (read-only, prints a draft `rules:` block with the PR count per directory as evidence),
+   list the top-level directories and read enough to see where risk lives, then edit
+   `rules:` in `.review-policy.yaml`. Use the level guide in
+   [REFERENCE.md](REFERENCE.md). Keep `ci-and-release`, `release-and-signing` and `policy-self` at L4.
 4. **Validate:** `RO validate --policy .review-policy.yaml`
 5. **Dry-run on real pull requests** (read-only, no LLM cost):
    ```bash

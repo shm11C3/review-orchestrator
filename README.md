@@ -175,8 +175,11 @@ npx -y github:shm11C3/review-orchestrator init \
 
 `init` detects lockfiles, CodeRabbit and Dependabot/Renovate, writes
 `.review-policy.yaml` and the full workflow (both in shadow mode), never overwrites
-without `--force`, and prints the secrets and variables to add. Then edit the path rules
-for your repository and commit both files.
+without `--force`, and prints the secrets and variables to add. The policy has rules that
+work in any repository (CI workflows, release and signing files, lockfiles, docs) and, with
+an LLM chosen, triage on, so levels are meaningful before you write any rule of your own.
+`init --suggest` drafts path rules from the last 50 merged PRs (read-only; it prints a
+`rules:` block with the evidence, you paste what you want). Then commit both files.
 
 ### 3. Or let a coding agent do it
 

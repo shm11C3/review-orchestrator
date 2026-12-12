@@ -4,6 +4,8 @@
  * repository has no policy file yet.
  */
 
+import { LOCKFILES } from "./detect.js";
+
 export type LlmChoice = "none" | "anthropic" | "openai-compatible" | "bedrock";
 
 /** How the `anthropic` adapter authenticates: an API key secret, or GitHub OIDC federation. */
@@ -23,6 +25,43 @@ export interface StarterOptions {
   lockfiles: string[];
   /** Bots allowed to receive evidence-backed downgrades. */
   bots: string[];
+}
+
+/**
+ * Files that decide what gets released or who may release it: release tooling, registry
+ * credentials, and signing material. They are commonly named, so they work without any
+ * repository-specific rules.
+ */
+export const RELEASE_AND_SIGNING_PATHS = [
+  ".goreleaser.yml",
+  ".goreleaser.yaml",
+  ".releaserc",
+  ".releaserc.*",
+  "release.config.*",
+  ".changeset/config.json",
+  ".npmrc",
+  ".pypirc",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*.jks",
+  "*.keystore",
+  "*.entitlements",
+];
+
+/** Workflow and action definitions: whoever edits them controls the repository's automation. */
+export const CI_PATHS = [".github/workflows/**", ".github/actions/**"];
+
+/** Files that decide who reviews what. */
+const REVIEW_CONFIG_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+
+/**
+ * Triage decides the level of every file no rule names, so it is on whenever an LLM is
+ * chosen. An explicit choice (including `none`) wins.
+ */
+export function defaultTriage(requested: LlmChoice | undefined, self: LlmChoice): LlmChoice {
+  return requested ?? self;
 }
 
 /** Where the Action is published. Pin it to a commit SHA in real workflows. */
@@ -137,7 +176,10 @@ export function renderStarterPolicy(o: StarterOptions): string {
     "**/Gemfile",
     "**/composer.json",
   ];
-  const deps = [...manifests, ...o.lockfiles];
+  // Lockfiles are recognised by name anywhere in the tree, so the common ones are always
+  // listed; detection only adds uncommon ones.
+  const lockfiles = [...new Set([...o.lockfiles, ...LOCKFILES])];
+  const deps = [...manifests, ...lockfiles];
 
   const reviewers: string[] = [];
   if (o.self !== "none")
@@ -150,12 +192,9 @@ export function renderStarterPolicy(o: StarterOptions): string {
   if (human)
     reviewers.push(`  maintainers:\n    adapter: human\n    maintainers: ${q(o.maintainers)}`);
 
-  const classes: string[] = [];
-  if (o.lockfiles.length > 0) {
-    classes.push(
-      "    - name: lockfile-update\n      requires: [lockfile_only]\n      allowed_levels: [L0, L1]\n      stage: shadow",
-    );
-  }
+  const classes: string[] = [
+    "    - name: lockfile-update\n      requires: [lockfile_only]\n      allowed_levels: [L0, L1]\n      stage: shadow",
+  ];
   classes.push(
     "    - name: rename-only\n      requires: [rename_only]\n      allowed_levels: [L0, L1, L2]\n      stage: shadow",
     "    - name: whitespace\n      requires: [whitespace_only]\n      allowed_levels: [L0, L1, L2]\n      stage: shadow",
@@ -170,7 +209,8 @@ export function renderStarterPolicy(o: StarterOptions): string {
   return `# review-orchestrator policy. Read from the base branch of every pull request.
 # Levels: L0 trivial (CI only) · L1 low · L2 medium · L3 high · L4 critical.
 # Per file the strictest matching rule wins; files matching no rule get default_level.
-# Edit the rules to match where risk lives in this repository.
+# The rules below work in any repository (CI, release and signing files, lockfiles, docs);
+# add rules for where risk lives in yours (init --suggest drafts them from recent PRs).
 version: 1
 
 # shadow: the check is always neutral, nothing is gated, and external reviewers keep
@@ -181,7 +221,7 @@ default_level: L2
 paths:
   docs_paths: ["**/*.md", "docs/**"]
   test_paths: ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/*_test.go"]
-  lockfiles: ${q(o.lockfiles)}
+  lockfiles: ${q(lockfiles)}
 
 rules:
   - name: docs
@@ -191,12 +231,17 @@ rules:
     paths: ${q(deps)}
     level: L2
   - name: ci-and-release
-    paths: [".github/workflows/**", ".github/actions/**"]
+    paths: ${q(CI_PATHS)}
+    level: L4
+    floor: L4
+${requireHuman}
+  - name: release-and-signing
+    paths: ${q(RELEASE_AND_SIGNING_PATHS)}
     level: L4
     floor: L4
 ${requireHuman}
   - name: policy-self
-    paths: [".review-policy.yaml"${o.coderabbit ? ', ".coderabbit.yaml", ".coderabbit.yml"' : ""}]
+    paths: ${q([".review-policy.yaml", ...(o.coderabbit ? [".coderabbit.yaml", ".coderabbit.yml"] : []), ...REVIEW_CONFIG_PATHS])}
     level: L4
     floor: L4
 ${requireHuman}
@@ -404,17 +449,6 @@ export const BUILTIN_POLICY = renderStarterPolicy({
   self: "none",
   coderabbit: false,
   maintainers: [],
-  lockfiles: [
-    "package-lock.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-    "bun.lock",
-    "Cargo.lock",
-    "go.sum",
-    "poetry.lock",
-    "uv.lock",
-    "Gemfile.lock",
-    "composer.lock",
-  ],
+  lockfiles: LOCKFILES,
   bots: ["dependabot[bot]", "renovate[bot]"],
 });

@@ -2,10 +2,12 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { matchesAny } from "../src/core/glob.js";
 import { loadPolicy, referencedEnv } from "../src/policy/load.js";
 import { detectRepository } from "../src/setup/detect.js";
 import {
   BUILTIN_POLICY,
+  defaultTriage,
   type LlmChoice,
   renderStarterPolicy,
   renderWorkflow,
@@ -214,5 +216,68 @@ describe("detectRepository", () => {
       hasPolicy: false,
       hasWorkflow: false,
     });
+  });
+});
+
+const policyFor = (maintainers: string[], lockfiles: string[] = []) => {
+  const text = renderStarterPolicy({
+    mode: "shadow",
+    triage: "none",
+    self: "none",
+    coderabbit: false,
+    maintainers,
+    lockfiles,
+    bots: [],
+  });
+  return loadPolicy(text, placeholders(text)).policy;
+};
+
+const levelOf = (policy: ReturnType<typeof policyFor>, path: string) =>
+  policy.rules
+    .filter((r) => matchesAny(path, r.paths))
+    .map((r) => `${r.name}:${r.level}`)
+    .toSorted();
+
+describe("universal starter rules", () => {
+  it("puts CI, release and signing files at L4 and docs at L0 in a repository with no rules of its own", () => {
+    // Protects: a new repository gets meaningful levels from `init` alone.
+    const policy = policyFor([]);
+    expect(levelOf(policy, ".github/workflows/ci.yml")).toEqual(["ci-and-release:L4"]);
+    for (const path of [
+      ".goreleaser.yaml",
+      "packaging/signing/release.pem",
+      "app/macos/App.entitlements",
+      ".npmrc",
+      "release.config.js",
+    ]) {
+      expect(levelOf(policy, path)).toEqual(["release-and-signing:L4"]);
+    }
+    expect(levelOf(policy, ".github/CODEOWNERS")).toEqual(["policy-self:L4"]);
+    expect(levelOf(policy, "docs/guide/start.md")).toEqual(["docs:L0"]);
+    expect(levelOf(policy, "src/app.ts")).toEqual([]);
+  });
+
+  it("recognises common lockfiles anywhere and keeps the lockfile downgrade class even with none detected", () => {
+    // Protects: lockfile-only changes are cheap in repositories whose top level has no lockfile (monorepos).
+    const policy = policyFor([], []);
+    expect(levelOf(policy, "services/api/Cargo.lock")).toEqual(["dependencies:L2"]);
+    expect(policy.downgrade?.classes.map((c) => c.name)).toContain("lockfile-update");
+  });
+
+  it("requires a maintainer's approval for the L4 rules only when a maintainer is given", () => {
+    const withHuman = policyFor(["alice"]);
+    expect(withHuman.rules.filter((r) => r.level === "L4").every((r) => r.require_human)).toBe(
+      true,
+    );
+    const without = policyFor([]);
+    expect(without.rules.some((r) => r.require_human)).toBe(false);
+  });
+
+  it("turns triage on with the chosen LLM unless it is explicitly set, and the built-in policy stays LLM-free", () => {
+    // Protects: `init --self anthropic` alone enables triage; zero-config never calls an LLM.
+    expect(defaultTriage(undefined, "anthropic")).toBe("anthropic");
+    expect(defaultTriage("none", "anthropic")).toBe("none");
+    expect(defaultTriage(undefined, "none")).toBe("none");
+    expect(loadPolicy(BUILTIN_POLICY, {}).policy.triage).toBeUndefined();
   });
 });

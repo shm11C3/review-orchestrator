@@ -1,7 +1,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const LOCKFILES = [
+/** Lockfile names of the common package managers; any of them, anywhere in the tree. */
+export const LOCKFILES = [
   "package-lock.json",
   "pnpm-lock.yaml",
   "yarn.lock",

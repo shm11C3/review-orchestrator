@@ -19,13 +19,14 @@ The CLI is: npx -y github:shm11C3/review-orchestrator
    `gh workflow run review-orchestrator.yml -f check-claude-auth=true`), and which GitHub logins must
    approve critical changes. Do not ask about anything you can detect from the files.
 2. Run: <cli> init --triage <choice> --self <choice> --maintainer <login>
-3. Look at the top-level directories and edit `rules:` in .review-policy.yaml so the
+3. Run `<cli> init --suggest` (read-only; it prints a draft `rules:` block with evidence and
+   writes nothing), look at the top-level directories and edit `rules:` in .review-policy.yaml so the
    levels match where risk lives:
    L0 docs; L1 UI/styles; L2 ordinary code (default); L3 core logic, persistence,
    migrations, concurrency (floor L2 or L3); L4 auth, permissions, release, CI,
    infrastructure (floor L4, require_human: true).
    Per file the strictest rule wins; files matching no rule get default_level.
-   Keep the ci-and-release and policy-self rules at L4.
+   Keep the ci-and-release, release-and-signing and policy-self rules at L4.
 4. Run: <cli> validate --policy .review-policy.yaml
 5. Dry-run on a few real pull requests (read-only, no LLM calls) and show me the levels:
    <cli> explain --repo <owner>/<repo> --pr <n> --policy .review-policy.yaml --no-llm

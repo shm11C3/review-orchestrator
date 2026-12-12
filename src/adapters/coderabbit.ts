@@ -90,6 +90,7 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
         completedAt: review.submittedAt ?? run.now().toISOString(),
         findingsCount: count,
         severityUnknown: true,
+        ...(review.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}),
       };
     }
 

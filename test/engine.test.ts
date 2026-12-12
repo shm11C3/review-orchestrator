@@ -300,3 +300,47 @@ describe("block_on (gate holds on serious findings)", () => {
     expect(r.decision.gate.conclusion).toBe("action_required");
   });
 });
+
+const crReview = (state: string) => ({
+  id: 77,
+  userLogin: "coderabbitai[bot]",
+  state,
+  commitId: "head40",
+  submittedAt: "2026-11-29T00:05:00Z",
+});
+
+describe("block_on change_requests (CodeRabbit requested changes)", () => {
+  const BLOCKING = POLICY_YAML.replace(
+    "L3: { type: review, reviewers: [coderabbit], fallback: self }",
+    "L3: { type: review, reviewers: [coderabbit], fallback: self, block_on: {} }",
+  ).concat("approval:\n  bot: when_gate_passes\n  human: [review]\n");
+
+  it("holds the gate on a CHANGES_REQUESTED CodeRabbit review until a maintainer approves", async () => {
+    const { gh, run } = setup(BLOCKING);
+    const pr = gh.addPr(40, [file("apps/api/src/server.ts")]);
+    await run(40, { botLogin: gh.botLogin });
+    pr.reviews.push(crReview("CHANGES_REQUESTED"));
+    pr.reviewComments[77] = 3;
+
+    const held = await run(40, { botLogin: gh.botLogin });
+    expect(held.decision.steps[0]).toMatchObject({ state: "completed", changesRequested: true });
+    expect(held.decision.gate.conclusion).toBe("action_required");
+    expect(held.decision.gate.reasons.join(" ")).toContain("coderabbit requested changes");
+    expect(gh.createdReviews).toHaveLength(0);
+
+    approve(gh, 40, "boss");
+    const cleared = await run(40, { botLogin: gh.botLogin });
+    expect(cleared.decision.gate.conclusion).toBe("success");
+  });
+
+  it("does not hold on a COMMENTED CodeRabbit review, however many findings it has", async () => {
+    const { gh, run } = setup(BLOCKING);
+    const pr = gh.addPr(40, [file("apps/api/src/server.ts")]);
+    await run(40);
+    pr.reviews.push(crReview("COMMENTED"));
+    pr.reviewComments[77] = 9;
+    const r = await run(40);
+    expect(r.decision.steps[0]?.changesRequested).toBeUndefined();
+    expect(r.decision.gate.conclusion).toBe("success");
+  });
+});

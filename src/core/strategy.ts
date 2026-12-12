@@ -204,26 +204,39 @@ export function evaluateGate(input: GateInput): GateState {
 
 /**
  * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
- * primary, cascade and fallback steps with a reported severity at or above the threshold
- * count: audit steps never block, and a reviewer that cannot report severity (for example
- * CodeRabbit, whose output is not parsed for severity) never blocks.
+ * primary, cascade and fallback steps count, and audit steps never block. A step blocks
+ * when it reported a severity at or above the threshold, or (with `change_requests`) when
+ * its review requested changes. A reviewer that cannot report severity (for example
+ * CodeRabbit, whose output is not parsed for severity) and did not request changes never
+ * blocks, however many findings it has.
  */
 export function blockingFinding(strategy: StrategyConfig, steps: ReviewStep[]): string | undefined {
   if (strategy.type === "skip" || !strategy.block_on) return undefined;
   const min = strategy.block_on.min_severity;
-  const hits = steps.filter(
-    (s) =>
-      s.role !== "audit" &&
-      s.state === "completed" &&
-      s.maxSeverity !== undefined &&
-      severityAtLeast(s.maxSeverity, min),
+  const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
+  const reasons: string[] = [];
+
+  const hits = counted.filter(
+    (s) => s.maxSeverity !== undefined && severityAtLeast(s.maxSeverity, min),
   );
-  if (hits.length === 0) return undefined;
-  const worst = hits.reduce((a, b) =>
-    severityAtLeast(b.maxSeverity as Severity, a.maxSeverity as Severity) ? b : a,
-  ).maxSeverity as Severity;
-  const names = hits.map((s) => s.reviewer).join(", ");
-  return `${names} reported a ${worst} finding (block_on ${min}); a maintainer must approve`;
+  if (hits.length > 0) {
+    const worst = hits.reduce((a, b) =>
+      severityAtLeast(b.maxSeverity as Severity, a.maxSeverity as Severity) ? b : a,
+    ).maxSeverity as Severity;
+    const names = hits.map((s) => s.reviewer).join(", ");
+    reasons.push(
+      `${names} reported a ${worst} finding (block_on ${min}); a maintainer must approve`,
+    );
+  }
+
+  if (strategy.block_on.change_requests) {
+    const requested = counted.filter((s) => s.changesRequested);
+    if (requested.length > 0) {
+      const names = requested.map((s) => s.reviewer).join(", ");
+      reasons.push(`${names} requested changes (block_on); a maintainer must approve`);
+    }
+  }
+  return reasons.length > 0 ? reasons.join("; ") : undefined;
 }
 
 function foundSomething(s: ReviewStep, min: Severity): boolean {

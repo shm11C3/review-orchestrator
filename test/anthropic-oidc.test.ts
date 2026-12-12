@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { provideAnthropicIdentityToken } from "../src/apps/action/anthropic-oidc.js";
-import { AnthropicClient } from "../src/llm/anthropic.js";
+import { AnthropicClient, resetFederatedClients } from "../src/llm/anthropic.js";
 import { LlmError } from "../src/llm/client.js";
 
 const config = {
@@ -16,6 +16,9 @@ const WIF = {
   ANTHROPIC_IDENTITY_TOKEN: "jwt",
 };
 
+/** The SDK client inside an AnthropicClient. */
+const sdk = (c: AnthropicClient) => (c as unknown as { client: unknown }).client;
+
 const thrown = (fn: () => unknown): unknown => {
   try {
     fn();
@@ -26,6 +29,23 @@ const thrown = (fn: () => unknown): unknown => {
 };
 
 describe("AnthropicClient credentials", () => {
+  beforeEach(() => resetFederatedClients());
+
+  it("shares one federated SDK client across triage and reviewers, so the GitHub token is exchanged once", () => {
+    // Anthropic rejects a second exchange of the same OIDC token (jti_reused); per-client
+    // token caches made every Claude call after the first fail in a real run.
+    const env = {
+      ...WIF,
+      ANTHROPIC_IDENTITY_TOKEN: undefined,
+      ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/t",
+    };
+    const triage = new AnthropicClient({ ...config, model: "claude-haiku-5-5" }, env);
+    const reviewer = new AnthropicClient({ ...config, model: "claude-sonnet-5-5" }, env);
+    expect(sdk(triage)).toBe(sdk(reviewer));
+    const other = new AnthropicClient(config, { ...env, ANTHROPIC_FEDERATION_RULE_ID: "fdrl_2" });
+    expect(sdk(other)).not.toBe(sdk(triage));
+  });
+
   it("uses the API key when it is set, even if federation variables are also present", () => {
     expect(() => new AnthropicClient(config, { ANTHROPIC_API_KEY: "k", ...WIF })).not.toThrow();
   });

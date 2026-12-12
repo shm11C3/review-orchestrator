@@ -45,4 +45,9 @@ export interface ReviewerAdapter {
   readonly capabilities: ReviewerCapabilities;
   trigger(run: RunContext, step: ReviewStep): Promise<StepUpdate>;
   observe(run: RunContext, step: ReviewStep): Promise<StepUpdate>;
+  /**
+   * Re-reads a completed step whose result can still change on the same head (for
+   * example CodeRabbit requesting changes after an earlier comment-only review).
+   */
+  refresh?(run: RunContext, step: ReviewStep): Promise<StepUpdate>;
 }

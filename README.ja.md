@@ -94,7 +94,7 @@ triage:
 
 ### 重大な指摘でゲートを止める
 
-既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、レビューがやり直されて解除されます。止められるのは、重大度を報告するレビュアー（LLMの `self` など）だけです。CodeRabbitの結果は重大度を解析しないので、止めません。`block_on` は `escalate_on` とは独立です。
+既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、レビューがやり直されて解除されます。重大度を報告するレビュアー（LLMの `self` など）は `min_severity` で止めます。CodeRabbitの結果は重大度を解析しませんが、レビューの状態が `CHANGES_REQUESTED` なら止めます（`block_on: { change_requests: false }` で無効にできます）。それ以外の指摘では止めません。`block_on` は `escalate_on` とは独立です。
 
 ```yaml
 strategies:
@@ -113,6 +113,9 @@ model_input:
 一致したファイル（一致するパスからのリネーム、一致するパスへのリネームを含む）は、パスと行数を変更ファイルの一覧に残して「内容は送らない」と印を付けますが、パッチはトリアージにも `self` レビュアーにも送りません。除外したファイルがあるPRでは、LLMの判断だけで下げることはできなくなります（LLMの判断だけで下げるclassは一致しません。上げる提案は有効です）。変更ファイルがすべて対象のときは、`self` レビュアーはLLMを呼ばず、利用不可として代わりのレビュアーに任せます。PRのタイトルと説明は送られるので、除外したファイルの内容を貼らないでください。CodeRabbitなどの外部のレビュアーは、この設定の対象外です。
 
 ## リポジトリへの導入
+
+はじめての方は [docs/getting-started.md](docs/getting-started.md)（英語）の短いガイドから始めてください。
+最初はAPIキーのシークレットで試し、本格的に動かすときにOIDCへ移ります。
 
 ### 1. 設定ゼロ: ワークフローファイル1つ
 
@@ -134,7 +137,7 @@ jobs:
   orchestrate:
     runs-on: ubuntu-latest
     steps:
-      - uses: shm11C3/review-orchestrator@v0 # コミットSHAで固定する
+      - uses: shm11C3/review-orchestrator@v0 # @v0 は最新の v0.x.y に追従する。本番ではコミットSHAで固定する
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -193,6 +196,11 @@ $RO report --in replay.jsonl --policy .review-policy.yaml
 `explain` と `replay` は、GitHubに書き込まず、レビュアーも起動しません。トークンは
 `GITHUB_TOKEN` を使い、未設定なら `gh auth token` を使います。
 
+`report` は、記録されたステップからレビュアーごとの集計も出します。実行数と結果、指摘数と実行ごとの最大の
+重大度、`block_on` で止めた回数、レベルごとの `review-miss:candidate` の数、同じPRの同じheadで2つのレビュアーが
+完了したときの一致度です。`enforce` に上げるときや、レベルごとに安いモデルを選ぶときの根拠に使えます。判断ログに
+トークン使用量は記録されないため、コストの見積もりは出しません。
+
 ### 4. 自分の GitHub App を動かす
 
 Action では、Check run のボタンのクリックを受け取れず、フォークからのPRにレビューが付いたときの
@@ -212,6 +220,12 @@ PRを承認することもできます（`approval.bot`）。手順は [docs/sel
 ワークフローは `pull_request_target` を使うので、フォークからのPRでも動きます。これが安全なのは、
 PRの内容をチェックアウトも実行もしないからです。ポリシーは常にベースコミットから読むので、PRが
 自分を判定するルールを書き換えることはできません。
+
+そのため、ポリシーを変える前に開いたPRは、再実行しても古いポリシーで判定され続けます。
+`review-gate` の表には、使ったベースコミットとポリシーのハッシュが出ます。デフォルトブランチの
+ポリシーがそれと違うときは、その旨の注記も出ます。新しいポリシーを適用するには、PRのブランチを
+デフォルトブランチに追従（updateまたはrebase）してください。（注記のためのAPI呼び出しは1回で、
+失敗したときは黙って省きます。）
 
 ## 構成
 

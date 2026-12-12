@@ -90,6 +90,15 @@ export type LlmConfig = v.InferOutput<typeof llmConfig>;
  * Repository-specific guidance for triage. It shapes the model's judgment only: the
  * safety rules (raising always wins, lowering needs evidence or a stage) do not change.
  */
+const guidanceEntries = {
+  /** Extra guidance, inline. */
+  instructions: v.optional(nonEmpty),
+  /** Extra guidance from a file, read from the base branch like the policy. */
+  instructions_path: v.optional(
+    v.pipe(nonEmpty, v.regex(/^[^/]/, "must be relative to the repository root")),
+  ),
+};
+
 const triagePromptSchema = v.strictObject({
   /** Replaces the default description of individual levels. */
   levels: v.optional(
@@ -101,14 +110,28 @@ const triagePromptSchema = v.strictObject({
       L4: v.optional(nonEmpty),
     }),
   ),
-  /** Extra guidance, inline. */
-  instructions: v.optional(nonEmpty),
-  /** Extra guidance from a file, read from the base branch like the policy. */
-  instructions_path: v.optional(
-    v.pipe(nonEmpty, v.regex(/^[^/]/, "must be relative to the repository root")),
-  ),
+  ...guidanceEntries,
 });
 export type TriagePrompt = v.InferOutput<typeof triagePromptSchema>;
+
+/**
+ * Repository guidance for an LLM reviewer (adapter anthropic / openai-compatible /
+ * bedrock used as a reviewer). Same shape and rules as `triage.prompt` without `levels`.
+ */
+const reviewerPromptSchema = v.strictObject(guidanceEntries);
+export type ReviewerPrompt = v.InferOutput<typeof reviewerPromptSchema>;
+
+/** What a reviewer may see besides the diff. Off by default: it costs tokens. */
+const reviewerContextSchema = v.strictObject({
+  /** Include the post-change content of changed files, within `max_patch_chars`. */
+  full_files: v.optional(v.boolean(), false),
+});
+export type ReviewerContext = v.InferOutput<typeof reviewerContextSchema>;
+
+const reviewerExtras = {
+  prompt: v.optional(reviewerPromptSchema),
+  context: v.optional(reviewerContextSchema),
+};
 
 const triageConfig = v.variant("adapter", [
   v.strictObject({ ...openAiCompatibleConfig.entries, prompt: v.optional(triagePromptSchema) }),
@@ -118,9 +141,9 @@ const triageConfig = v.variant("adapter", [
 export type TriageConfig = v.InferOutput<typeof triageConfig>;
 
 const reviewerSchema = v.variant("adapter", [
-  openAiCompatibleConfig,
-  anthropicConfig,
-  bedrockConfig,
+  v.strictObject({ ...openAiCompatibleConfig.entries, ...reviewerExtras }),
+  v.strictObject({ ...anthropicConfig.entries, ...reviewerExtras }),
+  v.strictObject({ ...bedrockConfig.entries, ...reviewerExtras }),
   v.strictObject({
     adapter: v.literal("coderabbit"),
     trigger: v.optional(v.picklist(["comment", "label"]), "comment"),

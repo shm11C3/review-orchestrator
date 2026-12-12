@@ -81,25 +81,44 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
   const policySource = fileText === null ? "builtin" : "file";
   let loaded: LoadedPolicy = loadPolicy(fileText ?? BUILTIN_POLICY, opts.env);
 
-  // The triage instructions file is part of the policy: read from the same base commit,
-  // and folded into the policy hash so changing it recomputes decisions.
+  // Instruction files (triage and LLM reviewers) are part of the policy: read from the same
+  // base commit, and folded into the policy hash so changing one recomputes decisions.
+  const readInstructions = async (path: string, label: string): Promise<string> => {
+    const text = opts.readLocalFile
+      ? opts.readLocalFile(path)
+      : await gh.getFileText(repo, path, ctx.baseSha);
+    if (text === null) {
+      throw new PolicyError("policy failed validation", [
+        `${label}: ${path} does not exist${opts.readLocalFile ? "" : ` on the base branch (${ctx.baseSha.slice(0, 7)})`}`,
+      ]);
+    }
+    return text;
+  };
+  const baseHashInput = `${fileText}`;
+  let hashInput = baseHashInput;
   let triageInstructions: string | undefined;
   const instructionsPath = loaded.policy.triage?.prompt?.instructions_path;
   if (instructionsPath) {
-    const text = opts.readLocalFile
-      ? opts.readLocalFile(instructionsPath)
-      : await gh.getFileText(repo, instructionsPath, ctx.baseSha);
-    if (text === null) {
-      throw new PolicyError("policy failed validation", [
-        `triage.prompt.instructions_path: ${instructionsPath} does not exist${opts.readLocalFile ? "" : ` on the base branch (${ctx.baseSha.slice(0, 7)})`}`,
-      ]);
-    }
-    triageInstructions = text;
-    loaded = {
-      ...loaded,
-      hash: hashPolicyText(`${fileText}\u0000${instructionsPath}\u0000${text}`),
-    };
+    triageInstructions = await readInstructions(
+      instructionsPath,
+      "triage.prompt.instructions_path",
+    );
+    hashInput = `${hashInput}\u0000${instructionsPath}\u0000${triageInstructions}`;
   }
+  const reviewerInstructions: Record<string, string> = {};
+  const byPath = new Map<string, string>();
+  for (const [name, cfg] of Object.entries(loaded.policy.reviewers)) {
+    const path = "prompt" in cfg ? cfg.prompt?.instructions_path : undefined;
+    if (!path) continue;
+    let text = byPath.get(path);
+    if (text === undefined) {
+      text = await readInstructions(path, `reviewers.${name}.prompt.instructions_path`);
+      byPath.set(path, text);
+      hashInput = `${hashInput}\u0000${path}\u0000${text}`;
+    }
+    reviewerInstructions[name] = text;
+  }
+  if (hashInput !== baseHashInput) loaded = { ...loaded, hash: hashPolicyText(hashInput) };
 
   const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
   const previous = extractDecision(existing?.summary);
@@ -148,7 +167,8 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
     ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
   };
   const adapters =
-    opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log);
+    opts.adapters ??
+    buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log, reviewerInstructions);
   const updated = { ...(await progress(decision, run, adapters)), policySource } as Decision;
 
   if (opts.dryRun) return { decision: updated, reused: reuse };

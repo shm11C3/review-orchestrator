@@ -63,7 +63,7 @@ lower level is itself a reason to be more careful.`,
   return parts.join("\n\n");
 }
 
-function fence(tag: string, body: string): string {
+export function fence(tag: string, body: string): string {
   // Neutralise attempts to close the untrusted block from inside it.
   const safe = body.replaceAll(/<\/?untrusted[^>]*>/gi, "[tag removed]");
   return `<untrusted kind="${tag}">\n${safe}\n</untrusted>`;
@@ -76,7 +76,7 @@ export function buildTriagePrompt(
   rule: RuleResult,
   maxPatchChars: number,
   exclude: readonly string[] = [],
-): { user: string; truncated: boolean; withheld: number } {
+): { user: string; truncated: boolean; withheld: number; remaining: number } {
   const isWithheld = (f: ChangedFile) => pathsOf(f).some((p) => matchesAny(p, exclude));
   const fileList = ctx.files
     .map(
@@ -119,7 +119,7 @@ export function buildTriagePrompt(
   ]
     .filter(Boolean)
     .join("\n\n");
-  return { user, truncated, withheld };
+  return { user, truncated, withheld, remaining: budget };
 }
 
 /**

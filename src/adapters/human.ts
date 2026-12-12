@@ -16,7 +16,11 @@ export interface ButtonClick {
 }
 
 /** Rules whose changes must be approved by review or button, never by comment (§17.4). */
-const NO_COMMENT_APPROVAL_RULES = new Set(["policy-self", "triage-instructions"]);
+const NO_COMMENT_APPROVAL_RULES = new Set([
+  "policy-self",
+  "triage-instructions",
+  "reviewer-instructions",
+]);
 
 const COMMENT_PATTERN = /^\/review-orchestrator approve ([0-9a-f]{7,40})\s*$/im;
 

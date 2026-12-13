@@ -77427,6 +77427,11 @@ var CodeRabbitReviewer = class {
 	marker(headSha) {
 		return `<!-- ${CODERABBIT_TRIGGER_MARKER}:${headSha} -->`;
 	}
+	/** Our trigger-marker comments for the head commit, oldest (lowest id) first. */
+	async markerComments(run) {
+		const marker = this.marker(run.ctx.headSha);
+		return (await run.gh.listIssueComments(run.repo, run.ctx.number)).filter((c) => c.body.includes(marker)).flatMap((c) => c.id === void 0 ? [] : [{ id: c.id }]).toSorted((a, b) => a.id - b.id);
+	}
 	async trigger(run, _step) {
 		const { gh, repo, ctx } = run;
 		const now = run.now().toISOString();
@@ -77435,7 +77440,7 @@ var CodeRabbitReviewer = class {
 			triggeredAt: now,
 			note: "dry run: not triggered"
 		};
-		if ((await gh.listIssueComments(repo, ctx.number)).filter((c) => c.body.includes(this.marker(ctx.headSha))).length >= this.config.budget.max_per_head) return {
+		if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
 			state: "triggered",
 			triggeredAt: now,
 			note: "already triggered for this commit"
@@ -77447,11 +77452,31 @@ var CodeRabbitReviewer = class {
 				note: "superseded by a newer commit before triggering"
 			};
 			if (state === "wait") return { note: "waiting for more commits before triggering" };
+			if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
+				state: "triggered",
+				triggeredAt: now,
+				note: "already triggered for this commit"
+			};
+		}
+		const marker = this.marker(ctx.headSha);
+		const claimBody = this.config.trigger === "label" ? `Requested a CodeRabbit review with the \`${this.config.label}\` label for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}` : `@coderabbitai review\n\n${marker}`;
+		const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
+		if (!(await this.markerComments(run)).slice(0, this.config.budget.max_per_head).map((c) => c.id).includes(claimId)) {
+			try {
+				await gh.deleteIssueComment(repo, claimId);
+			} catch (e) {
+				run.log(`coderabbit ${this.id}: could not delete a duplicate trigger comment: ${e.message}`);
+			}
+			return {
+				state: "triggered",
+				triggeredAt: now,
+				note: "already triggered for this commit"
+			};
 		}
 		if (this.config.trigger === "label") {
 			await gh.removeLabel(repo, ctx.number, this.config.label);
 			await gh.addLabels(repo, ctx.number, [this.config.label]);
-		} else await gh.createIssueComment(repo, ctx.number, `@coderabbitai review\n\n${this.marker(ctx.headSha)}`);
+		}
 		return {
 			state: "triggered",
 			triggeredAt: run.now().toISOString()
@@ -88767,11 +88792,22 @@ var OctokitPort = class {
 		}));
 	}
 	async createIssueComment(r, number, body) {
-		await this.octokit.issues.createComment({
+		const { data } = await this.octokit.issues.createComment({
 			...r,
 			issue_number: number,
 			body
 		});
+		return data.id;
+	}
+	async deleteIssueComment(r, commentId) {
+		try {
+			await this.octokit.issues.deleteComment({
+				...r,
+				comment_id: commentId
+			});
+		} catch (e) {
+			if (!isNotFound(e)) throw e;
+		}
 	}
 	async updateIssueComment(r, commentId, body) {
 		await this.octokit.issues.updateComment({

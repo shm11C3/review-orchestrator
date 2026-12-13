@@ -173,7 +173,10 @@ export interface GitHubPort {
   listReviewThreadStates(r: RepoRef, number: number): Promise<ReviewThreadState[]>;
   countReviewComments(r: RepoRef, number: number, reviewId: number): Promise<number>;
   listIssueComments(r: RepoRef, number: number, since?: string): Promise<CommentInfo[]>;
-  createIssueComment(r: RepoRef, number: number, body: string): Promise<void>;
+  /** Posts a comment and returns its id (GitHub's ids only grow, so they order comments). */
+  createIssueComment(r: RepoRef, number: number, body: string): Promise<number>;
+  /** Deletes an issue comment; a comment that is already gone is not an error. */
+  deleteIssueComment(r: RepoRef, commentId: number): Promise<void>;
   /** Replaces the body of an issue comment. */
   updateIssueComment(r: RepoRef, commentId: number, body: string): Promise<void>;
   addLabels(r: RepoRef, number: number, labels: string[]): Promise<void>;

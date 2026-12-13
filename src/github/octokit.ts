@@ -375,8 +375,17 @@ export class OctokitPort implements GitHubPort {
     }));
   }
 
-  async createIssueComment(r: RepoRef, number: number, body: string): Promise<void> {
-    await this.octokit.issues.createComment({ ...r, issue_number: number, body });
+  async createIssueComment(r: RepoRef, number: number, body: string): Promise<number> {
+    const { data } = await this.octokit.issues.createComment({ ...r, issue_number: number, body });
+    return data.id;
+  }
+
+  async deleteIssueComment(r: RepoRef, commentId: number): Promise<void> {
+    try {
+      await this.octokit.issues.deleteComment({ ...r, comment_id: commentId });
+    } catch (e) {
+      if (!isNotFound(e)) throw e;
+    }
   }
 
   async updateIssueComment(r: RepoRef, commentId: number, body: string): Promise<void> {

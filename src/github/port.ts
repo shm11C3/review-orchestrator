@@ -46,6 +46,26 @@ export interface ReviewLineComment {
   body: string;
 }
 
+/** One reaction on a pull request review comment. */
+export interface ReactionInfo {
+  userLogin: string;
+  /** "User", "Bot", ... as GitHub reports it. */
+  userType: string;
+  /** GitHub's reaction content: "+1", "-1", "heart", ... */
+  content: string;
+}
+
+/** A review thread, identified by the id of its first comment. */
+export interface ReviewThreadInfo {
+  /** REST id of the thread's first comment (matches ReviewCommentRef.id). */
+  commentId: number;
+  isResolved: boolean;
+  /** The commented line changed in a later commit. */
+  isOutdated: boolean;
+  path: string;
+  line: number | null;
+}
+
 export interface CommentInfo {
   id?: number;
   /** GraphQL node id, needed to minimize the comment. */
@@ -102,6 +122,10 @@ export interface GitHubPort {
   updateReviewBody(r: RepoRef, number: number, reviewId: number, body: string): Promise<void>;
   /** Collapses a comment (issue comment or review comment) as outdated, by GraphQL node id. */
   minimizeOutdated(nodeId: string): Promise<void>;
+  /** Reactions on a pull request review comment (read-only; REST). */
+  listReviewCommentReactions(r: RepoRef, commentId: number): Promise<ReactionInfo[]>;
+  /** Resolved / outdated state of every review thread of a pull request (read-only; GraphQL). */
+  listReviewThreads(r: RepoRef, number: number): Promise<ReviewThreadInfo[]>;
   countReviewComments(r: RepoRef, number: number, reviewId: number): Promise<number>;
   listIssueComments(r: RepoRef, number: number, since?: string): Promise<CommentInfo[]>;
   createIssueComment(r: RepoRef, number: number, body: string): Promise<void>;

@@ -6,10 +6,12 @@ import type {
   CommentInfo,
   GitHubPort,
   PullInfo,
+  ReactionInfo,
   RepoRef,
   ReviewCommentRef,
   ReviewInfo,
   ReviewLineComment,
+  ReviewThreadInfo,
 } from "./port.js";
 
 /** GitHub caps the files endpoint at 3000 files. */
@@ -19,6 +21,26 @@ const MAX_SUMMARY = 65_000;
 
 function isNotFound(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as { status?: number }).status === 404;
+}
+
+interface ThreadsResponse {
+  errors?: { message: string }[];
+  data?: {
+    repository?: {
+      pullRequest?: {
+        reviewThreads: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: {
+            isResolved: boolean;
+            isOutdated: boolean;
+            path: string;
+            line: number | null;
+            comments: { nodes: { databaseId: number | null }[] };
+          }[];
+        };
+      };
+    };
+  };
 }
 
 export class OctokitPort implements GitHubPort {
@@ -147,6 +169,65 @@ export class OctokitPort implements GitHubPort {
     const errors = (data as { errors?: { message: string }[] }).errors;
     if (errors && errors.length > 0) {
       throw new Error(errors.map((e) => e.message).join("; "));
+    }
+  }
+
+  async listReviewCommentReactions(r: RepoRef, commentId: number): Promise<ReactionInfo[]> {
+    const raw = await this.octokit.paginate(
+      this.octokit.reactions.listForPullRequestReviewComment,
+      {
+        ...r,
+        comment_id: commentId,
+        per_page: 100,
+      },
+    );
+    return raw.map((x) => ({
+      userLogin: x.user?.login ?? "ghost",
+      userType: x.user?.type ?? "User",
+      content: x.content,
+    }));
+  }
+
+  async listReviewThreads(r: RepoRef, number: number): Promise<ReviewThreadInfo[]> {
+    const out: ReviewThreadInfo[] = [];
+    let after: string | null = null;
+    for (;;) {
+      const res: { data: ThreadsResponse } = await this.octokit.request("POST /graphql", {
+        query: `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              reviewThreads(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  isResolved
+                  isOutdated
+                  path
+                  line
+                  comments(first: 1) { nodes { databaseId } }
+                }
+              }
+            }
+          }
+        }`,
+        variables: { owner: r.owner, repo: r.repo, number, after },
+      });
+      const errors = res.data.errors;
+      if (errors && errors.length > 0) throw new Error(errors.map((e) => e.message).join("; "));
+      const threads = res.data.data?.repository?.pullRequest?.reviewThreads;
+      if (!threads) return out;
+      for (const t of threads.nodes) {
+        const id = t.comments.nodes[0]?.databaseId;
+        if (id === undefined || id === null) continue;
+        out.push({
+          commentId: id,
+          isResolved: t.isResolved,
+          isOutdated: t.isOutdated,
+          path: t.path,
+          line: t.line,
+        });
+      }
+      if (!threads.pageInfo.hasNextPage) return out;
+      after = threads.pageInfo.endCursor;
     }
   }
 

@@ -236,6 +236,15 @@ by level, and how often two reviewers that both completed on the same PR head ag
 it as evidence before moving to `enforce` or choosing a cheaper model for a level. It
 estimates no cost, because decisions do not record token usage.
 
+`replay` also reads the reactions on the `self` reviewer's inline comments, and `report`
+turns them into precision per reviewer and level. The convention, stated in the review
+footer: react 👍 if a finding was useful, 👎 if it was wrong or noise. Only the PR author's
+and collaborators' reactions count; bots are ignored. A finding is also "acted on" when its
+thread is resolved or the commented line changed in a later commit. `report` prints findings
+posted, useful, wrong, unlabelled, acted on and precision (useful / (useful + wrong), "–"
+without labels). Findings in a review body cannot be labelled, and older `replay` files
+without feedback still report.
+
 ### 4. Or run your own GitHub App
 
 The Action cannot receive clicks on check-run buttons or re-evaluate fork PRs when reviews

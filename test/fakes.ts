@@ -5,10 +5,12 @@ import type {
   CommentInfo,
   GitHubPort,
   PullInfo,
+  ReactionInfo,
   RepoRef,
   ReviewCommentRef,
   ReviewInfo,
   ReviewLineComment,
+  ReviewThreadInfo,
 } from "../src/github/port.js";
 import * as v from "valibot";
 import type { JsonRequest, LlmClient } from "../src/llm/client.js";
@@ -148,6 +150,16 @@ export class FakeGitHub implements GitHubPort {
   async minimizeOutdated(nodeId: string) {
     if (this.minimizeError) throw this.minimizeError;
     this.minimized.push(nodeId);
+  }
+  /** Reactions by review comment id, for listReviewCommentReactions. */
+  reactions = new Map<number, ReactionInfo[]>();
+  /** Review threads by pull request number, for listReviewThreads. */
+  threads = new Map<number, ReviewThreadInfo[]>();
+  async listReviewCommentReactions(_r: RepoRef, commentId: number) {
+    return this.reactions.get(commentId) ?? [];
+  }
+  async listReviewThreads(_r: RepoRef, number: number) {
+    return this.threads.get(number) ?? [];
   }
   async countReviewComments(_r: RepoRef, number: number, reviewId: number) {
     return this.pr(number).reviewComments[reviewId] ?? 0;

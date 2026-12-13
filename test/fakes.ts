@@ -1,4 +1,4 @@
-import type { ChangedFile, PullRequestContext } from "../src/core/types.js";
+import type { ChangedFile, PullRequestContext, TokenUsage } from "../src/core/types.js";
 import type {
   CheckRunInfo,
   CheckRunWrite,
@@ -331,9 +331,12 @@ export class FakeLlm implements LlmClient {
   readonly id = "fake";
   readonly model = "fake-model";
   calls: JsonRequest<unknown>[] = [];
+  /** Usage reported to `onUsage` on every call, also a failing one. */
+  usage: TokenUsage | undefined;
   constructor(private readonly responses: Record<string, unknown | Error>) {}
   async generateJson<T>(req: JsonRequest<T>): Promise<T> {
     this.calls.push(req as JsonRequest<unknown>);
+    if (this.usage) req.onUsage?.(this.usage);
     const r = this.responses[req.schemaName];
     if (r instanceof Error) throw r;
     if (r === undefined) throw new Error(`no fake response for ${req.schemaName}`);

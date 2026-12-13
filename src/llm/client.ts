@@ -1,5 +1,6 @@
 import { toJsonSchema } from "@valibot/to-json-schema";
 import type * as v from "valibot";
+import type { TokenUsage } from "../core/types.js";
 import type { LlmConfig } from "../policy/schema.js";
 
 export interface JsonRequest<T> {
@@ -9,6 +10,12 @@ export interface JsonRequest<T> {
   /** Hint used by providers that need a name for the schema. */
   schemaName: string;
   maxTokens?: number;
+  /**
+   * Called once per API call (per turn of a tool loop) with that call's usage, including a
+   * call that then fails (for example cut off at max_tokens). Not called when the provider
+   * returns no usage.
+   */
+  onUsage?: (usage: TokenUsage) => void;
 }
 
 /** A read-only tool the model may call while it works toward its JSON answer. */

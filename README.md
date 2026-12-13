@@ -365,8 +365,16 @@ $RO report --in replay.jsonl --policy .review-policy.yaml
 `report` also prints a per-reviewer section from the recorded steps: runs and outcomes,
 findings and the worst severity per run, `block_on` holds, `review-miss:candidate` counts
 by level, and how often two reviewers that both completed on the same PR head agree. Use
-it as evidence before moving to `enforce` or choosing a cheaper model for a level. It
-estimates no cost, because decisions do not record token usage.
+it as evidence before moving to `enforce` or choosing a cheaper model for a level.
+
+Reviews that use repository tools through the Anthropic API use automatic prompt caching
+(`cache_control`), so each turn of the tool loop reads the earlier turns' prompt from the
+cache. Single calls (triage, a review without tools) are not cached: a cache write costs
+more than plain input and would never be read. Amazon Bedrock does
+not send it: the installed SDK does not document the parameter there. Each triage and each
+review records its token usage (calls, input, cache read, cache write, output) in the check
+run and in the decision log, and `report` sums it per reviewer and level, with per-run
+averages. It shows tokens only and estimates no price, because prices change.
 
 `replay` also reads the reactions on the `self` reviewer's inline comments, and `report`
 turns them into precision per reviewer and level. The convention, stated in the review

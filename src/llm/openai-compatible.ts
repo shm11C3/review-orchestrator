@@ -20,6 +20,13 @@ const responseSchema = v.object({
     ),
     v.minLength(1),
   ),
+  usage: v.nullish(
+    v.object({
+      prompt_tokens: v.nullish(v.number()),
+      completion_tokens: v.nullish(v.number()),
+      prompt_tokens_details: v.nullish(v.object({ cached_tokens: v.nullish(v.number()) })),
+    }),
+  ),
 });
 
 /**
@@ -76,6 +83,18 @@ export class OpenAiCompatibleClient implements LlmClient {
     }
     const body = v.safeParse(responseSchema, await res.json());
     if (!body.success) throw new LlmError("unexpected response shape", "invalid_output");
+    const usage = body.output.usage;
+    if (usage) {
+      const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
+      // prompt_tokens includes the cached part; report the rest as plain input.
+      req.onUsage?.({
+        inputTokens: Math.max((usage.prompt_tokens ?? 0) - cached, 0),
+        outputTokens: usage.completion_tokens ?? 0,
+        cacheReadTokens: cached,
+        cacheWriteTokens: 0,
+        calls: 1,
+      });
+    }
     const choice = body.output.choices[0];
     if (choice?.finish_reason === "length") {
       throw new LlmError("model output was cut off", "invalid_output");

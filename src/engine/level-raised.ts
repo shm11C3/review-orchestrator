@@ -2,8 +2,8 @@ import { compareLevel } from "../core/levels.js";
 import type { Decision } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 
-/** Marks the one comment per pull request that explains a raised risk level. */
-export const RAISED_RISK_MARKER = "<!-- review-orchestrator:risk-raised -->";
+/** Marks the one comment per pull request that explains a raised level. */
+export const LEVEL_RAISED_MARKER = "<!-- review-orchestrator:level-raised -->";
 
 const MAX_REASONS = 6;
 const MAX_REASON_CHARS = 400;
@@ -28,10 +28,10 @@ export function triageRaised(d: Decision): boolean {
 }
 
 /**
- * The comment explaining why triage raised the risk level, or a short note that the
+ * The comment explaining why triage raised the level, or a short note that the
  * current head is no longer raised. Pure.
  */
-export function renderRaisedRisk(d: Decision): string {
+export function renderLevelRaised(d: Decision): string {
   const sha = d.headSha.slice(0, 7);
   if (!triageRaised(d)) {
     const final = d.resolution.finalLevel;
@@ -39,7 +39,7 @@ export function renderRaisedRisk(d: Decision): string {
       final === d.rule.level
         ? "the path rules' level"
         : `the path rules gave ${d.rule.level}, and the policy's downgrade rules set it to ${final}`;
-    return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
+    return `${LEVEL_RAISED_MARKER}\nReview level for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
   }
   const rules =
     d.rule.matched.length > 0 ? d.rule.matched.map((r) => `\`${r}\``).join(", ") : "none";
@@ -48,10 +48,10 @@ export function renderRaisedRisk(d: Decision): string {
     .map((r) => `- ${neutralize(r)}`)
     .filter((l) => l.length > 2);
   return [
-    RAISED_RISK_MARKER,
-    `#### Risk raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
+    LEVEL_RAISED_MARKER,
+    `#### Review level raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
     "",
-    `The path rules gave **${d.rule.level}** (matched: ${rules}). Triage judged the change riskier and raised it to **${d.triage.proposedLevel}**, which decides the reviewers and the gate for this commit.`,
+    `The path rules gave **${d.rule.level}** (matched: ${rules}). Triage judged that the change needs more review and raised it to **${d.triage.proposedLevel}**, which decides the reviewers and the gate for this commit.`,
     "",
     ...(reasons.length > 0
       ? ["Why (triage model output):", ...reasons]
@@ -60,11 +60,11 @@ export function renderRaisedRisk(d: Decision): string {
 }
 
 /**
- * Keeps one comment on the pull request that says why the risk level was raised: created
+ * Keeps one comment on the pull request that says why the level was raised: created
  * when triage first raises it, updated when the reasons or the head change, and turned into
  * a short "no longer raised" note when a later head is not raised. Best effort.
  */
-export async function syncRaisedRiskComment(
+export async function syncLevelRaisedComment(
   gh: GitHubPort,
   repo: RepoRef,
   number: number,
@@ -74,16 +74,16 @@ export async function syncRaisedRiskComment(
 ): Promise<void> {
   try {
     const existing = (await gh.listIssueComments(repo, number)).find(
-      (c) => c.body.startsWith(RAISED_RISK_MARKER) && (!botLogin || c.userLogin === botLogin),
+      (c) => c.body.startsWith(LEVEL_RAISED_MARKER) && (!botLogin || c.userLogin === botLogin),
     );
     if (!existing && !triageRaised(d)) return;
-    const body = renderRaisedRisk(d);
+    const body = renderLevelRaised(d);
     if (!existing) {
       await gh.createIssueComment(repo, number, body);
     } else if (existing.body !== body && existing.id !== undefined) {
       await gh.updateIssueComment(repo, existing.id, body);
     }
   } catch (e) {
-    log(`could not update the raised-risk comment: ${(e as Error).message}`);
+    log(`could not update the level-raised comment: ${(e as Error).message}`);
   }
 }

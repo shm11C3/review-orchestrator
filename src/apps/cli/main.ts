@@ -266,7 +266,7 @@ function initRepository(values: {
     `Detected: lockfiles ${found.lockfiles.join(", ") || "none"}; CodeRabbit ${found.coderabbit ? "yes" : "no"}; bots ${found.bots.join(", ") || "none"}`,
   );
   const steps = [
-    "Add rules to .review-policy.yaml where risk lives in this repository; the starter rules cover CI, release and signing files, lockfiles and docs. `init --suggest` drafts rules from recent merged PRs.",
+    "Add rules to .review-policy.yaml for the parts of this repository that need more review; the starter rules cover CI, release and signing files, lockfiles and docs. `init --suggest` drafts rules from recent merged PRs.",
   ];
   if (opts.triage !== "none" && values.triage === undefined) {
     steps.push(

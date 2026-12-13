@@ -7,7 +7,7 @@
 
 - 判断（Decision）は、`review-gate` のCheck runのsummaryに、base64でエンコードしたJSONとして埋め込む。LLMやPRの文章に含まれる `-->` などで、HTMLコメントが壊れないようにするため。
 - 同じ `head_sha` とポリシーのハッシュに対する判断は、Check runから読み戻して再利用する。これで、レビューのイベントのたびにトリアージをやり直さない。
-- ラベル（`risk:Lx`、`rv:class:*`、`review-miss*`）も状態として使う。自動降格は、検索APIでラベルを数えて判断する。
+- ラベル（`review:Lx`、`rv:class:*`、`review-miss*`）も状態として使う。自動降格は、検索APIでラベルを数えて判断する。
 - 人の承認（ボタンなど）も、判断の一部としてCheck runに残す。
 
 ## 検討した代替案

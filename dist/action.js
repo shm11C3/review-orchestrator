@@ -94013,7 +94013,7 @@ function buildTriagePrompt(ctx, rule, maxPatchChars, exclude = []) {
 }
 /**
 * Run LLM triage. Any failure returns ok=false with the rule level, so a broken or
-* manipulated triage can never lower the risk (design principle 3).
+* manipulated triage can never lower the review level (design principle 3).
 */
 async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclude = []) {
 	const fallback = (error, extra = {}) => ({
@@ -94614,10 +94614,14 @@ function renderSummary(d) {
 	const r = d.resolution;
 	const dg = r.downgrade;
 	const lines = [];
-	lines.push(`### Risk ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
+	lines.push(`### Review level ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
 	lines.push("");
+	if (d.levelMeaning) {
+		lines.push(`> ${esc(d.levelMeaning)}`);
+		lines.push("");
+	}
 	if (d.policySource === "builtin") {
-		lines.push("> No `.review-policy.yaml` on the base branch, so the built-in policy was used: risk labels only, nothing is gated. Run `review-orchestrator init` to create one.");
+		lines.push("> No `.review-policy.yaml` on the base branch, so the built-in policy was used: review level labels only, nothing is gated. Run `review-orchestrator init` to create one.");
 		lines.push("");
 	}
 	if (d.carriedFrom) lines.push(`> The change is unchanged since \`${d.carriedFrom.slice(0, 7)}\` (for example after a rebase), so its completed reviews carry over and were not run again.`, "");
@@ -101851,7 +101855,7 @@ const REVIEW_CONFIG_PATHS = [
 	"CODEOWNERS",
 	"docs/CODEOWNERS"
 ];
-const TRIAGE_PROMPT_EXAMPLE = `  # Tune how the model judges risk here (optional):
+const TRIAGE_PROMPT_EXAMPLE = `  # Tune how the model judges the review level here (optional):
   # prompt:
   #   levels:
   #     L3: "high; anything that touches billing."
@@ -101933,7 +101937,7 @@ function renderStarterPolicy(o) {
 # Levels: L0 trivial (CI only) · L1 low · L2 medium · L3 high · L4 critical.
 # Per file the strictest matching rule wins; files matching no rule get default_level.
 # The rules below work in any repository (CI, release and signing files, lockfiles, docs);
-# add rules for where risk lives in yours (init --suggest drafts them from recent PRs).
+# add rules for the parts of yours that need more review (init --suggest drafts them from recent PRs).
 version: 1
 
 # shadow: the check is always neutral, nothing is gated, and external reviewers keep
@@ -102195,7 +102199,7 @@ function auditLevel(rule, resolution) {
 
 // src/core/rules.ts
 /**
-* Path-based risk rules (spec §8). Per file, the strictest matching rule wins; a file
+* Path-based review-level rules (spec §8). Per file, the strictest matching rule wins; a file
 * with no matching rule gets `default_level`. The PR's level and floor are the maximum
 * over files, and `require_human` is OR-ed. A truncated file list is treated as
 * unknown changes, so it can never lower the result.
@@ -102541,6 +102545,7 @@ async function decide(opts) {
 		checkers,
 		resolution,
 		strategyLevel: resolution.finalLevel,
+		levelMeaning: policy.triage?.prompt?.levels?.[resolution.finalLevel] ?? DEFAULT_LEVEL_GUIDE[resolution.finalLevel],
 		steps,
 		gate: {
 			conclusion: "pending",
@@ -102807,9 +102812,9 @@ async function progress(decision, run, adapters) {
 	};
 }
 
-// src/engine/raised-risk.ts
-/** Marks the one comment per pull request that explains a raised risk level. */
-const RAISED_RISK_MARKER = "<!-- review-orchestrator:risk-raised -->";
+// src/engine/level-raised.ts
+/** Marks the one comment per pull request that explains a raised level. */
+const LEVEL_RAISED_MARKER = "<!-- review-orchestrator:level-raised -->";
 const MAX_REASONS = 6;
 const MAX_REASON_CHARS = 400;
 /**
@@ -102823,41 +102828,41 @@ function triageRaised(d) {
 	return d.triage.ok && compareLevel(d.triage.proposedLevel, d.rule.level) > 0;
 }
 /**
-* The comment explaining why triage raised the risk level, or a short note that the
+* The comment explaining why triage raised the level, or a short note that the
 * current head is no longer raised. Pure.
 */
-function renderRaisedRisk(d) {
+function renderLevelRaised(d) {
 	const sha = d.headSha.slice(0, 7);
 	if (!triageRaised(d)) {
 		const final = d.resolution.finalLevel;
 		const how = final === d.rule.level ? "the path rules' level" : `the path rules gave ${d.rule.level}, and the policy's downgrade rules set it to ${final}`;
-		return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
+		return `${LEVEL_RAISED_MARKER}\nReview level for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
 	}
 	const rules = d.rule.matched.length > 0 ? d.rule.matched.map((r) => `\`${r}\``).join(", ") : "none";
 	const reasons = d.triage.reasons.slice(0, MAX_REASONS).map((r) => `- ${neutralize(r)}`).filter((l) => l.length > 2);
 	return [
-		RAISED_RISK_MARKER,
-		`#### Risk raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
+		LEVEL_RAISED_MARKER,
+		`#### Review level raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
 		"",
-		`The path rules gave **${d.rule.level}** (matched: ${rules}). Triage judged the change riskier and raised it to **${d.triage.proposedLevel}**, which decides the reviewers and the gate for this commit.`,
+		`The path rules gave **${d.rule.level}** (matched: ${rules}). Triage judged that the change needs more review and raised it to **${d.triage.proposedLevel}**, which decides the reviewers and the gate for this commit.`,
 		"",
 		...reasons.length > 0 ? ["Why (triage model output):", ...reasons] : ["Triage gave no reasons."]
 	].join("\n");
 }
 /**
-* Keeps one comment on the pull request that says why the risk level was raised: created
+* Keeps one comment on the pull request that says why the level was raised: created
 * when triage first raises it, updated when the reasons or the head change, and turned into
 * a short "no longer raised" note when a later head is not raised. Best effort.
 */
-async function syncRaisedRiskComment(gh, repo, number, d, botLogin, log = () => {}) {
+async function syncLevelRaisedComment(gh, repo, number, d, botLogin, log = () => {}) {
 	try {
-		const existing = (await gh.listIssueComments(repo, number)).find((c) => c.body.startsWith("<!-- review-orchestrator:risk-raised -->") && (!botLogin || c.userLogin === botLogin));
+		const existing = (await gh.listIssueComments(repo, number)).find((c) => c.body.startsWith("<!-- review-orchestrator:level-raised -->") && (!botLogin || c.userLogin === botLogin));
 		if (!existing && !triageRaised(d)) return;
-		const body = renderRaisedRisk(d);
+		const body = renderLevelRaised(d);
 		if (!existing) await gh.createIssueComment(repo, number, body);
 		else if (existing.body !== body && existing.id !== void 0) await gh.updateIssueComment(repo, existing.id, body);
 	} catch (e) {
-		log(`could not update the raised-risk comment: ${e.message}`);
+		log(`could not update the level-raised comment: ${e.message}`);
 	}
 }
 
@@ -102892,7 +102897,7 @@ function botApprovalBody(decision) {
 	const verdicts = decision.steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.verdict).map((s) => `${s.reviewer}: ${s.verdict}`);
 	return [
 		BOT_REVIEW_MARKER,
-		`review-orchestrator: risk ${decision.resolution.finalLevel}, every requirement for this level is met.`,
+		`review-orchestrator: review level ${decision.resolution.finalLevel}, every requirement for this level is met.`,
 		"",
 		`- Reviews completed: ${reviewed.join(", ") || "none required"}`,
 		...verdicts.length > 0 ? [`- Verdicts: ${verdicts.join(", ")}`] : [],
@@ -102923,7 +102928,7 @@ async function syncBotApproval(gh, repo, decision, policy, botLogin, log = () =>
 	});
 }
 function labelsFor(decision) {
-	const labels = [`risk:${decision.resolution.finalLevel}`];
+	const labels = [`review:${decision.resolution.finalLevel}`];
 	const { className, reason } = decision.resolution.downgrade;
 	if (className && (reason === "shadow" || reason === "applied")) labels.push(`rv:class:${className}`);
 	if (decision.missCandidate) labels.push(MISS_CANDIDATE_LABEL);
@@ -102932,12 +102937,12 @@ function labelsFor(decision) {
 /** Write the decision as the `review-gate` check run and sync labels (spec §5 step 7). */
 async function publish(gh, repo, ctx, decision, opts) {
 	const wanted = labelsFor(decision);
-	const staleRisk = ctx.labels.filter((l) => LEVELS.some((lv) => l === `risk:${lv}`) && !wanted.includes(l));
-	for (const l of staleRisk) await gh.removeLabel(repo, ctx.number, l);
+	const staleReview = ctx.labels.filter((l) => LEVELS.some((lv) => l === `review:${lv}`) && !wanted.includes(l));
+	for (const l of staleReview) await gh.removeLabel(repo, ctx.number, l);
 	const already = new Set(ctx.labels);
 	const resolved = ctx.labels.includes("review-miss") || ctx.labels.includes("review-miss:rejected");
 	await gh.addLabels(repo, ctx.number, wanted.filter((l) => !already.has(l) && !(resolved && l === "review-miss:candidate")));
-	await syncRaisedRiskComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
+	await syncLevelRaisedComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
 	const g = decision.gate;
 	const completed = g.conclusion !== "pending";
 	const buttons = opts.buttonsAvailable ?? false;

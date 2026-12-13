@@ -46,7 +46,7 @@ export interface ReviewerQuality {
   mergedWhileRequestedChanges: number;
   /** Pull requests merged after this reviewer's verdict was approve. */
   mergedAfterApproval: number;
-  /** review-miss:candidate decisions, by the risk level the reviewer ran at. */
+  /** review-miss:candidate decisions, by the review level the reviewer ran at. */
   candidatesByLevel: Record<Level, number>;
   /** Inline findings by the level the reviewer ran at; empty without recorded feedback. */
   feedbackByLevel: Record<Level, FindingTally>;

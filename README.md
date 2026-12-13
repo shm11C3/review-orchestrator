@@ -8,7 +8,7 @@ A vendor-neutral control plane for code review. It decides, per pull request, **
 needs to review it**: nobody (CI only), a cheap LLM reviewer, an external review service
 such as CodeRabbit, a maintainer, or a combination. It then gates the merge on that plan.
 
-It does not try to be a better reviewer. It spends review capacity where the risk is,
+It does not try to be a better reviewer. It spends review capacity where review is needed,
 and it measures whether it can safely hand more of that decision to AI.
 
 - Spec (Japanese): [docs/mvp-spec.md](docs/mvp-spec.md)
@@ -16,6 +16,13 @@ and it measures whether it can safely hand more of that decision to AI.
 - Example policy and workflow for a fictional project: [examples/acme-bookmarks](examples/acme-bookmarks)
 
 ## How a decision is made
+
+The orchestrator gives every pull request a **review level**, L0 to L4: how much review it
+gets. L0 is CI only and L4 is the most review the policy asks for. Each repository decides
+what the levels mean. They can follow risk, or how much design judgment a change carries.
+The policy maps each level to a strategy (who reviews), labels the pull request
+`review:L0`–`review:L4`, and the `review-gate` check run shows the level with its meaning
+(`triage.prompt.levels`, or the built-in descriptions).
 
 ```mermaid
 flowchart TD
@@ -38,7 +45,7 @@ flowchart TD
 
 The rule that holds this together:
 
-**The LLM may raise the risk freely. It may lower it only with evidence that does not
+**The LLM may raise the review level freely. It may lower it only with evidence that does not
 depend on the LLM, or with a track record.**
 
 A downgrade is applied only when all of these hold:
@@ -70,14 +77,14 @@ together with `rv:class:<name>` demotes that class one stage, but never below `s
 Failures fail toward the rules, never toward "skip": a broken triage call, invalid output,
 or an error while counting misses keeps the rule level.
 
-### Tuning how the LLM judges risk
+### Tuning how the LLM judges the review level
 
 When triage raises the level above the path rules, the orchestrator keeps one comment on the
 pull request saying so: the rule level, the new level and the model's reasons (mentions and
 markup neutralized). It is updated in place on new commits and becomes a short note when a
 later commit is no longer raised.
 
-Each repository can change how the model judges risk with `triage.prompt`:
+Each repository can change how the model judges the review level with `triage.prompt`:
 
 ```yaml
 triage:
@@ -97,10 +104,9 @@ PR author is never instructions, and the output format is fixed. So guidance cha
 model's judgment, but it cannot make a downgrade apply. The instructions file is read from
 the base branch, is part of the policy hash, and any PR that changes it is treated as L4.
 
-### Who must approve is separate from the level
+### Who must approve is separate from the review level
 
-A level says how much review a change needs. You can define levels by risk, or by how much
-design judgment a change carries. Who must approve is a separate setting: `require_human`
+The review level says how much review a change needs. Who must approve is a separate setting: `require_human`
 on a rule, on a strategy, or from triage.
 
 Set `triage.require_human: true` to let triage ask for a maintainer. The model then returns
@@ -199,7 +205,7 @@ with an API key secret, then move to OIDC when you run it for real.
 ### 1. Zero config: one workflow file
 
 Add a workflow that uses the action. With no policy file in the repository, a built-in
-policy runs in shadow mode: every PR gets a `risk:L0`–`risk:L4` label and a neutral
+policy runs in shadow mode: every PR gets a `review:L0`–`review:L4` label and a neutral
 `review-gate` check explaining why. Nothing is gated and no LLM is called.
 
 ```yaml

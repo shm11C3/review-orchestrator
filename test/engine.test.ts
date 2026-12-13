@@ -76,7 +76,7 @@ describe("handlePullRequest (enforce mode)", () => {
     expect(first.decision.gate.conclusion).toBe("pending");
     expect(pr.comments.filter((c) => c.body.startsWith("@coderabbitai review"))).toHaveLength(1);
     expect(gh.checkRuns[0]?.status).toBe("in_progress");
-    expect(pr.pull.labels).toContain("risk:L3");
+    expect(pr.pull.labels).toContain("review:L3");
 
     // CodeRabbit posts its review; the review event re-runs the action.
     pr.reviews.push({
@@ -184,7 +184,7 @@ describe("handlePullRequest (enforce mode)", () => {
     expect(r.decision).toMatchObject({ policySource: "builtin", mode: "shadow" });
     expect(r.decision.resolution.finalLevel).toBe("L4");
     expect(r.decision.gate.conclusion).toBe("neutral");
-    expect(pr.pull.labels).toContain("risk:L4");
+    expect(pr.pull.labels).toContain("review:L4");
     expect(gh.checkRuns[0]?.summary).toContain("built-in policy");
   });
 
@@ -220,7 +220,7 @@ describe("handlePullRequest (shadow mode)", () => {
     });
     expect(r.decision.gate.conclusion).toBe("neutral");
     expect(pr.comments).toHaveLength(0);
-    expect(pr.pull.labels).toEqual(expect.arrayContaining(["risk:L3", "rv:class:llm-judgment"]));
+    expect(pr.pull.labels).toEqual(expect.arrayContaining(["review:L3", "rv:class:llm-judgment"]));
     expect(gh.checkRuns[0]).toMatchObject({ status: "completed", conclusion: "neutral" });
 
     // CodeRabbit's own auto review arrives with findings: the shadow downgrade becomes a

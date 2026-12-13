@@ -173,7 +173,7 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
   if (fileText === null && !opts.builtinPolicyWhenMissing) {
     throw new NoPolicyError(policyPath, ctx.baseSha);
   }
-  // Without a policy file, a built-in shadow policy labels risk and gates nothing.
+  // Without a policy file, a built-in shadow policy labels the review level and gates nothing.
   const policySource = fileText === null ? "builtin" : "file";
   let loaded: LoadedPolicy = loadPolicy(fileText ?? BUILTIN_POLICY, opts.env);
 

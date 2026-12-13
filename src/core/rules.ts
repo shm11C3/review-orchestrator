@@ -4,7 +4,7 @@ import { type Level, maxLevel } from "./levels.js";
 import type { PullRequestContext, RuleResult } from "./types.js";
 
 /**
- * Path-based risk rules (spec §8). Per file, the strictest matching rule wins; a file
+ * Path-based review-level rules (spec §8). Per file, the strictest matching rule wins; a file
  * with no matching rule gets `default_level`. The PR's level and floor are the maximum
  * over files, and `require_human` is OR-ed. A truncated file list is treated as
  * unknown changes, so it can never lower the result.

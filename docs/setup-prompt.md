@@ -8,7 +8,7 @@ running in a checkout of the repository to set up. It follows the same steps as
 
 ```text
 Set up review-orchestrator in this repository. It routes each pull request to the right
-reviewers by risk (L0 trivial … L4 critical) and posts a `review-gate` check.
+reviewers by review level (L0 trivial … L4 critical) and posts a `review-gate` check.
 
 The CLI is: npx -y github:shm11C3/review-orchestrator
 
@@ -21,7 +21,7 @@ The CLI is: npx -y github:shm11C3/review-orchestrator
 2. Run: <cli> init --triage <choice> --self <choice> --maintainer <login>
 3. Run `<cli> init --suggest` (read-only; it prints a draft `rules:` block with evidence and
    writes nothing), look at the top-level directories and edit `rules:` in .review-policy.yaml so the
-   levels match where risk lives:
+   levels match where review matters:
    L0 docs; L1 UI/styles; L2 ordinary code (default); L3 core logic, persistence,
    migrations, concurrency (floor L2 or L3); L4 auth, permissions, release, CI,
    infrastructure (floor L4, require_human: true).

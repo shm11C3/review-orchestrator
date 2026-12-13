@@ -154,10 +154,19 @@ const reviewerExtras = {
   tools: v.optional(reviewerToolsSchema),
 };
 
+const triageExtras = {
+  prompt: v.optional(triagePromptSchema),
+  /**
+   * Let triage ask for a maintainer whatever the level (`requires_maintainer`). It can only
+   * add a maintainer, never remove one a rule or strategy requires.
+   */
+  require_human: v.optional(v.boolean(), false),
+};
+
 const triageConfig = v.variant("adapter", [
-  v.strictObject({ ...openAiCompatibleConfig.entries, prompt: v.optional(triagePromptSchema) }),
-  v.strictObject({ ...anthropicConfig.entries, prompt: v.optional(triagePromptSchema) }),
-  v.strictObject({ ...bedrockConfig.entries, prompt: v.optional(triagePromptSchema) }),
+  v.strictObject({ ...openAiCompatibleConfig.entries, ...triageExtras }),
+  v.strictObject({ ...anthropicConfig.entries, ...triageExtras }),
+  v.strictObject({ ...bedrockConfig.entries, ...triageExtras }),
 ]);
 export type TriageConfig = v.InferOutput<typeof triageConfig>;
 
@@ -281,7 +290,8 @@ function crossFieldIssues(p: PolicyShape): string[] {
   const hasHuman = Object.values(p.reviewers).some((r) => r.adapter === "human");
   const needsHuman =
     p.rules.some((r) => r.require_human) ||
-    Object.values(p.strategies).some((s) => s?.require_human);
+    Object.values(p.strategies).some((s) => s?.require_human) ||
+    p.triage?.require_human === true;
   // With `merge` the human is whoever merges, so no maintainer list is needed.
   if (needsHuman && !hasHuman && !p.approval.human.includes("merge")) {
     issues.push(

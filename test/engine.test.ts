@@ -26,7 +26,7 @@ function setup(
   const gh = new FakeGitHub();
   gh.files.set("base:.review-policy.yaml", policyYaml);
   const triage = new FakeLlm({
-    triage: { proposed_level: "L3", reasons: ["api"], confidence: 0.9 },
+    triage: { proposed_level: "L3", reasons: ["api"], confidence: 0.9, requires_maintainer: false },
   });
   const review = new FakeLlm({
     review: {

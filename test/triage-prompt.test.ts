@@ -58,7 +58,7 @@ function setup(prompt: string) {
   const gh = new FakeGitHub();
   gh.files.set("base:.review-policy.yaml", withPrompt(prompt));
   const triage = new FakeLlm({
-    triage: { proposed_level: "L2", reasons: [], confidence: 0.5 },
+    triage: { proposed_level: "L2", reasons: [], confidence: 0.5, requires_maintainer: false },
   });
   gh.addPr(1, [file("src/lib/x.ts")]);
   const run = () =>

@@ -51,7 +51,14 @@ describe("BedrockClient tool loop", () => {
         ...message("", "tool_use"),
         content: [{ type: "tool_use", id: "tu_1", name: "read_file", input: { path: "a.ts" } }],
       },
-      message(JSON.stringify({ proposed_level: "L1", reasons: [], confidence: 0.5 })),
+      message(
+        JSON.stringify({
+          proposed_level: "L1",
+          reasons: [],
+          confidence: 0.5,
+          requires_maintainer: false,
+        }),
+      ),
     ];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       bodies.push(JSON.parse(await new Request(input, init).text()));
@@ -67,7 +74,12 @@ describe("BedrockClient tool loop", () => {
       { read_file: async () => ({ text: "file text" }) },
       { maxTurns: 4 },
     );
-    expect(out).toEqual({ proposed_level: "L1", reasons: [], confidence: 0.5 });
+    expect(out).toEqual({
+      proposed_level: "L1",
+      reasons: [],
+      confidence: 0.5,
+      requires_maintainer: false,
+    });
     expect(bodies).toHaveLength(2);
     for (const b of bodies) {
       expect(b).toMatchObject({
@@ -94,7 +106,14 @@ describe("BedrockClient", () => {
 
   it("signs a structured-output Messages request to bedrock-mantle with the OIDC credentials", async () => {
     const { calls, fetchImpl } = fakeBedrock(
-      message(JSON.stringify({ proposed_level: "L2", reasons: ["x"], confidence: 0.5 })),
+      message(
+        JSON.stringify({
+          proposed_level: "L2",
+          reasons: ["x"],
+          confidence: 0.5,
+          requires_maintainer: false,
+        }),
+      ),
     );
     const client = new BedrockClient(config, { ...KEYS, AWS_REGION: "us-east-1" }, fetchImpl);
     const out = await client.generateJson({
@@ -103,7 +122,12 @@ describe("BedrockClient", () => {
       schema: triageOutputSchema,
       schemaName: "triage",
     });
-    expect(out).toEqual({ proposed_level: "L2", reasons: ["x"], confidence: 0.5 });
+    expect(out).toEqual({
+      proposed_level: "L2",
+      reasons: ["x"],
+      confidence: 0.5,
+      requires_maintainer: false,
+    });
     expect(calls[0]?.url).toBe("https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages");
     expect(calls[0]?.headers.get("authorization")).toMatch(
       /^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\//,
@@ -117,7 +141,14 @@ describe("BedrockClient", () => {
 
   it("prefers a Bedrock API key (bearer token) when one is set", async () => {
     const { calls, fetchImpl } = fakeBedrock(
-      message(JSON.stringify({ proposed_level: "L1", reasons: [], confidence: 1 })),
+      message(
+        JSON.stringify({
+          proposed_level: "L1",
+          reasons: [],
+          confidence: 1,
+          requires_maintainer: false,
+        }),
+      ),
     );
     const client = new BedrockClient(
       { ...config, region: "eu-west-1" },

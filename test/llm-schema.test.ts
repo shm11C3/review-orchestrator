@@ -12,10 +12,11 @@ describe("outputJsonSchema", () => {
         proposed_level: { type: "string" },
         reasons: { type: "array", items: { type: "string" } },
         confidence: { type: "number" },
+        requires_maintainer: { type: "boolean" },
       },
     });
     expect(new Set(schema.required as string[])).toEqual(
-      new Set(["proposed_level", "reasons", "confidence"]),
+      new Set(["proposed_level", "reasons", "confidence", "requires_maintainer"]),
     );
   });
 });

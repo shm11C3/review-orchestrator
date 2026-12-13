@@ -97,6 +97,26 @@ PR author is never instructions, and the output format is fixed. So guidance cha
 model's judgment, but it cannot make a downgrade apply. The instructions file is read from
 the base branch, is part of the policy hash, and any PR that changes it is treated as L4.
 
+### Who must approve is separate from the level
+
+A level says how much review a change needs. You can define levels by risk, or by how much
+design judgment a change carries. Who must approve is a separate setting: `require_human`
+on a rule, on a strategy, or from triage.
+
+Set `triage.require_human: true` to let triage ask for a maintainer. The model then returns
+`requires_maintainer` for changes that need a maintainer's judgment whatever their level,
+for example unsafe code or FFI in a file no path rule covers. The flag can only add a
+maintainer. It never removes one that a rule or strategy requires, and a failed triage never
+sets it. It needs a reviewer with `adapter: human`, like any `require_human`. The check run
+shows "Maintainer required by triage" with the triage reasons.
+
+```yaml
+triage:
+  adapter: openai-compatible
+  # ...
+  require_human: true
+```
+
 ### Claude decides, a maintainer merges
 
 The `self` reviewer also returns a verdict, `approve` or `request_changes`, with a short reason, shown at the top of its review. A verdict that is not exactly `approve` counts as `request_changes`. Once the required reviews are done, the gate is `action_required` (neutral in shadow mode) if any of them requested changes; in a cascade every completed step counts. Reviewers without a verdict (CodeRabbit) are not held by this, and `block_on` keeps working beside it. `approval.bot: when_gate_passes` approves when the gate passes, so the bot approval follows Claude's verdict.

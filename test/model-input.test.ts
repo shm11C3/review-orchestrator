@@ -78,7 +78,9 @@ describe("runTriage: withheld files", () => {
   const ctx = prContext([file("docs/specs/sensors/a.md", { patch: `+${SECRET}` })]);
 
   it("sends no withheld content to the model and records the count", async () => {
-    const llm = new FakeLlm({ triage: { proposed_level: "L2", reasons: [], confidence: 1 } });
+    const llm = new FakeLlm({
+      triage: { proposed_level: "L2", reasons: [], confidence: 1, requires_maintainer: false },
+    });
     const t = await runTriage(llm, ctx, rule(ctx), 10_000, {}, EXCLUDE);
     expect(llm.calls[0]?.user).not.toContain(SECRET);
     expect(t.withheldFiles).toBe(1);
@@ -97,7 +99,9 @@ describe("runTriage: withheld files", () => {
   });
 
   it("omits the count when nothing was withheld", async () => {
-    const llm = new FakeLlm({ triage: { proposed_level: "L2", reasons: [], confidence: 1 } });
+    const llm = new FakeLlm({
+      triage: { proposed_level: "L2", reasons: [], confidence: 1, requires_maintainer: false },
+    });
     const t = await runTriage(llm, ctx, rule(ctx), 10_000);
     expect(t).not.toHaveProperty("withheldFiles");
   });

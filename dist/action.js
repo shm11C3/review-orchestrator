@@ -93593,6 +93593,14 @@ const collapse = (s) => s.replace(/\s+/g, " ").trim();
 function patchWithoutMarkers(patch) {
 	return patch.split("\n").filter((l) => !l.startsWith("@@") && !l.startsWith("\\")).map((l) => l.slice(1)).join("\n");
 }
+/**
+* One side of a patch: the code before (`-` and context lines) or after (`+` and context
+* lines) the change, so a quote spanning a replacement matches the version it came from.
+*/
+function patchSide(patch, side) {
+	const drop = side === "old" ? "+" : "-";
+	return patch.split("\n").filter((l) => !l.startsWith("@@") && !l.startsWith("\\") && !l.startsWith(drop)).map((l) => l.slice(1)).join("\n");
+}
 /** Evidence as quoted from a diff may keep the `+`/`-` markers; try it with and without. */
 function evidenceVariants(evidence) {
 	const plain = collapse(evidence);
@@ -93625,7 +93633,7 @@ function evidenceIsPresent(f, files, read, withheld) {
 	for (const path of /* @__PURE__ */ new Set([f.path, ...f.evidencePath ? [f.evidencePath] : []])) {
 		if (withheld.has(path)) continue;
 		const patch = patchOf(files, path);
-		if (patch) sources.push(collapse(patch), collapse(patchWithoutMarkers(patch)));
+		if (patch) sources.push(collapse(patch), collapse(patchWithoutMarkers(patch)), collapse(patchSide(patch, "old")), collapse(patchSide(patch, "new")));
 		for (const t of read.get(path)) sources.push(collapse(t));
 	}
 	return variants.some((e) => sources.some((s) => s.includes(e)));
@@ -94037,10 +94045,12 @@ var SelfReviewer = class {
 		let { user } = prompt;
 		const truncated = prompt.truncated;
 		let contextOmitted = false;
+		const contextTexts = /* @__PURE__ */ new Map();
 		if (this.options.fullFiles) {
 			const context = await this.fileContext(run, prompt.remaining);
 			if (context.text) user = `${user}\n\n${context.text}`;
 			contextOmitted = context.truncated;
+			for (const [path, text] of context.shown) contextTexts.set(path, [text]);
 		}
 		const notes = [
 			...truncated ? ["diff truncated for review"] : [],
@@ -94065,7 +94075,7 @@ var SelfReviewer = class {
 				evidence: f.evidence,
 				...f.evidence_path ? { evidencePath: f.evidence_path } : {}
 			}));
-			const { kept: findings, dropped } = filterFindings(reported, run.ctx.files, repoTools?.readTexts ?? { get: () => [] }, new Set(withheldPaths));
+			const { kept: findings, dropped } = filterFindings(reported, run.ctx.files, { get: (path) => [...contextTexts.get(path) ?? [], ...repoTools?.readTexts.get(path) ?? []] }, new Set(withheldPaths));
 			if (repoTools) {
 				const u = repoTools.usage();
 				notes.push(`repository tools: ${u.calls} call(s), ${Math.ceil(u.bytes / 1e3)} KB${u.exhausted ? ", budget used up" : ""}`);
@@ -94119,6 +94129,7 @@ var SelfReviewer = class {
 	*/
 	async fileContext(run, budget) {
 		const blocks = [];
+		const shown = /* @__PURE__ */ new Map();
 		let truncated = false;
 		let fetched = 0;
 		for (const f of run.ctx.files) {
@@ -94145,10 +94156,12 @@ var SelfReviewer = class {
 			}
 			budget -= chunk.length;
 			blocks.push(fence("file", chunk));
+			shown.set(f.path, content);
 		}
 		return {
 			text: blocks.length > 0 ? `Full content of changed files after this change (context only):\n\n${blocks.join("\n\n")}` : "",
-			truncated
+			truncated,
+			shown
 		};
 	}
 	async publish(run, summary, findings, withheldPaths, verdict) {

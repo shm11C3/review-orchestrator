@@ -40,6 +40,20 @@ describe("filterFindings", () => {
     }
   });
 
+  // Protects: a multi-line quote that spans a replacement matches the version it came
+  // from (new side or old side), so legitimate evidence is not lost.
+  it("matches a multi-line quote against each side of a replacement", () => {
+    const patch = "@@ -1,3 +1,3 @@\n function f() {\n-return safe();\n+return unsafe();\n }";
+    const fs = [file("src/f.ts", { patch })];
+    for (const evidence of [
+      "function f() {\nreturn unsafe();\n}",
+      "function f() {\nreturn safe();\n}",
+    ]) {
+      const r = filterFindings([finding({ path: "src/f.ts", evidence })], fs, none);
+      expect(r.kept).toHaveLength(1);
+    }
+  });
+
   // Protects: no evidence, no comment (the evaluation's guesses had none to give).
   it("drops a finding with empty, whitespace-only or too short evidence", () => {
     const r = filterFindings(
@@ -189,6 +203,23 @@ describe("SelfReviewer: verified findings", () => {
     expect(body).toContain("real");
     expect(body).not.toContain("no quote");
     expect(body).not.toContain("wrong quote");
+  });
+
+  // Protects: full-file context the model was shown is evidence, like text read with tools.
+  it("accepts evidence quoted from supplied full-file context", async () => {
+    const { gh, rc } = run();
+    rc.ctx.files = rc.ctx.files.map((f) => ({ ...f, blobSha: "blob-a" }));
+    gh.blobs.set("blob-a", "const LIMIT = 10;\nlet total = a.plus(b);\n");
+    const llm = new FakeLlm({
+      review: {
+        summary: "s",
+        verdict: "request_changes",
+        verdict_reason: "overflow",
+        findings: [wire({ title: "limit ignored", evidence: "const LIMIT = 10;" })],
+      },
+    });
+    const step = await new SelfReviewer("self", llm, 50_000, [], { fullFiles: true }).trigger(rc);
+    expect(step).toMatchObject({ state: "completed", findingsCount: 1 });
   });
 
   // Protects: ADR 0017: the verdict is the model's, not recomputed from what survived.

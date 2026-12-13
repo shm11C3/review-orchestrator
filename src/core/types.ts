@@ -127,7 +127,7 @@ export interface Resolution {
 
 export type ReviewVerdict = "approve" | "request_changes";
 
-export type StepRole = "primary" | "cascade" | "fallback" | "audit";
+export type StepRole = "primary" | "cascade" | "fallback" | "audit" | "sample";
 export type StepState =
   | "planned"
   | "triggered"
@@ -155,6 +155,11 @@ export interface ReviewStep {
   verdict?: ReviewVerdict;
   /** Short reason the reviewer gave for its verdict. Model output: untrusted text. */
   verdictReason?: string;
+  /**
+   * A cascade or fallback step whose reviewer also has a sample step: it follows that step
+   * instead of starting the reviewer a second time. It is not an independent review.
+   */
+  viaSample?: boolean;
   /** Observed only: the service runs on its own (shadow mode) and was not triggered. */
   passive?: boolean;
   note?: string;
@@ -227,6 +232,8 @@ export interface Decision {
   /** Meaning of the final level as the policy described it (`triage.prompt.levels`, else the built-in guide); display only. */
   levelMeaning?: string;
   steps: ReviewStep[];
+  /** Set when this pull request was picked for a sampled second review (`sample`). */
+  sampled?: { reviewers: string[]; rate: number };
   gate: GateState;
   missCandidate: boolean;
   /** Set by the `closed` (merged) event; never by a review run. */

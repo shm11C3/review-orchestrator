@@ -94647,6 +94647,10 @@ function renderSummary(d) {
 		}
 		lines.push("");
 	}
+	if (d.sampled) {
+		const names = d.sampled.reviewers.map(esc).join(", ");
+		lines.push(`Sampled for a second review by ${names} (${Math.round(d.sampled.rate * 1e3) / 10}% of ${d.strategyLevel} pull requests).`, "");
+	}
 	if (d.triage.ok && d.triage.requiresMaintainer) lines.push(`${TRIAGE_MAINTAINER_NOTE} The reasons below are the model's.`, "");
 	if (d.triage.ok && d.triage.reasons.length) {
 		lines.push("<details><summary>Triage reasons (model output)</summary>");
@@ -101450,6 +101454,15 @@ const blockOn = optional(strictObject({
 	min_severity: optional(severity, "high"),
 	change_requests: optional(boolean(), true)
 }));
+/**
+* A sampled second review: on a deterministic share of pull requests at the level (the same
+* PR always gets the same answer), these reviewers also review, so two reviewers can be
+* compared. The gate waits for them; one that is unavailable never blocks.
+*/
+const sampleSchema = optional(strictObject({
+	reviewers: pipe(array(nonEmpty$1), minLength(1)),
+	rate: pipe(number(), minValue(0), maxValue(1))
+}));
 const strategySchema = variant("type", [
 	strictObject({
 		type: literal("skip"),
@@ -101459,6 +101472,7 @@ const strategySchema = variant("type", [
 		type: literal("review"),
 		reviewers: pipe(array(string()), minLength(1)),
 		fallback: optional(string()),
+		sample: sampleSchema,
 		block_on: blockOn,
 		require_human: optional(boolean(), false)
 	}),
@@ -101467,6 +101481,7 @@ const strategySchema = variant("type", [
 		reviewers: pipe(array(string()), minLength(2)),
 		escalate_on: optional(strictObject({ min_severity: optional(severity, "high") }), () => ({ min_severity: "high" })),
 		fallback: optional(string()),
+		sample: sampleSchema,
 		block_on: blockOn,
 		require_human: optional(boolean(), false)
 	})
@@ -101694,6 +101709,14 @@ function crossFieldIssues(p) {
 	for (const [l, s] of Object.entries(p.strategies)) {
 		if (!s || s.type === "skip") continue;
 		for (const r of [...s.reviewers, ...s.fallback ? [s.fallback] : []]) if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
+	}
+	for (const [l, s] of Object.entries(p.strategies)) {
+		if (!s || s.type === "skip" || !s.sample) continue;
+		for (const r of s.sample.reviewers) {
+			const cfg = p.reviewers[r];
+			if (!cfg) issues.push(`strategies.${l}.sample: unknown reviewer "${r}"`);
+			else if (cfg.adapter === "human") issues.push(`strategies.${l}.sample: reviewer "${r}" is a human reviewer`);
+		}
 	}
 	const hasHuman = Object.values(p.reviewers).some((r) => r.adapter === "human");
 	if ((p.rules.some((r) => r.require_human) || Object.values(p.strategies).some((s) => s?.require_human) || p.triage?.require_human === true) && !hasHuman && !p.approval.human.includes("merge")) issues.push("reviewers: require_human is used but no reviewer with adapter: human is configured");
@@ -102276,10 +102299,25 @@ function step(reviewer, role) {
 	};
 }
 /**
+* The sampled second review for this pull request, or null. The choice depends on the
+* repository, the pull request number and the level only, so every head commit of a pull
+* request gets the same answer.
+*/
+function sampleFor(policy, level, key) {
+	const s = strategyFor(policy, level);
+	if (!key || s.type === "skip" || !s.sample) return null;
+	const { reviewers, rate } = s.sample;
+	if (!(deterministicUnit(key.repo, String(key.pr), level, "sample") < rate)) return null;
+	return {
+		reviewers: [...reviewers],
+		rate
+	};
+}
+/**
 * Initial review steps for a strategy. Cascade and fallback steps start dormant and are
 * only triggered by `advance`. Audit steps run the strategy of the pre-downgrade level.
 */
-function planSteps(policy, level, auditLevel) {
+function planSteps(policy, level, auditLevel, sampleKey) {
 	const s = strategyFor(policy, level);
 	const steps = [];
 	if (s.type === "review") for (const r of s.reviewers) steps.push(step(r, "primary"));
@@ -102287,6 +102325,11 @@ function planSteps(policy, level, auditLevel) {
 		steps.push(step(r, i === 0 ? "primary" : "cascade"));
 	});
 	if (s.type !== "skip" && s.fallback) steps.push(step(s.fallback, "fallback"));
+	const sampled = sampleFor(policy, level, sampleKey);
+	if (sampled) {
+		const primaries = new Set(steps.filter((x) => x.role === "primary").map((x) => x.reviewer));
+		for (const r of new Set(sampled.reviewers)) if (!primaries.has(r)) steps.push(step(r, "sample"));
+	}
 	if (auditLevel) {
 		const a = strategyFor(policy, auditLevel);
 		const auditReviewers = a.type === "skip" ? [] : a.reviewers;
@@ -102311,7 +102354,7 @@ function advance(steps, strategy) {
 	const next = steps.map((s) => ({ ...s }));
 	const toTrigger = [];
 	next.forEach((s, i) => {
-		if (s.state === "planned" && (s.role === "primary" || s.role === "audit")) toTrigger.push(i);
+		if (s.state === "planned" && (s.role === "primary" || s.role === "audit" || s.role === "sample")) toTrigger.push(i);
 	});
 	if (strategy.type === "cascade") {
 		const chain = next.map((s, i) => ({
@@ -102341,9 +102384,31 @@ function advance(steps, strategy) {
 			else if (!required.some(isOpen) && !required.some(isDead)) fb.state = "skipped";
 		}
 	}
+	const started = [];
+	for (const i of new Set(toTrigger)) {
+		const s = next[i];
+		const sample = next.find((x) => x.role === "sample" && x.reviewer === s.reviewer);
+		if (!sample || s.role !== "cascade" && s.role !== "fallback") {
+			started.push(i);
+			continue;
+		}
+		if (sample.state === "planned") continue;
+		next[i] = followSample(s, sample);
+	}
 	return {
 		steps: next,
-		toTrigger: [...new Set(toTrigger)].toSorted((a, b) => a - b)
+		toTrigger: started.toSorted((a, b) => a - b)
+	};
+}
+function followSample(s, sample) {
+	const { reviewer, role } = s;
+	const { role: _role, reviewer: _reviewer, viaSample: _via, ...result } = sample;
+	return {
+		...result,
+		reviewer,
+		role,
+		viaSample: true,
+		note: [result.note, "same review as the sample step"].filter(Boolean).join("; ")
 	};
 }
 /** Gate reason when `approval.human` includes `merge` and a maintainer requirement applies. */
@@ -102384,6 +102449,10 @@ function evaluateGate(input) {
 			}
 		}
 	}
+	for (const sample of steps.filter((s) => s.role === "sample" && isOpen(s))) {
+		pending = true;
+		reasons.push(`waiting for the sampled reviewer ${sample.reviewer}`);
+	}
 	if (!pending) {
 		const asked = steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.verdict === "request_changes");
 		if (asked.length > 0) {
@@ -102422,7 +102491,7 @@ function evaluateGate(input) {
 const BLOCK_ON_MARKER = "(block_on ";
 /**
 * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
-* primary, cascade and fallback steps count, and audit steps never block. A step blocks
+* primary, cascade, fallback and sample steps count, and audit steps never block. A step blocks
 * when it reported a severity at or above the threshold, or (with `change_requests`) when
 * its review requested changes. A reviewer that cannot report severity (for example
 * CodeRabbit, whose output is not parsed for severity) and did not request changes never
@@ -102458,12 +102527,17 @@ function foundSomething(s, min) {
 * Whether this decision should be flagged `review-miss:candidate` (spec §6.4):
 * - shadow: a reviewer that ran at the original level found something serious, so the
 *   downgrade would have skipped it;
-* - applied with audit: the audit reviewers found something serious.
+* - applied with audit: the audit reviewers found something serious;
+* - sampled: the sample reviewer found something serious and no other reviewer did.
 */
 function isMissCandidate(downgradeReason, audit, steps) {
-	if (downgradeReason === "shadow") return steps.some((s) => s.role !== "audit" && foundSomething(s, "high"));
-	if (downgradeReason === "applied" && audit) return steps.some((s) => s.role === "audit" && foundSomething(s, "high"));
-	return false;
+	if (downgradeReason === "shadow") {
+		if (steps.some((s) => s.role !== "audit" && foundSomething(s, "high"))) return true;
+	} else if (downgradeReason === "applied" && audit) {
+		if (steps.some((s) => s.role === "audit" && foundSomething(s, "high"))) return true;
+	}
+	const first = steps.filter((s) => s.role !== "sample" && s.role !== "audit" && !s.viaSample);
+	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
 }
 
 // src/engine/decide.ts
@@ -102524,12 +102598,23 @@ async function decide(opts) {
 		checkers,
 		missCounts
 	});
-	const steps = planSteps(policy, resolution.finalLevel, auditLevel(rule, resolution));
+	const fullName = `${repo.owner}/${repo.repo}`;
+	const sampleKey = {
+		repo: fullName,
+		pr: ctx.number
+	};
+	const steps = planSteps(policy, resolution.finalLevel, auditLevel(rule, resolution), sampleKey);
+	const picked = sampleFor(policy, resolution.finalLevel, sampleKey);
+	const sampleReviewers = steps.filter((s) => s.role === "sample").map((s) => s.reviewer);
+	const sampled = picked && sampleReviewers.length > 0 ? {
+		reviewers: sampleReviewers,
+		rate: picked.rate
+	} : null;
 	const at = now().toISOString();
 	const key = patchKey(ctx.files, ctx.filesTruncated);
 	return {
 		schema: 1,
-		repo: `${repo.owner}/${repo.repo}`,
+		repo: fullName,
 		pr: ctx.number,
 		headSha: ctx.headSha,
 		baseSha: ctx.baseSha,
@@ -102547,6 +102632,7 @@ async function decide(opts) {
 		strategyLevel: resolution.finalLevel,
 		levelMeaning: policy.triage?.prompt?.levels?.[resolution.finalLevel] ?? DEFAULT_LEVEL_GUIDE[resolution.finalLevel],
 		steps,
+		...sampled ? { sampled } : {},
 		gate: {
 			conclusion: "pending",
 			enforcedConclusion: "pending",

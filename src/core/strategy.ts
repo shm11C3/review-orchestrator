@@ -1,5 +1,6 @@
 import type { Policy, StrategyConfig } from "../policy/schema.js";
 import { compareLevel, type Level } from "./levels.js";
+import { deterministicUnit } from "./sampling.js";
 import {
   type GateConclusion,
   type HumanApproval,
@@ -19,11 +20,39 @@ function step(reviewer: string, role: ReviewStep["role"]): ReviewStep {
   return { reviewer, role, state: "planned" };
 }
 
+export interface SampleKey {
+  /** Full repository name, "owner/name". */
+  repo: string;
+  pr: number;
+}
+
+/**
+ * The sampled second review for this pull request, or null. The choice depends on the
+ * repository, the pull request number and the level only, so every head commit of a pull
+ * request gets the same answer.
+ */
+export function sampleFor(
+  policy: Policy,
+  level: Level,
+  key: SampleKey | undefined,
+): { reviewers: string[]; rate: number } | null {
+  const s = strategyFor(policy, level);
+  if (!key || s.type === "skip" || !s.sample) return null;
+  const { reviewers, rate } = s.sample;
+  if (!(deterministicUnit(key.repo, String(key.pr), level, "sample") < rate)) return null;
+  return { reviewers: [...reviewers], rate };
+}
+
 /**
  * Initial review steps for a strategy. Cascade and fallback steps start dormant and are
  * only triggered by `advance`. Audit steps run the strategy of the pre-downgrade level.
  */
-export function planSteps(policy: Policy, level: Level, auditLevel: Level | null): ReviewStep[] {
+export function planSteps(
+  policy: Policy,
+  level: Level,
+  auditLevel: Level | null,
+  sampleKey?: SampleKey,
+): ReviewStep[] {
   const s = strategyFor(policy, level);
   const steps: ReviewStep[] = [];
   if (s.type === "review") {
@@ -34,6 +63,15 @@ export function planSteps(policy: Policy, level: Level, auditLevel: Level | null
     });
   }
   if (s.type !== "skip" && s.fallback) steps.push(step(s.fallback, "fallback"));
+  // A sample reviewer that is also a cascade or fallback reviewer still gets its own step:
+  // the sample means it reviews this pull request whatever the cascade decides.
+  const sampled = sampleFor(policy, level, sampleKey);
+  if (sampled) {
+    const primaries = new Set(steps.filter((x) => x.role === "primary").map((x) => x.reviewer));
+    for (const r of new Set(sampled.reviewers)) {
+      if (!primaries.has(r)) steps.push(step(r, "sample"));
+    }
+  }
 
   if (auditLevel) {
     const a = strategyFor(policy, auditLevel);
@@ -69,7 +107,11 @@ export function advance(
   const toTrigger: number[] = [];
 
   next.forEach((s, i) => {
-    if (s.state === "planned" && (s.role === "primary" || s.role === "audit")) toTrigger.push(i);
+    if (
+      s.state === "planned" &&
+      (s.role === "primary" || s.role === "audit" || s.role === "sample")
+    )
+      toTrigger.push(i);
   });
 
   if (strategy.type === "cascade") {
@@ -108,7 +150,33 @@ export function advance(
     }
   }
 
-  return { steps: next, toTrigger: [...new Set(toTrigger)].toSorted((a, b) => a - b) };
+  // A cascade or fallback step whose reviewer is also sampled is never started itself: it
+  // follows the sample step, so the reviewer runs once (and spends its quota once) per head.
+  const started: number[] = [];
+  for (const i of new Set(toTrigger)) {
+    const s = next[i] as ReviewStep;
+    const sample = next.find((x) => x.role === "sample" && x.reviewer === s.reviewer);
+    if (!sample || (s.role !== "cascade" && s.role !== "fallback")) {
+      started.push(i);
+      continue;
+    }
+    // Still planned (about to be triggered this round): the next round copies its state.
+    if (sample.state === "planned") continue;
+    next[i] = followSample(s, sample);
+  }
+  return { steps: next, toTrigger: started.toSorted((a, b) => a - b) };
+}
+
+function followSample(s: ReviewStep, sample: ReviewStep): ReviewStep {
+  const { reviewer, role } = s;
+  const { role: _role, reviewer: _reviewer, viaSample: _via, ...result } = sample;
+  return {
+    ...result,
+    reviewer,
+    role,
+    viaSample: true,
+    note: [result.note, "same review as the sample step"].filter(Boolean).join("; "),
+  };
 }
 
 /** Gate reason when `approval.human` includes `merge` and a maintainer requirement applies. */
@@ -180,6 +248,13 @@ export function evaluateGate(input: GateInput): GateState {
     }
   }
 
+  // A sampled second review is optional: the gate waits for it, but when it ends
+  // unavailable or failed it is ignored (no fallback, no maintainer).
+  for (const sample of steps.filter((s) => s.role === "sample" && isOpen(s))) {
+    pending = true;
+    reasons.push(`waiting for the sampled reviewer ${sample.reviewer}`);
+  }
+
   if (!pending) {
     // The LLM reviewer's verdict (ADR 0016). Every completed step counts, so in a cascade a
     // first reviewer that asked for changes holds the gate even if the deeper one approved.
@@ -239,7 +314,7 @@ export const BLOCK_ON_MARKER = "(block_on ";
 
 /**
  * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
- * primary, cascade and fallback steps count, and audit steps never block. A step blocks
+ * primary, cascade, fallback and sample steps count, and audit steps never block. A step blocks
  * when it reported a severity at or above the threshold, or (with `change_requests`) when
  * its review requested changes. A reviewer that cannot report severity (for example
  * CodeRabbit, whose output is not parsed for severity) and did not request changes never
@@ -287,7 +362,8 @@ function foundSomething(s: ReviewStep, min: Severity): boolean {
  * Whether this decision should be flagged `review-miss:candidate` (spec §6.4):
  * - shadow: a reviewer that ran at the original level found something serious, so the
  *   downgrade would have skipped it;
- * - applied with audit: the audit reviewers found something serious.
+ * - applied with audit: the audit reviewers found something serious;
+ * - sampled: the sample reviewer found something serious and no other reviewer did.
  */
 export function isMissCandidate(
   downgradeReason: string,
@@ -295,10 +371,18 @@ export function isMissCandidate(
   steps: ReviewStep[],
 ): boolean {
   if (downgradeReason === "shadow") {
-    return steps.some((s) => s.role !== "audit" && foundSomething(s, "high"));
+    if (steps.some((s) => s.role !== "audit" && foundSomething(s, "high"))) return true;
+  } else if (downgradeReason === "applied" && audit) {
+    if (steps.some((s) => s.role === "audit" && foundSomething(s, "high"))) return true;
   }
-  if (downgradeReason === "applied" && audit) {
-    return steps.some((s) => s.role === "audit" && foundSomething(s, "high"));
-  }
-  return false;
+  // The sampled second reviewer found something serious that no first reviewer did. A
+  // cascade or fallback step that only follows the sample step is the same review.
+  // Only judged once the first reviewers are done, and only when one of them completed.
+  const first = steps.filter((s) => s.role !== "sample" && s.role !== "audit" && !s.viaSample);
+  return (
+    steps.some((s) => s.role === "sample" && foundSomething(s, "high")) &&
+    !first.some(isOpen) &&
+    first.some((s) => s.state === "completed") &&
+    !first.some((s) => foundSomething(s, "high"))
+  );
 }

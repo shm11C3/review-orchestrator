@@ -97,6 +97,13 @@ export function renderSummary(d: Decision): string {
     }
     lines.push("");
   }
+  if (d.sampled) {
+    const names = d.sampled.reviewers.map(esc).join(", ");
+    lines.push(
+      `Sampled for a second review by ${names} (${Math.round(d.sampled.rate * 1000) / 10}% of ${d.strategyLevel} pull requests).`,
+      "",
+    );
+  }
   if (d.triage.ok && d.triage.requiresMaintainer) {
     lines.push(`${TRIAGE_MAINTAINER_NOTE} The reasons below are the model's.`, "");
   }

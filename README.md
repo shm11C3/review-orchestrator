@@ -191,6 +191,28 @@ strategies:
   L2: { type: review, reviewers: [self], block_on: { min_severity: high } }
 ```
 
+### Sampling a second reviewer
+
+A cascade that rarely escalates never shows what its first reviewer misses. Add `sample` to a `review` or `cascade` strategy and a share of the pull requests at that level also get a second reviewer, so the two can be compared (`report` shows how often they agree):
+
+```yaml
+strategies:
+  L3:
+    type: cascade
+    reviewers: [claude-opus-high, coderabbit]
+    escalate_on: { min_severity: high }
+    fallback: coderabbit
+    sample: { reviewers: [coderabbit], rate: 0.3 }
+```
+
+- The choice is deterministic per pull request (repository, number and level), so every push to the same PR gets the same answer. `rate` is between 0 and 1; `reviewers` are reviewers from `reviewers:` (not `adapter: human`).
+- A sampled PR gets an extra `sample` step per reviewer that is not already a primary reviewer. It starts at once, like a primary. The gate waits for it (`waiting for the sampled reviewer ...`), and the check run says the PR was sampled.
+- The sample is optional: if it ends unavailable or failed, it is ignored. It never blocks the gate, starts a fallback or asks for a maintainer.
+- A completed sample counts for `block_on` and for a `request_changes` verdict like any required review, so a `high` finding holds the gate until a maintainer approves.
+- When the sample reviewer finds a `high` (or worse) problem and none of the first reviewers did, the decision is flagged `review-miss:candidate`.
+- If the sample reviewer is also the cascade or fallback reviewer (as `coderabbit` above), it is requested once per head: the cascade or fallback step follows the sample step instead of starting the reviewer again.
+- In shadow mode a sample reviewer behaves like any other step (a service that costs quota is only observed).
+
 ### Withholding files from the model
 
 Some content must never reach an LLM (for example clean-room specs and the code written from them). List globs, with the same semantics as rule paths, in `model_input.exclude`:

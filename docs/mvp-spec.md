@@ -320,6 +320,16 @@ PRに `review-miss` ラベルが付き、かつ `rv:class:<name>` ラベルも�
 - 戦略とは独立したフラグ。ルールか戦略のどちらかで真になれば、メンテナの承認を必須にする。`triage.require_human: true` のときは、トリアージの `requires_maintainer`（§6.1）も加わる。どれか1つでも真なら必須で、どれも他を外せない。
 - レベルは「どれだけレビューが要るか」（たとえば設計判断の重さ）を表し、誰が承認するかは `require_human` で別に決められる。
 
+**`sample`（任意）**
+
+`review` と `cascade` の戦略に書ける。`sample: { reviewers: [...], rate: 0〜1 }`。第一レビュアーの見逃しを測るため、PRの一部に2人目のレビュアーを加える。
+
+- 抜き取りは `deterministicUnit(repo, PR番号, レベル, "sample") < rate` で、PRごとに決まる（pushしても変わらない）。
+- 抜き取られたPRには、primary でない各レビュアーに `sample` ステップを加え、primary と同じく直ちに起動する。ゲートは完了を待つ。unavailable / failed の `sample` は無視する（ゲートを止めず、メンテナも求めない）。
+- 完了した `sample` は `block_on` と `request_changes` の判定に数える。`sample` が `high` 以上の指摘を出し、最初のレビュアーが出していなければ `review-miss:candidate` を付ける。
+- `sample` のレビュアーが cascade / fallback のレビュアーでもあるときは、そのステップは `sample` のステップに従い、headごとに1回だけ起動する。
+- `adapter: human` のレビュアーは指定できない。`skip` には書けない。
+
 **`block_on`（任意）**
 
 `review` と `cascade` の戦略に書ける。ゲートを通す条件に、指摘の重大度を加える。

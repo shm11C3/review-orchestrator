@@ -39,6 +39,18 @@ const blockOn = v.optional(
   }),
 );
 
+/**
+ * A sampled second review: on a deterministic share of pull requests at the level (the same
+ * PR always gets the same answer), these reviewers also review, so two reviewers can be
+ * compared. The gate waits for them; one that is unavailable never blocks.
+ */
+const sampleSchema = v.optional(
+  v.strictObject({
+    reviewers: v.pipe(v.array(nonEmpty), v.minLength(1)),
+    rate: v.pipe(v.number(), v.minValue(0), v.maxValue(1)),
+  }),
+);
+
 const strategySchema = v.variant("type", [
   v.strictObject({
     type: v.literal("skip"),
@@ -48,6 +60,7 @@ const strategySchema = v.variant("type", [
     type: v.literal("review"),
     reviewers: v.pipe(v.array(v.string()), v.minLength(1)),
     fallback: v.optional(v.string()),
+    sample: sampleSchema,
     block_on: blockOn,
     require_human: v.optional(v.boolean(), false),
   }),
@@ -58,6 +71,7 @@ const strategySchema = v.variant("type", [
       min_severity: "high" as const,
     })),
     fallback: v.optional(v.string()),
+    sample: sampleSchema,
     block_on: blockOn,
     require_human: v.optional(v.boolean(), false),
   }),
@@ -285,6 +299,16 @@ function crossFieldIssues(p: PolicyShape): string[] {
     if (!s || s.type === "skip") continue;
     for (const r of [...s.reviewers, ...(s.fallback ? [s.fallback] : [])]) {
       if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
+    }
+  }
+  for (const [l, s] of Object.entries(p.strategies)) {
+    if (!s || s.type === "skip" || !s.sample) continue;
+    for (const r of s.sample.reviewers) {
+      const cfg = p.reviewers[r];
+      if (!cfg) issues.push(`strategies.${l}.sample: unknown reviewer "${r}"`);
+      else if (cfg.adapter === "human") {
+        issues.push(`strategies.${l}.sample: reviewer "${r}" is a human reviewer`);
+      }
     }
   }
   const hasHuman = Object.values(p.reviewers).some((r) => r.adapter === "human");

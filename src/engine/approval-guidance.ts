@@ -105,9 +105,13 @@ export function renderApprovalGuidance(d: Decision, policy: Policy, opts: Guidan
     );
   }
   if (methods.has("comment") && matchedExcluded) {
+    // Name only the methods that work here: a sole-maintainer author cannot review.
+    const instead = [reviewOk ? "a review" : "", button ? "the Approve button" : ""].filter(
+      Boolean,
+    );
     lines.push(
       "",
-      `Comments do not count for changes to the review policy; approve by review${button ? " or the Approve button" : ""}.`,
+      `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`,
     );
   }
   return lines.join("\n");

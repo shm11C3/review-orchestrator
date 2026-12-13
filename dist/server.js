@@ -4982,7 +4982,10 @@ function renderApprovalGuidance(d, policy, opts) {
 		lines.push("", `An approval counts for this commit only; a new commit needs a new approval.`);
 	} else lines.push("No approval method works for the author here; a repository admin can merge by bypassing the rule.");
 	if (sole && methods.has("review")) lines.push("", `GitHub does not let the author (${mention(d.author.login)}) approve their own pull request, so a review does not count here.`);
-	if (methods.has("comment") && matchedExcluded) lines.push("", `Comments do not count for changes to the review policy; approve by review${button ? " or the Approve button" : ""}.`);
+	if (methods.has("comment") && matchedExcluded) {
+		const instead = [reviewOk ? "a review" : "", button ? "the Approve button" : ""].filter(Boolean);
+		lines.push("", `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`);
+	}
 	return lines.join("\n");
 }
 /**

@@ -41,6 +41,19 @@ function patchWithoutMarkers(patch: string): string {
     .join("\n");
 }
 
+/**
+ * One side of a patch: the code before (`-` and context lines) or after (`+` and context
+ * lines) the change, so a quote spanning a replacement matches the version it came from.
+ */
+function patchSide(patch: string, side: "old" | "new"): string {
+  const drop = side === "old" ? "+" : "-";
+  return patch
+    .split("\n")
+    .filter((l) => !l.startsWith("@@") && !l.startsWith("\\") && !l.startsWith(drop))
+    .map((l) => l.slice(1))
+    .join("\n");
+}
+
 /** Evidence as quoted from a diff may keep the `+`/`-` markers; try it with and without. */
 function evidenceVariants(evidence: string): string[] {
   const plain = collapse(evidence);
@@ -88,7 +101,14 @@ export function evidenceIsPresent(
   for (const path of new Set([f.path, ...(f.evidencePath ? [f.evidencePath] : [])])) {
     if (withheld.has(path)) continue;
     const patch = patchOf(files, path);
-    if (patch) sources.push(collapse(patch), collapse(patchWithoutMarkers(patch)));
+    if (patch) {
+      sources.push(
+        collapse(patch),
+        collapse(patchWithoutMarkers(patch)),
+        collapse(patchSide(patch, "old")),
+        collapse(patchSide(patch, "new")),
+      );
+    }
     for (const t of read.get(path)) sources.push(collapse(t));
   }
   return variants.some((e) => sources.some((s) => s.includes(e)));

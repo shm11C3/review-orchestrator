@@ -277,10 +277,13 @@ export class SelfReviewer implements ReviewerAdapter {
     // Only an incomplete diff blocks approval; omitted optional full-file context does not.
     const truncated = prompt.truncated;
     let contextOmitted = false;
+    // Full-file context the model was shown counts as evidence, like text read with tools.
+    const contextTexts = new Map<string, string[]>();
     if (this.options.fullFiles) {
       const context = await this.fileContext(run, prompt.remaining);
       if (context.text) user = `${user}\n\n${context.text}`;
       contextOmitted = context.truncated;
+      for (const [path, text] of context.shown) contextTexts.set(path, [text]);
     }
     const notes = [
       ...(truncated ? ["diff truncated for review"] : []),
@@ -311,7 +314,7 @@ export class SelfReviewer implements ReviewerAdapter {
       const { kept: findings, dropped } = filterFindings(
         reported,
         run.ctx.files,
-        { get: () => [] },
+        { get: (path) => contextTexts.get(path) ?? [] },
         new Set(withheldPaths),
       );
       const droppedNote = describeDropped(dropped);
@@ -354,8 +357,9 @@ export class SelfReviewer implements ReviewerAdapter {
   private async fileContext(
     run: RunContext,
     budget: number,
-  ): Promise<{ text: string; truncated: boolean }> {
+  ): Promise<{ text: string; truncated: boolean; shown: Map<string, string> }> {
     const blocks: string[] = [];
+    const shown = new Map<string, string>();
     let truncated = false;
     let fetched = 0;
     for (const f of run.ctx.files) {
@@ -384,6 +388,7 @@ export class SelfReviewer implements ReviewerAdapter {
       }
       budget -= chunk.length;
       blocks.push(fence("file", chunk));
+      shown.set(f.path, content);
     }
     return {
       text:
@@ -391,6 +396,7 @@ export class SelfReviewer implements ReviewerAdapter {
           ? `Full content of changed files after this change (context only):\n\n${blocks.join("\n\n")}`
           : "",
       truncated,
+      shown,
     };
   }
 

@@ -29,7 +29,9 @@ export async function collectFeedback(
   });
   if (reviews.length === 0) return [];
 
-  const threads = new Map((await gh.listReviewThreads(repo, number)).map((t) => [t.commentId, t]));
+  const threads = new Map(
+    (await gh.listReviewThreadStates(repo, number)).map((t) => [t.commentId, t]),
+  );
   const counts = async (login: string): Promise<boolean> => {
     if (login === authorLogin) return true;
     let ok = permissions.get(login);

@@ -67,6 +67,8 @@ export interface Finding {
   severity?: Severity;
   title: string;
   body: string;
+  /** What is new since an earlier report of the same finding. Model output: untrusted text. */
+  newEvidence?: string;
 }
 
 export interface RuleResult {

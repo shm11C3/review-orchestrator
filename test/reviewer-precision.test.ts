@@ -154,7 +154,7 @@ describe("collectFeedback", () => {
     const gh = setup();
     const a = await post(gh);
     const b = await post(gh);
-    gh.threads.set(1, [
+    gh.threadStates.set(1, [
       { commentId: commentIdOf(gh, a), isResolved: true, isOutdated: false, path: "a.ts", line: 4 },
       {
         commentId: commentIdOf(gh, b),

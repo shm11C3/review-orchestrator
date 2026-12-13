@@ -126,6 +126,21 @@ changed files at the head commit after the diff, inside the same `max_patch_char
 (files that do not fit are left out). Files matching `model_input.exclude` are never fetched
 or sent.
 
+The `self` reviewer posts only findings it has verified (precision over recall). Each finding
+quotes the exact lines it is about, and a deterministic filter drops findings whose quote is not
+in the diff (or in a file the reviewer read), that ask the author to "confirm" or "verify"
+something, or that are info-level; the dropped counts go in the step note. The verdict is the
+model's and is not recomputed from what survives. Claude reviewers (`anthropic`, `bedrock`) can
+also read the repository read-only at the PR head (`list_files`, `read_file`, `search`) before
+claiming something is missing outside the diff, within 20 tool calls and 200 KB per review
+(`tools: { repository: false }` turns it off, `tools: { max_calls: N }` changes the budget; an
+`openai-compatible` reviewer has no tool loop and ignores `tools`). Paths matching
+`model_input.exclude` are invisible to the tools. On a re-review the reviewer is given its
+earlier findings and the author's replies (fenced as untrusted): an answered or resolved
+finding is not repeated without new evidence, severity does not rise without it, and a finding
+still open on the same line is posted as a reply in its thread. See
+[ADR 0017](docs/adr/0017-verified-findings-with-repository-tools.md).
+
 A rebase that leaves the patch unchanged is not reviewed again: when a new head has the same
 change (hunk line numbers ignored) and policy as an earlier head, that head's completed
 reviews carry over ("unchanged since `abc1234`") and the gate and bot approval are evaluated

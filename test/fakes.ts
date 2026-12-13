@@ -11,6 +11,7 @@ import type {
   ReviewInfo,
   ReviewLineComment,
   ReviewThreadInfo,
+  ReviewThreadState,
   TreeEntry,
 } from "../src/github/port.js";
 import * as v from "valibot";
@@ -166,6 +167,22 @@ export class FakeGitHub implements GitHubPort {
   async listReviewComments(_r: RepoRef, number: number, reviewId: number) {
     return this.pr(number).lineComments.filter((c) => c.reviewId === reviewId);
   }
+  /** Inline review threads as GitHub would return them; tests add the ones they need. */
+  threads: ReviewThreadInfo[] = [];
+  /** When set, listReviewThreads rejects with it. */
+  threadsError: Error | null = null;
+  async listReviewThreads(_r: RepoRef, _number: number) {
+    if (this.threadsError) throw this.threadsError;
+    return this.threads;
+  }
+  /** Replies posted with replyToReviewComment. */
+  replies: { number: number; commentId: number; body: string }[] = [];
+  /** When set, replyToReviewComment rejects with it. */
+  replyError: Error | null = null;
+  async replyToReviewComment(_r: RepoRef, number: number, commentId: number, body: string) {
+    if (this.replyError) throw this.replyError;
+    this.replies.push({ number, commentId, body });
+  }
   async updateReviewBody(_r: RepoRef, number: number, reviewId: number, body: string) {
     const review = this.pr(number).reviews.find((x) => x.id === reviewId);
     if (review) review.body = body;
@@ -176,13 +193,13 @@ export class FakeGitHub implements GitHubPort {
   }
   /** Reactions by review comment id, for listReviewCommentReactions. */
   reactions = new Map<number, ReactionInfo[]>();
-  /** Review threads by pull request number, for listReviewThreads. */
-  threads = new Map<number, ReviewThreadInfo[]>();
+  /** Thread states by pull request number, for listReviewThreadStates. */
+  threadStates = new Map<number, ReviewThreadState[]>();
   async listReviewCommentReactions(_r: RepoRef, commentId: number) {
     return this.reactions.get(commentId) ?? [];
   }
-  async listReviewThreads(_r: RepoRef, number: number) {
-    return this.threads.get(number) ?? [];
+  async listReviewThreadStates(_r: RepoRef, number: number) {
+    return this.threadStates.get(number) ?? [];
   }
   async countReviewComments(_r: RepoRef, number: number, reviewId: number) {
     return this.pr(number).reviewComments[reviewId] ?? 0;

@@ -126,6 +126,11 @@ changed files at the head commit after the diff, inside the same `max_patch_char
 (files that do not fit are left out). Files matching `model_input.exclude` are never fetched
 or sent.
 
+A rebase that leaves the patch unchanged is not reviewed again: when a new head has the same
+change (hunk line numbers ignored) and policy as an earlier head, that head's completed
+reviews carry over ("unchanged since `abc1234`") and the gate and bot approval are evaluated
+for the new head. A file without a patch, or a truncated file list, always gets a new review.
+
 ### Holding the gate on serious findings
 
 By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.
@@ -235,6 +240,15 @@ findings and the worst severity per run, `block_on` holds, `review-miss:candidat
 by level, and how often two reviewers that both completed on the same PR head agree. Use
 it as evidence before moving to `enforce` or choosing a cheaper model for a level. It
 estimates no cost, because decisions do not record token usage.
+
+`replay` also reads the reactions on the `self` reviewer's inline comments, and `report`
+turns them into precision per reviewer and level. The convention, stated in the review
+footer: react 👍 if a finding was useful, 👎 if it was wrong or noise. Only the PR author's
+and collaborators' reactions count; bots are ignored. A finding is also "acted on" when its
+thread is resolved or the commented line changed in a later commit. `report` prints findings
+posted, useful, wrong, unlabelled, acted on and precision (useful / (useful + wrong), "–"
+without labels). Findings in a review body cannot be labelled, and older `replay` files
+without feedback still report.
 
 ### 4. Or run your own GitHub App
 

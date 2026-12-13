@@ -4007,6 +4007,64 @@ var OctokitPort = class {
 		const errors = data.errors;
 		if (errors && errors.length > 0) throw new Error(errors.map((e) => e.message).join("; "));
 	}
+	async listReviewCommentReactions(r, commentId) {
+		return (await this.octokit.paginate(this.octokit.reactions.listForPullRequestReviewComment, {
+			...r,
+			comment_id: commentId,
+			per_page: 100
+		})).map((x) => ({
+			userLogin: x.user?.login ?? "ghost",
+			userType: x.user?.type ?? "User",
+			content: x.content
+		}));
+	}
+	async listReviewThreads(r, number) {
+		const out = [];
+		let after = null;
+		for (;;) {
+			const res = await this.octokit.request("POST /graphql", {
+				query: `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              reviewThreads(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  isResolved
+                  isOutdated
+                  path
+                  line
+                  comments(first: 1) { nodes { databaseId } }
+                }
+              }
+            }
+          }
+        }`,
+				variables: {
+					owner: r.owner,
+					repo: r.repo,
+					number,
+					after
+				}
+			});
+			const errors = res.data.errors;
+			if (errors && errors.length > 0) throw new Error(errors.map((e) => e.message).join("; "));
+			const threads = res.data.data?.repository?.pullRequest?.reviewThreads;
+			if (!threads) return out;
+			for (const t of threads.nodes) {
+				const id = t.comments.nodes[0]?.databaseId;
+				if (id === void 0 || id === null) continue;
+				out.push({
+					commentId: id,
+					isResolved: t.isResolved,
+					isOutdated: t.isOutdated,
+					path: t.path,
+					line: t.line
+				});
+			}
+			if (!threads.pageInfo.hasNextPage) return out;
+			after = threads.pageInfo.endCursor;
+		}
+	}
 	async countReviewComments(r, number, reviewId) {
 		return (await this.octokit.paginate(this.octokit.pulls.listCommentsForReview, {
 			...r,
@@ -4068,6 +4126,34 @@ var OctokitPort = class {
 			id: run.id,
 			summary: run.output.summary ?? null
 		} : null;
+	}
+	async listEarlierHeads(r, number, limit) {
+		const { data } = await this.octokit.request("POST /graphql", {
+			query: `query($owner: String!, $name: String!, $number: Int!, $n: Int!) {
+        repository(owner: $owner, name: $name) {
+          pullRequest(number: $number) {
+            timelineItems(last: $n, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+              nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } }
+            }
+            commits(last: $n) { nodes { commit { oid } } }
+          }
+        }
+      }`,
+			variables: {
+				owner: r.owner,
+				name: r.repo,
+				number,
+				n: limit + 1
+			}
+		});
+		const body = data;
+		if (body.errors && body.errors.length > 0) throw new Error(body.errors.map((e) => e.message).join("; "));
+		const pr = body.data?.repository?.pullRequest;
+		const forced = (pr?.timelineItems?.nodes ?? []).map((n) => n?.beforeCommit?.oid);
+		const commits = (pr?.commits?.nodes ?? []).map((n) => n?.commit?.oid);
+		const out = [];
+		for (const oid of [...forced.toReversed(), ...commits.toReversed()]) if (oid && !out.includes(oid)) out.push(oid);
+		return out.slice(0, limit + 1);
 	}
 	async writeCheckRun(r, run) {
 		const summary = run.summary.length > MAX_SUMMARY ? `${run.summary.slice(0, MAX_SUMMARY)}\n…` : run.summary;
@@ -4219,6 +4305,7 @@ function renderSummary(d) {
 		lines.push("> No `.review-policy.yaml` on the base branch, so the built-in policy was used: risk labels only, nothing is gated. Run `review-orchestrator init` to create one.");
 		lines.push("");
 	}
+	if (d.carriedFrom) lines.push(`> The change is unchanged since \`${d.carriedFrom.slice(0, 7)}\` (for example after a rebase), so its completed reviews carry over and were not run again.`, "");
 	lines.push("| | |");
 	lines.push("|---|---|");
 	lines.push(`| Base commit | \`${d.baseSha.slice(0, 7)}\` |`);
@@ -80376,6 +80463,8 @@ ${extra.join("\n\n")}
 const MAX_CONTEXT_FILES = 50;
 const MAX_LISTED_WITHHELD = 20;
 const SELF_REVIEW_MARKER = "review-orchestrator:self-review";
+/** Footer of a self review with inline comments: the reaction convention `report` reads. */
+const FEEDBACK_FOOTER = "React 👍 if a finding was useful, 👎 if it was wrong — review-orchestrator measures reviewer precision from this.";
 function toSeverity(s) {
 	const normalised = s.trim().toLowerCase();
 	return SEVERITIES.includes(normalised) ? normalised : "medium";
@@ -80413,6 +80502,7 @@ function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = 
 		const more = withheldPaths.length - shown.length;
 		lines.push("", `_Not reviewed: ${withheldPaths.length} file(s) withheld from model input by policy: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}._`);
 	}
+	if (inlineCount > 0) lines.push("", FEEDBACK_FOOTER);
 	return lines.join("\n");
 }
 /** The sha an earlier self review of `reviewer` was made for, or null when `body` is not one. */
@@ -80666,6 +80756,38 @@ function buildAdapters(policy, env, llmFactory = (c) => createLlmClient(c, env),
 		}
 	}
 	return out;
+}
+
+// src/core/patch-key.ts
+/** `@@ -a,b +c,d @@ section` becomes `@@`: line numbers and the section heading shift on a rebase. */
+const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm;
+/**
+* A key for the content of a pull request's change, independent of the commits that carry
+* it (ADR 0005 結果). Each file contributes its path, status, normalized patch and its git
+* blob at the head: the blob pins the whole post-change file, so the same hunk text applied
+* at a different place (two functions with identical context) gives a different key, while
+* a rebase onto a base that did not touch the file keeps it.
+*
+* Undefined when the change cannot be keyed completely (a file without a patch, such as a
+* binary or a very large diff, a non-removed file without a blob, or a truncated file list):
+* the review is then never reused.
+*/
+function patchKey(files, truncated) {
+	if (truncated || files.length === 0) return void 0;
+	const parts = [];
+	for (const f of files) {
+		if (f.patch === void 0) return void 0;
+		if (f.status !== "removed" && !f.blobSha) return void 0;
+		parts.push(JSON.stringify([
+			f.path,
+			f.previousPath ?? null,
+			f.status,
+			f.blobSha ?? null,
+			f.patch.replace(HUNK_HEADER, "@@")
+		]));
+	}
+	parts.sort();
+	return `sha256:${createHash("sha256").update(parts.join("\n")).digest("hex")}`;
 }
 
 // src/github/context.ts
@@ -88267,6 +88389,7 @@ async function decide(opts) {
 	});
 	const steps = planSteps(policy, resolution.finalLevel, auditLevel(rule, resolution));
 	const at = now().toISOString();
+	const key = patchKey(ctx.files, ctx.filesTruncated);
 	return {
 		schema: 1,
 		repo: `${repo.owner}/${repo.repo}`,
@@ -88274,6 +88397,7 @@ async function decide(opts) {
 		headSha: ctx.headSha,
 		baseSha: ctx.baseSha,
 		policyHash: hash,
+		...key ? { patchKey: key } : {},
 		mode: policy.mode,
 		author: {
 			login: ctx.author.login,
@@ -88470,6 +88594,54 @@ const LLM_ADAPTERS = /* @__PURE__ */ new Set([
 function hasLlmReviewWithoutVerdict(d, policy) {
 	return d.steps.some((s) => s.state === "completed" && s.verdict === void 0 && LLM_ADAPTERS.has(policy.reviewers[s.reviewer]?.adapter ?? ""));
 }
+/** Earlier heads looked at for a decision to reuse; each costs one check run lookup. */
+const MAX_EARLIER_HEADS = 5;
+/**
+* A new head whose change is identical to an earlier head's (a rebase) takes over that
+* decision's completed reviews. Steps that did not complete run normally. The gate is
+* evaluated again for the new head, so approvals and the bot's review follow it.
+*/
+function carryOver(previous, head, at) {
+	const note = `unchanged since ${previous.headSha.slice(0, 7)}`;
+	const steps = previous.steps.map((s) => s.state === "completed" ? {
+		...s,
+		note: [s.note, note].filter(Boolean).join("; ")
+	} : {
+		reviewer: s.reviewer,
+		role: s.role,
+		state: "planned"
+	});
+	const { merge: _merge, policyDrift: _drift, ...rest } = previous;
+	return {
+		...rest,
+		headSha: head.headSha,
+		baseSha: head.baseSha,
+		carriedFrom: previous.headSha,
+		steps,
+		gate: {
+			conclusion: "pending",
+			enforcedConclusion: "pending",
+			reasons: ["not evaluated yet"],
+			humanRequired: false,
+			humanApproved: false
+		},
+		missCandidate: false,
+		updatedAt: at
+	};
+}
+/** The newest earlier head's decision that reviewed the same change under the same policy. */
+async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
+	try {
+		const heads = (await gh.listEarlierHeads(repo, number, 6)).filter((h) => h !== headSha).slice(0, MAX_EARLIER_HEADS);
+		for (const h of heads) {
+			const d = extractDecision((await gh.findCheckRun(repo, h, CHECK_NAME))?.summary);
+			if (d !== null && d.pr === number && d.headSha === h && d.patchKey === key && d.policyHash === loaded.hash && d.steps.some((s) => s.state === "completed") && !hasLlmReviewWithoutVerdict(d, loaded.policy)) return d;
+		}
+	} catch (e) {
+		log(`could not look for an earlier review of the same change: ${e.message}`);
+	}
+	return null;
+}
 /**
 * Handle a pull request event end to end. The policy always comes from the base commit,
 * so a pull request cannot change the rules it is judged by.
@@ -88507,7 +88679,10 @@ async function handlePullRequest(opts) {
 	const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
 	const previous = extractDecision(existing?.summary);
 	const reuse = !opts.fresh && previous !== null && previous.headSha === ctx.headSha && previous.policyHash === loaded.hash && !hasLlmReviewWithoutVerdict(previous, loaded.policy);
-	const decision = reuse ? previous : await decide({
+	const key = patchKey(ctx.files, ctx.filesTruncated);
+	const earlier = !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== void 0 ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log) : null;
+	const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
+	const decision = reuse ? previous : carried ?? await decide({
 		gh,
 		repo,
 		ctx,

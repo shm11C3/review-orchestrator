@@ -1,3 +1,4 @@
+import { actedOn, labelOf, precision } from "./feedback.js";
 import { LEVELS, type Level } from "./levels.js";
 import { BLOCK_ON_MARKER } from "./strategy.js";
 import { SEVERITIES, type ReviewStep, severityAtLeast, type Severity } from "./types.js";
@@ -5,6 +6,23 @@ import type { DecisionRecord } from "./report.js";
 
 /** A finding at or above this severity counts as "flagged" when comparing reviewers. */
 export const FLAG_SEVERITY: Severity = "high";
+
+/** Inline findings of one reviewer at one level, labelled by reactions. */
+export interface FindingTally {
+  posted: number;
+  useful: number;
+  wrong: number;
+  unlabelled: number;
+  actedOn: number;
+}
+
+const zeroTally = (): FindingTally => ({
+  posted: 0,
+  useful: 0,
+  wrong: 0,
+  unlabelled: 0,
+  actedOn: 0,
+});
 
 export interface ReviewerQuality {
   name: string;
@@ -30,6 +48,8 @@ export interface ReviewerQuality {
   mergedAfterApproval: number;
   /** review-miss:candidate decisions, by the risk level the reviewer ran at. */
   candidatesByLevel: Record<Level, number>;
+  /** Inline findings by the level the reviewer ran at; empty without recorded feedback. */
+  feedbackByLevel: Record<Level, FindingTally>;
 }
 
 export type Agreement = "both_flagged" | "both_clean" | "disagree" | "other";
@@ -51,6 +71,8 @@ type Verdict = "flagged" | "clean" | "minor";
 
 const zeroSeverities = (): Record<Severity, number> =>
   Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<Severity, number>;
+const zeroTallies = (): Record<Level, FindingTally> =>
+  Object.fromEntries(LEVELS.map((l) => [l, zeroTally()])) as Record<Level, FindingTally>;
 const zeroLevels = (): Record<Level, number> =>
   Object.fromEntries(LEVELS.map((l) => [l, 0])) as Record<Level, number>;
 
@@ -97,13 +119,14 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
         mergedWhileRequestedChanges: 0,
         mergedAfterApproval: 0,
         candidatesByLevel: zeroLevels(),
+        feedbackByLevel: zeroTallies(),
       };
       byName.set(name, q);
     }
     return q;
   };
 
-  for (const { decision: d, labels } of records) {
+  for (const { decision: d, labels, feedback } of records) {
     const candidate = d.missCandidate || labels.includes("review-miss:candidate");
     // Reviewer -> level it reviewed at: audit steps run the pre-downgrade (rule-level) strategy.
     const ran = new Map<string, Level>();
@@ -121,6 +144,14 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
       if (s.maxSeverity) q.maxSeverity[s.maxSeverity]++;
       else if ((s.findingsCount ?? 0) > 0 && s.severityUnknown) q.severityUnknown++;
       if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
+    }
+    for (const f of feedback ?? []) {
+      const t = ensure(f.reviewer).feedbackByLevel[
+        f.level ?? ran.get(f.reviewer) ?? d.strategyLevel
+      ];
+      t.posted++;
+      t[labelOf(f)]++;
+      if (actedOn(f)) t.actedOn++;
     }
     if (candidate) for (const [name, level] of ran) ensure(name).candidatesByLevel[level]++;
     for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
@@ -207,6 +238,7 @@ export function renderQuality(q: QualityReport): string[] {
     }
   }
   out.push("");
+  out.push(...renderPrecision(q));
   out.push(
     `Reviewer agreement (same PR and head, both completed; flagged = a ${FLAG_SEVERITY}+ finding, or any finding from a reviewer that cannot report severity):`,
   );
@@ -220,5 +252,29 @@ export function renderQuality(q: QualityReport): string[] {
   out.push(
     "Cost is not estimated: decisions do not record token usage. Agreement is not accuracy; without a human verdict (review-miss labels) neither reviewer is ground truth.",
   );
+  return out;
+}
+
+/** Per reviewer and level: findings posted, labels from reactions, acted on, precision. */
+export function renderPrecision(q: QualityReport): string[] {
+  const out: string[] = [];
+  for (const r of q.reviewers) {
+    const rows = LEVELS.filter((l) => r.feedbackByLevel[l].posted > 0);
+    if (rows.length === 0) continue;
+    if (out.length === 0) out.push("Reviewer precision (inline findings, labelled by reactions):");
+    for (const l of rows) {
+      const t = r.feedbackByLevel[l];
+      const p = precision(t.useful, t.wrong);
+      out.push(
+        `  ${r.name} ${l}: posted ${t.posted}, useful ${t.useful}, wrong ${t.wrong}, unlabelled ${t.unlabelled}, acted on ${t.actedOn}, precision ${p === null ? "–" : `${p}%`}`,
+      );
+    }
+  }
+  if (out.length > 0) {
+    out.push(
+      "  Convention: 👍 on a finding = useful, 👎 = wrong or noise (the PR author's or a collaborator's; bots ignored; equal votes count as unlabelled). Precision = useful / (useful + wrong). Acted on = thread resolved or the commented line changed in a later commit. Only inline comments are read; findings in a review body cannot be labelled.",
+      "",
+    );
+  }
   return out;
 }

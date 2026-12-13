@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { extractDecision, renderSummary } from "../../core/decision.js";
 import { buildReport, type DecisionRecord, renderReport } from "../../core/report.js";
+import { collectFeedback } from "../../engine/feedback.js";
 import { handlePullRequest } from "../../engine/handle.js";
 import { CHECK_NAME } from "../../engine/publish.js";
 import { OctokitPort } from "../../github/octokit.js";
@@ -438,6 +439,7 @@ async function main(argv: string[]): Promise<void> {
         ...(values.since ? { since: values.since } : {}),
       });
       const records: DecisionRecord[] = [];
+      const labellers = new Map<string, boolean>();
       for (const number of numbers) {
         try {
           const pull = await gh.getPull(repo, number);
@@ -451,10 +453,17 @@ async function main(argv: string[]): Promise<void> {
             noLlm,
             log,
           });
+          let feedback: DecisionRecord["feedback"];
+          try {
+            feedback = await collectFeedback(gh, repo, number, pull.authorLogin, labellers);
+          } catch (e) {
+            log(`#${number}: no reviewer feedback (${(e as Error).message})`);
+          }
           records.push({
             decision: r.decision,
             labels: pull.labels,
             merged: pull.mergedAt !== null,
+            ...(feedback && feedback.length > 0 ? { feedback } : {}),
             source: "replay",
           });
           log(

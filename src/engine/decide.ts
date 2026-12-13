@@ -1,4 +1,5 @@
 import { runCheckers } from "../checkers/index.js";
+import { patchKey } from "../core/patch-key.js";
 import { auditLevel, resolveLevel } from "../core/resolve.js";
 import { evaluateRules } from "../core/rules.js";
 import { planSteps } from "../core/strategy.js";
@@ -102,6 +103,7 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
   });
   const steps = planSteps(policy, resolution.finalLevel, auditLevel(rule, resolution));
   const at = now().toISOString();
+  const key = patchKey(ctx.files, ctx.filesTruncated);
 
   return {
     schema: 1,
@@ -110,6 +112,7 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
     headSha: ctx.headSha,
     baseSha: ctx.baseSha,
     policyHash: hash,
+    ...(key ? { patchKey: key } : {}),
     mode: policy.mode,
     author: { login: ctx.author.login, association: ctx.author.association },
     rule,

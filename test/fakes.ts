@@ -5,10 +5,12 @@ import type {
   CommentInfo,
   GitHubPort,
   PullInfo,
+  ReactionInfo,
   RepoRef,
   ReviewCommentRef,
   ReviewInfo,
   ReviewLineComment,
+  ReviewThreadInfo,
 } from "../src/github/port.js";
 import * as v from "valibot";
 import type { JsonRequest, LlmClient } from "../src/llm/client.js";
@@ -149,6 +151,16 @@ export class FakeGitHub implements GitHubPort {
     if (this.minimizeError) throw this.minimizeError;
     this.minimized.push(nodeId);
   }
+  /** Reactions by review comment id, for listReviewCommentReactions. */
+  reactions = new Map<number, ReactionInfo[]>();
+  /** Review threads by pull request number, for listReviewThreads. */
+  threads = new Map<number, ReviewThreadInfo[]>();
+  async listReviewCommentReactions(_r: RepoRef, commentId: number) {
+    return this.reactions.get(commentId) ?? [];
+  }
+  async listReviewThreads(_r: RepoRef, number: number) {
+    return this.threads.get(number) ?? [];
+  }
   async countReviewComments(_r: RepoRef, number: number, reviewId: number) {
     return this.pr(number).reviewComments[reviewId] ?? 0;
   }
@@ -177,6 +189,11 @@ export class FakeGitHub implements GitHubPort {
   async findCheckRun(_r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null> {
     const run = this.checkRuns.toReversed().find((c) => c.headSha === headSha && c.name === name);
     return run ? { id: run.id, summary: run.summary } : null;
+  }
+  /** Earlier head commits per pull request, newest first (rebased away or older commits). */
+  earlierHeads = new Map<number, string[]>();
+  async listEarlierHeads(_r: RepoRef, number: number, limit: number) {
+    return (this.earlierHeads.get(number) ?? []).slice(0, limit + 1);
   }
   async writeCheckRun(_r: RepoRef, run: CheckRunWrite) {
     if (run.id) {

@@ -94614,7 +94614,7 @@ function renderSummary(d) {
 	const r = d.resolution;
 	const dg = r.downgrade;
 	const lines = [];
-	lines.push(`### Risk ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
+	lines.push(`### Level ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
 	lines.push("");
 	if (d.policySource === "builtin") {
 		lines.push("> No `.review-policy.yaml` on the base branch, so the built-in policy was used: risk labels only, nothing is gated. Run `review-orchestrator init` to create one.");
@@ -102808,7 +102808,7 @@ async function progress(decision, run, adapters) {
 }
 
 // src/engine/raised-risk.ts
-/** Marks the one comment per pull request that explains a raised risk level. */
+/** Marks the one comment per pull request that explains a raised level. */
 const RAISED_RISK_MARKER = "<!-- review-orchestrator:risk-raised -->";
 const MAX_REASONS = 6;
 const MAX_REASON_CHARS = 400;
@@ -102823,7 +102823,7 @@ function triageRaised(d) {
 	return d.triage.ok && compareLevel(d.triage.proposedLevel, d.rule.level) > 0;
 }
 /**
-* The comment explaining why triage raised the risk level, or a short note that the
+* The comment explaining why triage raised the level, or a short note that the
 * current head is no longer raised. Pure.
 */
 function renderRaisedRisk(d) {
@@ -102831,13 +102831,13 @@ function renderRaisedRisk(d) {
 	if (!triageRaised(d)) {
 		const final = d.resolution.finalLevel;
 		const how = final === d.rule.level ? "the path rules' level" : `the path rules gave ${d.rule.level}, and the policy's downgrade rules set it to ${final}`;
-		return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
+		return `${RAISED_RISK_MARKER}\nLevel for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
 	}
 	const rules = d.rule.matched.length > 0 ? d.rule.matched.map((r) => `\`${r}\``).join(", ") : "none";
 	const reasons = d.triage.reasons.slice(0, MAX_REASONS).map((r) => `- ${neutralize(r)}`).filter((l) => l.length > 2);
 	return [
 		RAISED_RISK_MARKER,
-		`#### Risk raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
+		`#### Level raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
 		"",
 		`The path rules gave **${d.rule.level}** (matched: ${rules}). Triage judged the change riskier and raised it to **${d.triage.proposedLevel}**, which decides the reviewers and the gate for this commit.`,
 		"",
@@ -102845,7 +102845,7 @@ function renderRaisedRisk(d) {
 	].join("\n");
 }
 /**
-* Keeps one comment on the pull request that says why the risk level was raised: created
+* Keeps one comment on the pull request that says why the level was raised: created
 * when triage first raises it, updated when the reasons or the head change, and turned into
 * a short "no longer raised" note when a later head is not raised. Best effort.
 */

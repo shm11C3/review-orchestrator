@@ -40,7 +40,7 @@ export function renderSummary(d: Decision): string {
   const r = d.resolution;
   const dg = r.downgrade;
   const lines: string[] = [];
-  lines.push(`### Risk ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
+  lines.push(`### Level ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
   lines.push("");
   if (d.policySource === "builtin") {
     lines.push(

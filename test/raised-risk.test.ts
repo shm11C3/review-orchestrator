@@ -28,7 +28,7 @@ describe("raised-risk comment", () => {
   // level and the model's reasons, and model text cannot mention people or inject markup.
   it("states the levels and the reasons, neutralized", () => {
     const body = renderRaisedRisk(decision("L4", "abcdef1234567", ["calls @alice <b>now</b>"]));
-    expect(body).toContain("Risk raised to L4 (from L2) for `abcdef1`");
+    expect(body).toContain("Level raised to L4 (from L2) for `abcdef1`");
     expect(body).toContain("matched: `core`");
     expect(body).toContain("@​alice");
     expect(body).not.toContain("<b>");

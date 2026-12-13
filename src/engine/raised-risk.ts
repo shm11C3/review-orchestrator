@@ -2,7 +2,7 @@ import { compareLevel } from "../core/levels.js";
 import type { Decision } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 
-/** Marks the one comment per pull request that explains a raised risk level. */
+/** Marks the one comment per pull request that explains a raised level. */
 export const RAISED_RISK_MARKER = "<!-- review-orchestrator:risk-raised -->";
 
 const MAX_REASONS = 6;
@@ -28,7 +28,7 @@ export function triageRaised(d: Decision): boolean {
 }
 
 /**
- * The comment explaining why triage raised the risk level, or a short note that the
+ * The comment explaining why triage raised the level, or a short note that the
  * current head is no longer raised. Pure.
  */
 export function renderRaisedRisk(d: Decision): string {
@@ -39,7 +39,7 @@ export function renderRaisedRisk(d: Decision): string {
       final === d.rule.level
         ? "the path rules' level"
         : `the path rules gave ${d.rule.level}, and the policy's downgrade rules set it to ${final}`;
-    return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
+    return `${RAISED_RISK_MARKER}\nLevel for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
   }
   const rules =
     d.rule.matched.length > 0 ? d.rule.matched.map((r) => `\`${r}\``).join(", ") : "none";
@@ -49,7 +49,7 @@ export function renderRaisedRisk(d: Decision): string {
     .filter((l) => l.length > 2);
   return [
     RAISED_RISK_MARKER,
-    `#### Risk raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
+    `#### Level raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
     "",
     `The path rules gave **${d.rule.level}** (matched: ${rules}). Triage judged the change riskier and raised it to **${d.triage.proposedLevel}**, which decides the reviewers and the gate for this commit.`,
     "",
@@ -60,7 +60,7 @@ export function renderRaisedRisk(d: Decision): string {
 }
 
 /**
- * Keeps one comment on the pull request that says why the risk level was raised: created
+ * Keeps one comment on the pull request that says why the level was raised: created
  * when triage first raises it, updated when the reasons or the head change, and turned into
  * a short "no longer raised" note when a later head is not raised. Best effort.
  */

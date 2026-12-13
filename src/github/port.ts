@@ -125,6 +125,16 @@ export interface CheckRunAction {
   identifier: string;
 }
 
+export type CommitStatusState = "pending" | "success" | "failure" | "error";
+
+export interface CommitStatusWrite {
+  context: string;
+  state: CommitStatusState;
+  /** At most 140 characters. */
+  description: string;
+  targetUrl?: string;
+}
+
 export interface CheckRunWrite {
   id?: number;
   headSha: string;
@@ -188,6 +198,11 @@ export interface GitHubPort {
    */
   listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]>;
   writeCheckRun(r: RepoRef, run: CheckRunWrite): Promise<number>;
+  /**
+   * Sets a commit status. Unlike a check run it belongs to no check suite and is matched
+   * by its context name, so a branch rule requiring that name always sees it.
+   */
+  setCommitStatus(r: RepoRef, sha: string, status: CommitStatusWrite): Promise<void>;
   /** Number of pull requests matching a search query. */
   countPulls(query: string): Promise<number>;
   /** "admin" | "maintain" | "write" | "triage" | "read" | "none". */

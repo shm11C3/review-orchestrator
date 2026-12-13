@@ -69,3 +69,9 @@ Keep `mode: shadow` while you collect evidence. `replay` and `report` show wheth
 rules and the reviewers behave well on your past pull requests. When they do, switch to
 `mode: enforce` and make `review-gate` a required check. See the README sections on
 checking a policy before committing and on switching to enforce.
+
+The gate is also published as a commit status named `review-gate`, written together with
+the check run. Branch rules see it whichever check suite the check run lands in (a check
+run made with the workflow token can land in a suite the rule does not look at, and the
+merge box then says the required check "is expected"). The workflow therefore needs
+`statuses: write`, which `review-orchestrator init` grants in the workflow it writes.

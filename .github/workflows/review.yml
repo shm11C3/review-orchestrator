@@ -5,14 +5,16 @@
 #   jobs:
 #     review:
 #       uses: shm11C3/review-orchestrator/.github/workflows/review.yml@v0
-#       permissions: { contents: read, pull-requests: write, checks: write, issues: write }
+#       permissions: { contents: read, pull-requests: write, checks: write, issues: write, statuses: write }
 #       secrets:
 #         ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 #
 # `review-orchestrator init` writes that caller. What the caller must grant:
-#   - permissions: at least contents read, pull-requests write, checks write and issues
-#     write (the `reevaluate` job declares exactly these four and nothing else, so it never
-#     gets an OIDC token), plus id-token write when `environment` is set (GitHub OIDC for
+#   - permissions: at least contents read, pull-requests write, checks write, issues
+#     write and statuses write (the `reevaluate` job declares exactly these five and nothing
+#     else, so it never gets an OIDC token). The gate is also published as a commit status
+#     named `review-gate`: branch rules match it by name whichever check suite the check run
+#     lands in. Without `statuses: write` the run logs it and goes on, plus id-token write when `environment` is set (GitHub OIDC for
 #     Claude or Amazon Bedrock). A called workflow cannot raise the caller's permissions.
 #     The `orchestrate` job declares no permissions block: it gets what the caller grants,
 #     and a block asking for id-token would fail the runs of callers that use API keys and
@@ -180,12 +182,13 @@ jobs:
     # Explicit permissions: without a block this job would inherit whatever the caller
     # grants, including `id-token: write` for an OIDC caller, and it never needs a token.
     # Unlisted permissions (id-token among them) become none. A nested job may not ask for
-    # more than the caller grants, so the caller must grant at least these four.
+    # more than the caller grants, so the caller must grant at least these five.
     permissions:
       contents: read
       pull-requests: write
       checks: write
       issues: write
+      statuses: write
     concurrency:
       group: review-orchestrator-reevaluate-${{ github.event.pull_request.number || github.event.issue.number }}
       # Queue, do not cancel: a cancelled run stays on the pull request as a failed check.

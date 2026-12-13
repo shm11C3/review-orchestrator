@@ -3,6 +3,7 @@ import type {
   CheckRunInfo,
   CheckRunWrite,
   CommentInfo,
+  CommitStatusWrite,
   GitHubPort,
   PullInfo,
   ReactionInfo,
@@ -256,6 +257,18 @@ export class FakeGitHub implements GitHubPort {
     const id = this.nextId++;
     this.checkRuns.push({ ...run, id });
     return id;
+  }
+  /** Every status set, in order. */
+  statusWrites: { sha: string; context: string; state: string; description: string }[] = [];
+  /** When set, setCommitStatus rejects with it (e.g. a 403 without statuses: write). */
+  statusError: Error | null = null;
+  async setCommitStatus(_r: RepoRef, sha: string, status: CommitStatusWrite) {
+    if (this.statusError) throw this.statusError;
+    this.statusWrites.push({ sha, ...status });
+  }
+  /** The latest status of a context on a commit. */
+  statusOf(sha: string, context: string) {
+    return this.statusWrites.findLast((s) => s.sha === sha && s.context === context);
   }
   async countPulls(query: string) {
     this.queries.push(query);

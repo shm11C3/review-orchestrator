@@ -134,7 +134,7 @@ async function handle(
       `PR #${number}: ${d.rule.level} -> ${d.resolution.finalLevel} (${d.resolution.downgrade.reason}), gate ${d.gate.enforcedConclusion}${result.reused ? " [reused decision]" : ""}`,
     );
   } catch (e) {
-    if (isPolicyProblem(e)) await reportPolicyError(gh, repo, number, e);
+    if (isPolicyProblem(e)) await reportPolicyError(gh, repo, number, e, core.warning);
     throw e;
   }
 }

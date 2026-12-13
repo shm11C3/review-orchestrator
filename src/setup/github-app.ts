@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 /** Permissions and events the App needs (spec §18.3). */
 export const APP_PERMISSIONS = {
   checks: "write",
+  statuses: "write",
   pull_requests: "write",
   issues: "write",
   contents: "read",

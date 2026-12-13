@@ -6,10 +6,11 @@ import { strategyFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { CheckRunAction, GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
+import { CHECK_NAME, statusForGate, writeGate } from "./gate-write.js";
 import { syncApprovalGuidanceComment } from "./approval-guidance.js";
 import { syncLevelRaisedComment } from "./level-raised.js";
 
-export const CHECK_NAME = "review-gate";
+export { CHECK_NAME };
 export const MISS_CANDIDATE_LABEL = "review-miss:candidate";
 export const APPROVE_ACTION: CheckRunAction = {
   label: "Approve",
@@ -173,19 +174,27 @@ export async function publish(
   const g = decision.gate;
   const completed = g.conclusion !== "pending";
   const buttons = opts.buttonsAvailable ?? false;
-  const id = await gh.writeCheckRun(repo, {
-    ...(opts.existingCheckId ? { id: opts.existingCheckId } : {}),
-    headSha: decision.headSha,
-    name: CHECK_NAME,
-    status: completed ? "completed" : "in_progress",
-    ...(completed ? { conclusion: g.conclusion as "success" | "neutral" | "action_required" } : {}),
-    title: checkTitle(decision),
-    summary: renderSummary(decision),
-    // Always send the list when buttons are in use, so an approved check loses its button.
-    ...(buttons
-      ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] }
-      : {}),
-  });
+  const id = await writeGate(
+    gh,
+    repo,
+    {
+      ...(opts.existingCheckId ? { id: opts.existingCheckId } : {}),
+      headSha: decision.headSha,
+      name: CHECK_NAME,
+      status: completed ? "completed" : "in_progress",
+      ...(completed
+        ? { conclusion: g.conclusion as "success" | "neutral" | "action_required" }
+        : {}),
+      title: checkTitle(decision),
+      summary: renderSummary(decision),
+      // Always send the list when buttons are in use, so an approved check loses its button.
+      ...(buttons
+        ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] }
+        : {}),
+    },
+    statusForGate(g),
+    opts.log,
+  );
 
   if (opts.botLogin) {
     await syncBotApproval(gh, repo, decision, opts.policy, opts.botLogin, opts.log);

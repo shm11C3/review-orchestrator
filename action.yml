@@ -2,7 +2,7 @@ name: review-orchestrator
 description: Route pull requests to the right reviewers by review level, and gate merges on the result.
 inputs:
   github-token:
-    description: Token with pull-requests, checks and issues write access.
+    description: Token with pull-requests, checks, issues and statuses write access.
     required: true
   policy-path:
     description: Path of the policy file, read from the base branch.

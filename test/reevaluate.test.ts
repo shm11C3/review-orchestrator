@@ -3,6 +3,7 @@ import { CodeRabbitReviewer } from "../src/adapters/coderabbit.js";
 import { SelfReviewer } from "../src/adapters/self.js";
 import type { ReviewerAdapter } from "../src/adapters/types.js";
 import { handlePullRequest } from "../src/engine/handle.js";
+import { NEEDS_CREDENTIALED_RUN } from "../src/engine/progress.js";
 import { FakeGitHub, FakeLlm, file, REPO } from "./fakes.js";
 import { POLICY_YAML } from "./policy-fixture.js";
 
@@ -147,6 +148,31 @@ describe("existingOnly (re-evaluation without credentials)", () => {
     expect(byName["self"]).toBe("planned");
     expect(byName["coderabbit"]).toBe("planned");
     expect(r.decision.gate.conclusion).not.toBe("success");
+    // No run with credentials may come on its own, so the step says how to get one.
+    const self = r.decision.steps.find((s) => s.reviewer === "self");
+    expect(self?.note).toBe(NEEDS_CREDENTIALED_RUN);
+  });
+
+  // Protects: the step left for a run with credentials is run by the next such run (a push
+  // or workflow_dispatch), and the waiting note goes away.
+  it("lets the next run with credentials start the step it left", async () => {
+    const policy = POLICY_YAML.replace(
+      "L4: { type: review, reviewers: [coderabbit], fallback: self, require_human: true }",
+      "L4: { type: review, reviewers: [self], fallback: coderabbit, require_human: true }",
+    );
+    const { gh, decide, reevaluate } = world(policy);
+    const pr = gh.addPr(1, [file("apps/api/src/server.ts")]);
+    pr.pull.draft = true;
+    await decide(1);
+    pr.pull.draft = false;
+    await reevaluate(1);
+
+    const r = await decide(1);
+    const self = r.decision.steps.find((s) => s.reviewer === "self");
+    expect(self?.state).toBe("completed");
+    expect(self?.note).toBeUndefined();
+    const fallback = r.decision.steps.find((s) => s.reviewer === "coderabbit");
+    expect(fallback?.state).not.toBe("triggered");
   });
 
   // Protects: a decision made under another policy is not advanced; the pull request run

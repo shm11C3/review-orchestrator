@@ -256,7 +256,7 @@ GitHub の environment と Claude のフェデレーションルールを作れ�
 [docs/anthropic-oidc.md](docs/anthropic-oidc.md)、完全な例は
 [examples/claude-api-oidc](examples/claude-api-oidc) を参照してください。
 
-再評価の job（`pull_request_review` と `issue_comment`）は Claude の認証情報を持たないため、PR の job が head に記録した判断を進めるだけで、自分では判断しません。
+再評価の job（`pull_request_review` と `issue_comment`）は Claude の認証情報を持たないため、PR の job が head に記録した判断を進めるだけで、自分では判断しません。この job が始めるはずの LLM レビューは「利用不可」にせず待たせるので、代わりにフォールバックが動くことはありません。そのステップの注記に、コミットを push するか、その PR についてワークフローを実行する（`workflow_dispatch` で `pr-number` を指定）よう表示します。
 
 ### コミットする前にポリシーを確かめる（読み取り専用）
 

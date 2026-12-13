@@ -12,6 +12,10 @@ import type { Decision, ReviewStep } from "../core/types.js";
 
 const MAX_ROUNDS = 10;
 
+/** Note on a step a run without credentials left for one with them. */
+export const NEEDS_CREDENTIALED_RUN =
+  "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)";
+
 /**
  * Observe triggered reviewers, trigger what the plan needs next, and re-evaluate the
  * gate. Safe to call repeatedly (on every review event) for the same decision.
@@ -65,6 +69,9 @@ export async function progress(
         const s = steps[i] as ReviewStep;
         const adapter = adapters.get(s.reviewer);
         if (!adapter && leaveUnstarted.has(s.reviewer)) {
+          // Not unavailable: no fallback starts and no quota is spent on its behalf. The
+          // note says how to get the run with credentials when none is coming on its own.
+          steps[i] = { ...s, note: NEEDS_CREDENTIALED_RUN };
           deferred.add(i);
           continue;
         }
@@ -88,8 +95,10 @@ export async function progress(
           continue;
         }
         try {
-          const update = await adapter.trigger(run, s);
-          steps[i] = { ...s, ...update };
+          const { note, ...rest } = s;
+          const base = note === NEEDS_CREDENTIALED_RUN ? rest : s;
+          const update = await adapter.trigger(run, base);
+          steps[i] = { ...base, ...update };
           if ((steps[i] as ReviewStep).state === "planned") deferred.add(i);
         } catch (e) {
           steps[i] = { ...s, state: "failed", note: (e as Error).message.slice(0, 200) };

@@ -102695,6 +102695,8 @@ async function evaluateHumanApproval(i) {
 
 // src/engine/progress.ts
 const MAX_ROUNDS = 10;
+/** Note on a step a run without credentials left for one with them. */
+const NEEDS_CREDENTIALED_RUN = "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)";
 /**
 * Observe triggered reviewers, trigger what the plan needs next, and re-evaluate the
 * gate. Safe to call repeatedly (on every review event) for the same decision.
@@ -102738,6 +102740,10 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 			const s = steps[i];
 			const adapter = adapters.get(s.reviewer);
 			if (!adapter && leaveUnstarted.has(s.reviewer)) {
+				steps[i] = {
+					...s,
+					note: NEEDS_CREDENTIALED_RUN
+				};
 				deferred.add(i);
 				continue;
 			}
@@ -102760,9 +102766,11 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 				continue;
 			}
 			try {
-				const update = await adapter.trigger(run, s);
+				const { note, ...rest } = s;
+				const base = note === "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)" ? rest : s;
+				const update = await adapter.trigger(run, base);
 				steps[i] = {
-					...s,
+					...base,
 					...update
 				};
 				if (steps[i].state === "planned") deferred.add(i);

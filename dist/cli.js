@@ -85052,7 +85052,7 @@ ${PERMISSIONS.map((p) => `      ${p}`).join("\n")}
 ${awsStep}${step("Route and gate the pull request", true)}
 
   # Review events run from the pull request's merge ref, so they get no OIDC token. They
-  # re-evaluate the recorded decision; an LLM step they would start is marked unavailable.
+  # only advance the decision the pull request run recorded for the head; they never decide.
   reevaluate:
     if: github.event_name == 'pull_request_review'
     runs-on: ubuntu-latest
@@ -85458,7 +85458,7 @@ const MAX_ROUNDS = 10;
 * Observe triggered reviewers, trigger what the plan needs next, and re-evaluate the
 * gate. Safe to call repeatedly (on every review event) for the same decision.
 */
-async function progress(decision, run, adapters) {
+async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ */ new Set()) {
 	const strategy = strategyFor(run.policy, decision.strategyLevel);
 	let steps = decision.steps.map((s) => ({ ...s }));
 	const shadow = run.policy.mode === "shadow";
@@ -85496,6 +85496,10 @@ async function progress(decision, run, adapters) {
 		for (const i of toTrigger) {
 			const s = steps[i];
 			const adapter = adapters.get(s.reviewer);
+			if (!adapter && leaveUnstarted.has(s.reviewer)) {
+				deferred.add(i);
+				continue;
+			}
 			if (!adapter) {
 				steps[i] = {
 					...s,
@@ -85639,10 +85643,6 @@ async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
 	}
 	return null;
 }
-/**
-* Handle a pull request event end to end. The policy always comes from the base commit,
-* so a pull request cannot change the rules it is judged by.
-*/
 async function handlePullRequest(opts) {
 	const log = opts.log ?? (() => {});
 	const now = opts.now ?? (() => /* @__PURE__ */ new Date());
@@ -85676,6 +85676,12 @@ async function handlePullRequest(opts) {
 	const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
 	const previous = extractDecision(existing?.summary);
 	const reuse = !opts.fresh && previous !== null && previous.headSha === ctx.headSha && previous.policyHash === loaded.hash && !hasLlmReviewWithoutVerdict(previous, loaded.policy);
+	if (opts.existingOnly && !reuse) {
+		const sha = ctx.headSha.slice(0, 7);
+		const skipped = previous !== null && previous.headSha === ctx.headSha ? "the policy changed since the decision; the pull request run decides it again" : `no decision for ${sha} yet; the pull request run decides it`;
+		log(`skipped: ${skipped}`);
+		return { skipped };
+	}
 	const key = patchKey(ctx.files, ctx.filesTruncated);
 	const earlier = !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== void 0 ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log) : null;
 	const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
@@ -85709,7 +85715,8 @@ async function handlePullRequest(opts) {
 		buttonsAvailable: opts.buttonsAvailable ?? false
 	};
 	const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log, reviewerInstructions);
-	const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters);
+	const needsCredentials = opts.existingOnly ? new Set(Object.entries(loaded.policy.reviewers).filter(([name, cfg]) => LLM_ADAPTERS.has(cfg.adapter) && !adapters.has(name)).map(([name]) => name)) : void 0;
+	const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters, needsCredentials);
 	const drift = opts.policyText === void 0 ? await newerDefaultBranchPolicy({
 		gh,
 		repo,

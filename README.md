@@ -268,6 +268,8 @@ GitHub environment and the Claude federation rule (dry run unless you add `--app
 and verification steps are in [docs/anthropic-oidc.md](docs/anthropic-oidc.md); a complete example is in
 [examples/claude-api-oidc](examples/claude-api-oidc).
 
+The `reevaluate` job (on `pull_request_review` and `issue_comment`) has no Claude credential, so it only advances the decision the pull request run recorded for the head; it never decides on its own.
+
 ### Check a policy before committing it (read-only)
 
 ```bash

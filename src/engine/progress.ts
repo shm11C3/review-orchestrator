@@ -20,6 +20,11 @@ export async function progress(
   decision: Decision,
   run: RunContext,
   adapters: Map<string, ReviewerAdapter>,
+  /**
+   * Reviewers this run cannot start for lack of credentials. Their steps stay as they are
+   * (not unavailable, so no fallback runs) for the run that has the credentials.
+   */
+  leaveUnstarted: ReadonlySet<string> = new Set(),
 ): Promise<Decision> {
   const strategy = strategyFor(run.policy, decision.strategyLevel);
   let steps: ReviewStep[] = decision.steps.map((s) => ({ ...s }));
@@ -59,6 +64,10 @@ export async function progress(
       for (const i of toTrigger) {
         const s = steps[i] as ReviewStep;
         const adapter = adapters.get(s.reviewer);
+        if (!adapter && leaveUnstarted.has(s.reviewer)) {
+          deferred.add(i);
+          continue;
+        }
         if (!adapter) {
           steps[i] = {
             ...s,

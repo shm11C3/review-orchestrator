@@ -48,6 +48,11 @@ export interface HandleOptions {
   builtinPolicyWhenMissing?: boolean;
   /** Recompute the decision even if one exists for this head commit and policy. */
   fresh?: boolean;
+  /**
+   * Only advance the decision recorded for this head; never decide anew. For runs without
+   * the credentials the decision needs, such as re-evaluation on comments and reviews.
+   */
+  existingOnly?: boolean;
   llmFactory?: (c: LlmConfig) => LlmClient;
   adapters?: Map<string, ReviewerAdapter>;
   now?: () => Date;
@@ -61,6 +66,11 @@ export interface HandleResult {
   decision: Decision;
   reused: boolean;
   checkRunId?: number;
+}
+
+/** Returned instead of a result when `existingOnly` found no decision to advance. */
+export interface HandleSkipped {
+  skipped: string;
 }
 
 export class NoPolicyError extends Error {
@@ -162,7 +172,13 @@ async function findCarryable(
  * Handle a pull request event end to end. The policy always comes from the base commit,
  * so a pull request cannot change the rules it is judged by.
  */
-export async function handlePullRequest(opts: HandleOptions): Promise<HandleResult> {
+export function handlePullRequest(
+  opts: HandleOptions & { existingOnly?: false },
+): Promise<HandleResult>;
+export function handlePullRequest(opts: HandleOptions): Promise<HandleResult | HandleSkipped>;
+export async function handlePullRequest(
+  opts: HandleOptions,
+): Promise<HandleResult | HandleSkipped> {
   const log = opts.log ?? (() => {});
   const now = opts.now ?? (() => new Date());
   const { gh, repo } = opts;
@@ -208,6 +224,16 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
     previous.headSha === ctx.headSha &&
     previous.policyHash === loaded.hash &&
     !hasLlmReviewWithoutVerdict(previous, loaded.policy);
+
+  if (opts.existingOnly && !reuse) {
+    const sha = ctx.headSha.slice(0, 7);
+    const skipped =
+      previous !== null && previous.headSha === ctx.headSha
+        ? "the policy changed since the decision; the pull request run decides it again"
+        : `no decision for ${sha} yet; the pull request run decides it`;
+    log(`skipped: ${skipped}`);
+    return { skipped };
+  }
 
   const key = patchKey(ctx.files, ctx.filesTruncated);
   const earlier =
@@ -258,7 +284,16 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
   const adapters =
     opts.adapters ??
     buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log, reviewerInstructions);
-  const progressed = await progress(decision, run, adapters);
+  // A run without the credentials an LLM reviewer needs does not start it, and does not
+  // call it unavailable either: the run with credentials starts it.
+  const needsCredentials = opts.existingOnly
+    ? new Set(
+        Object.entries(loaded.policy.reviewers)
+          .filter(([name, cfg]) => LLM_ADAPTERS.has(cfg.adapter) && !adapters.has(name))
+          .map(([name]) => name),
+      )
+    : undefined;
+  const progressed = await progress(decision, run, adapters, needsCredentials);
   // Recomputed on every run, never carried over from an earlier decision.
   const { policyDrift: _stale, ...rest } = progressed;
   const drift =

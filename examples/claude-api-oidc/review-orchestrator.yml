@@ -33,7 +33,7 @@ permissions:
 concurrency:
   # One run per PR; a new push cancels the waiting run (this is also the debounce).
   # github.run_id keeps the group valid for a manual check run, which has no PR number.
-  group: review-orchestrator-${{ github.event.pull_request.number || github.event.inputs.pr-number || github.run_id }}
+  group: review-orchestrator-${{ github.event_name == 'pull_request_review' && 'review' || 'pr' }}-${{ github.event.pull_request.number || github.event.inputs.pr-number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

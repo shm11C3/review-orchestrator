@@ -84879,8 +84879,10 @@ permissions:
 ${PERMISSIONS.map((p) => `  ${p}`).join("\n")}
 
 concurrency:
-  # One run per PR; a new push cancels the waiting run (this is also the debounce).
-  group: review-orchestrator-\${{ github.event.pull_request.number || github.event.inputs.pr-number${anthropicOidc ? " || github.run_id" : ""} }}
+  # One run per PR and event kind; a new push cancels the waiting run (this is also the
+  # debounce). Review events have their own group: GitHub cancels a queued run when another
+  # enters the same group, so a review right after a push would cancel the push run.
+  group: review-orchestrator-\${{ github.event_name == 'pull_request_review' && 'review' || 'pr' }}-\${{ github.event.pull_request.number || github.event.inputs.pr-number${anthropicOidc ? " || github.run_id" : ""} }}
   cancel-in-progress: true
 
 jobs:`;

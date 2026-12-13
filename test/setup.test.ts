@@ -281,3 +281,17 @@ describe("universal starter rules", () => {
     expect(loadPolicy(BUILTIN_POLICY, {}).policy.triage).toBeUndefined();
   });
 });
+
+describe("generated workflow concurrency", () => {
+  // Protects: GitHub cancels a queued run when another enters the same concurrency group,
+  // so a review event right after a push must not share the push run's group.
+  it("puts review events in their own concurrency group", () => {
+    for (const o of [
+      { triage: "none", self: "anthropic" },
+      { triage: "anthropic", self: "anthropic", anthropicAuth: "oidc" },
+    ] as const) {
+      const wf = renderWorkflow("shm11C3/review-orchestrator@v0", o as never);
+      expect(wf).toContain("github.event_name == 'pull_request_review' && 'review' || 'pr'");
+    }
+  });
+});

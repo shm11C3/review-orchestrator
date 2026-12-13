@@ -4978,9 +4978,35 @@ const NO_COMMENT_APPROVAL_RULES = /* @__PURE__ */ new Set([
 	"triage-instructions",
 	"reviewer-instructions"
 ]);
-/** Whether comment approval works for a pull request that matched these rules. */
-function commentApprovalAllowed(policy, matchedRules) {
-	return policy.approval.human.includes("comment") && !matchedRules.some((r) => NO_COMMENT_APPROVAL_RULES.has(r));
+const excludedFromComments = (matchedRules) => matchedRules.some((r) => NO_COMMENT_APPROVAL_RULES.has(r));
+/**
+* Whether the author's own approval by comment counts for a pull request that matched these
+* rules (`approval.self`). The single source of truth for the check, the guidance comment
+* and the gate reason.
+*/
+function selfApprovalAllowed(policy, matchedRules) {
+	const mode = policy.approval.self;
+	if (mode === "never") return false;
+	if (mode === "always") return true;
+	return !excludedFromComments(matchedRules);
+}
+/** Whether the author's own approval by review or button may count at all. */
+function selfApprovalEnabled(policy) {
+	return policy.approval.self !== "never";
+}
+/**
+* Whether `login`'s approval comment counts for a pull request by `authorLogin` that matched
+* these rules. Others' comments never count on policy and instruction changes; the author's
+* follow `approval.self`.
+*/
+function commentApprovalAllowedFor(policy, matchedRules, login, authorLogin) {
+	if (!policy.approval.human.includes("comment")) return false;
+	if (login.toLowerCase() === authorLogin.toLowerCase()) return selfApprovalAllowed(policy, matchedRules);
+	return !excludedFromComments(matchedRules);
+}
+/** Whether some maintainer's comment would count here, so the command is worth showing. */
+function commentApprovalOffered(policy, matchedRules, authorLogin) {
+	return maintainersOf(policy).some((m) => commentApprovalAllowedFor(policy, matchedRules, m, authorLogin));
 }
 /**
 * The author is a maintainer and the only one, so GitHub's rule against approving your own
@@ -5014,13 +5040,16 @@ async function evaluateHumanApproval(i) {
 	const methods = new Set(policy.approval.human);
 	const buttons = methods.has("button") && i.buttonsAvailable;
 	const isMaintainer = (login) => maintainers.includes(login.toLowerCase());
-	const approvals = i.recorded.filter((a) => a.headSha === ctx.headSha && isMaintainer(a.by) && (a.method !== "button" || buttons));
+	const author = ctx.author.login.toLowerCase();
+	const selfOk = (login) => login.toLowerCase() !== author || selfApprovalEnabled(policy);
+	const counts = (a) => a.headSha === ctx.headSha && isMaintainer(a.by) && selfOk(a.by) && (a.method !== "button" || buttons) && (a.method !== "comment" || commentApprovalAllowedFor(policy, i.matchedRules, a.by, ctx.author.login));
+	const approvals = i.recorded.filter(counts);
 	if (methods.has("review")) {
 		const reviews = await gh.listReviews(repo, ctx.number);
 		const latest = /* @__PURE__ */ new Map();
 		for (const r of reviews) {
 			const login = r.userLogin.toLowerCase();
-			if (!isMaintainer(login)) continue;
+			if (!isMaintainer(login) || !selfOk(login)) continue;
 			if (![
 				"APPROVED",
 				"CHANGES_REQUESTED",
@@ -5037,7 +5066,7 @@ async function evaluateHumanApproval(i) {
 		});
 	}
 	if (buttons) for (const click of i.clicks) {
-		if (click.headSha !== ctx.headSha || !isMaintainer(click.by)) continue;
+		if (click.headSha !== ctx.headSha || !isMaintainer(click.by) || !selfOk(click.by)) continue;
 		if (!await hasWriteAccess(gh, repo, click.by)) continue;
 		approvals.push({
 			by: click.by.toLowerCase(),
@@ -5046,9 +5075,9 @@ async function evaluateHumanApproval(i) {
 			headSha: ctx.headSha
 		});
 	}
-	const commentAllowed = commentApprovalAllowed(policy, i.matchedRules);
-	if (commentAllowed) for (const c of await gh.listIssueComments(repo, ctx.number)) {
+	if (methods.has("comment")) for (const c of await gh.listIssueComments(repo, ctx.number)) {
 		if (!isMaintainer(c.userLogin)) continue;
+		if (!commentApprovalAllowedFor(policy, i.matchedRules, c.userLogin, ctx.author.login)) continue;
 		const sha = COMMENT_PATTERN.exec(c.body)?.[1];
 		if (!sha || !ctx.headSha.startsWith(sha.toLowerCase())) continue;
 		if (!await hasWriteAccess(gh, repo, c.userLogin)) continue;
@@ -5065,13 +5094,14 @@ async function evaluateHumanApproval(i) {
 		approvals: unique
 	};
 	const authorIsMaintainer = isMaintainer(ctx.author.login);
-	const others = maintainers.filter((m) => m !== ctx.author.login.toLowerCase());
+	const others = maintainers.filter((m) => m !== author);
 	let reason = "maintainer approval required";
 	if (maintainers.length === 0) reason = "maintainer approval required, but no maintainers are configured";
 	else if (authorIsMaintainer && others.length === 0) {
 		const limit = "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request";
+		const commentAllowed = commentApprovalAllowedFor(policy, i.matchedRules, ctx.author.login, ctx.author.login);
 		const command = `comment \`/review-orchestrator approve ${ctx.headSha.slice(0, 7)}\``;
-		reason = commentAllowed ? buttons ? `${limit}; ${command} or use the Approve button on this check (see the pull request comment)` : `${limit}; ${command} (see the pull request comment)` : buttons ? `${limit}, so use the Approve button on this check` : `${limit}. Let coding agents open pull requests under their own identity, or use the GitHub App's Approve button (see the docs)`;
+		reason = !selfApprovalEnabled(policy) ? "maintainer approval required: the author is the only maintainer and approval.self is never, so their own approval does not count; another maintainer must approve (or an admin can bypass the rule)" : commentAllowed ? buttons ? `${limit}; ${command} or use the Approve button on this check (see the pull request comment)` : `${limit}; ${command} (see the pull request comment)` : buttons ? `${limit}, so use the Approve button on this check` : `${limit}. Let coding agents open pull requests under their own identity, or use the GitHub App's Approve button (see the docs)`;
 	} else if (buttons) reason = "maintainer approval required: approve the pull request or use the Approve button on this check";
 	return {
 		approved: false,
@@ -5119,8 +5149,10 @@ function renderApprovalGuidance(d, policy, opts) {
 	const methods = new Set(policy.approval.human);
 	const sole = authorIsOnlyMaintainer(policy, d.author.login);
 	const matchedExcluded = d.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r));
-	const commentOk = commentApprovalAllowed(policy, d.rule.matched);
-	const button = methods.has("button") && opts.buttonsAvailable;
+	const commentOk = commentApprovalOffered(policy, d.rule.matched, d.author.login);
+	const selfNever = policy.approval.self === "never";
+	const authorMaintainer = maintainersOf(policy).includes(d.author.login.toLowerCase());
+	const button = methods.has("button") && opts.buttonsAvailable && !(sole && selfNever);
 	const reviewOk = methods.has("review") && !sole;
 	const how = [];
 	if (reviewOk) how.push("- Approve the pull request (a review).");
@@ -5137,9 +5169,14 @@ function renderApprovalGuidance(d, policy, opts) {
 	if (how.length + blocks.length > 0) {
 		lines.push("How to approve:", ...how, ...blocks);
 		lines.push("", `An approval counts for this commit only; a new commit needs a new approval.`);
-	} else lines.push("No approval method works for the author here; a repository admin can merge by bypassing the rule.");
-	if (sole && methods.has("review")) lines.push("", `GitHub does not let the author (${mention(d.author.login)}) approve their own pull request, so a review does not count here.`);
-	if (methods.has("comment") && matchedExcluded) lines.push("", `Comments do not count for changes to the review policy; approve by review${button ? " or the Approve button" : ""}.`);
+	} else if (sole && selfNever) lines.push(`The author's own approval does not count under this policy (${code("approval.self: never")}); another maintainer must approve, or a repository admin can merge by bypassing the rule.`);
+	else lines.push("No approval method works for the author here; a repository admin can merge by bypassing the rule.");
+	if (sole && !selfNever && methods.has("review")) lines.push("", `GitHub does not let the author (${mention(d.author.login)}) approve their own pull request, so a review does not count here.`);
+	if (selfNever && authorMaintainer && !sole) lines.push("", "The author's own approval does not count under this policy.");
+	if (methods.has("comment") && matchedExcluded && !(sole && commentOk)) {
+		const instead = [reviewOk ? "a review" : "", button ? "the Approve button" : ""].filter(Boolean);
+		lines.push("", commentOk ? "On changes to the review policy or its instruction files only the author's comment counts; other maintainers approve by review." : `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`);
+	}
 	return lines.join("\n");
 }
 /**
@@ -84847,7 +84884,18 @@ const approvalSchema = strictObject({
 	* one at merge). Off: the bot leaves those to the human. Never applies to policy,
 	* triage-instruction and reviewer-instruction changes.
 	*/
-	bot_approves_require_human: optional(boolean(), false)
+	bot_approves_require_human: optional(boolean(), false),
+	/**
+	* Whether the pull request's author may approve it. `never`: their approval never counts.
+	* `except_policy`: it counts, except on policy and instruction changes (comments never
+	* count there). `always`: it counts everywhere, and the author's own comment counts even
+	* on policy and instruction changes.
+	*/
+	self: optional(picklist([
+		"never",
+		"except_policy",
+		"always"
+	]), "except_policy")
 });
 const DEFAULT_PATHS = {
 	docs_paths: ["**/*.md", "docs/**"],
@@ -84951,7 +84999,8 @@ const policyObject = strictObject({
 	approval: optional(approvalSchema, () => ({
 		bot: "off",
 		human: ["review"],
-		bot_approves_require_human: false
+		bot_approves_require_human: false,
+		self: "except_policy"
 	}))
 });
 const policySchema = pipe(policyObject, rawCheck(({ dataset, addIssue }) => {

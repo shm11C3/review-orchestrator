@@ -84,7 +84,25 @@ describe("approval guidance comment", () => {
     );
     expect(body).not.toContain("/review-orchestrator approve 06df3ee");
     expect(body).toContain("Comments do not count for changes to the review policy");
+    expect(body).toContain("approve with a review.");
     expect(body).toContain("- Approve the pull request");
+  });
+
+  // Protects: for a sole-maintainer author of a policy change, the comment does not tell them
+  // to approve by review right after saying GitHub does not let them (as on HardwareVisualizer
+  // #3129); it only says comments do not count, next to the admin bypass.
+  it("does not suggest a review a sole-maintainer author cannot give", () => {
+    const body = renderApprovalGuidance(
+      decision({ matched: ["policy-self"] }),
+      policyWith("[review, comment]"),
+      { buttonsAvailable: false },
+    );
+    expect(body).toContain("does not let the author");
+    expect(body).toContain("repository admin can merge by bypassing the rule");
+    expect(body).toContain(
+      "Comments do not count for changes to the review policy or its instruction files.",
+    );
+    expect(body).not.toContain("approve with");
   });
 
   // Protects: when no method works for the author, the comment says who can still merge.

@@ -115,11 +115,15 @@ export function renderApprovalGuidance(d: Decision, policy: Policy, opts: Guidan
     lines.push("", "The author's own approval does not count under this policy.");
   }
   if (methods.has("comment") && matchedExcluded && !(sole && commentOk)) {
+    // Name only the methods that work here: a sole-maintainer author cannot review.
+    const instead = [reviewOk ? "a review" : "", button ? "the Approve button" : ""].filter(
+      Boolean,
+    );
     lines.push(
       "",
       commentOk
-        ? "On changes to the review policy only the author's comment counts; other maintainers approve by review."
-        : `Comments do not count for changes to the review policy; approve by review${button ? " or the Approve button" : ""}.`,
+        ? "On changes to the review policy or its instruction files only the author's comment counts; other maintainers approve by review."
+        : `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`,
     );
   }
   return lines.join("\n");

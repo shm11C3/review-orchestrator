@@ -1,0 +1,219 @@
+# Reusable workflow: the whole review-orchestrator setup behind one `uses:` job.
+#
+# A repository calls it with its triggers, the permissions it grants, and one job:
+#
+#   jobs:
+#     review:
+#       uses: shm11C3/review-orchestrator/.github/workflows/review.yml@v0
+#       permissions: { contents: read, pull-requests: write, checks: write, issues: write }
+#       secrets:
+#         ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+#
+# `review-orchestrator init` writes that caller. What the caller must grant:
+#   - permissions: at least contents read, pull-requests write, checks write and issues
+#     write (the `reevaluate` job declares exactly these four and nothing else, so it never
+#     gets an OIDC token), plus id-token write when `environment` is set (GitHub OIDC for
+#     Claude or Amazon Bedrock). A called workflow cannot raise the caller's permissions.
+#     The `orchestrate` job declares no permissions block: it gets what the caller grants,
+#     and a block asking for id-token would fail the runs of callers that use API keys and
+#     do not grant it.
+#   - secrets: pass only the LLM credentials the policy needs, each mapped by name under
+#     `secrets:` (those declared under `on.workflow_call.secrets` below). `secrets: inherit`
+#     also works, but hands this workflow every secret of the caller. The action reads
+#     credentials from the environment by name, and a reusable workflow cannot know an
+#     arbitrary name, so only the declared names are passed on. A policy that names another
+#     secret needs the action used directly (README).
+#
+# Which action code runs: the same commit as this file. A caller pinned to
+# `.../review.yml@v0.8.0` runs the action of v0.8.0, not of a moving ref. Inside a reusable
+# workflow `uses:` cannot take an expression, so each job checks out this repository at
+# `job.workflow_sha` and runs it as a local action. `job.workflow_repository` and
+# `job.workflow_sha` name the repository and commit of the workflow file that defines the
+# job; they differ from `github.repository` / `github.sha` only in reusable workflows.
+# They are available on GitHub.com, not on GitHub Enterprise Server.
+#
+# pull_request_target safety: that checkout is review-orchestrator's own code, at the
+# commit the caller pinned. It is never the pull request: nothing from the pull request is
+# checked out or executed, and the action reads everything through the API. Do not add a
+# checkout of the PR head to this file.
+name: review-orchestrator
+
+on:
+  workflow_call:
+    secrets:
+      ANTHROPIC_API_KEY:
+        description: Anthropic API key, for a policy that uses Claude without OIDC.
+        required: false
+      OPENAI_API_KEY:
+        description: API key for an OpenAI-compatible provider that a policy names OPENAI_API_KEY.
+        required: false
+      TRIAGE_API_KEY:
+        description: API key of the OpenAI-compatible triage model (the `init` name).
+        required: false
+      REVIEW_API_KEY:
+        description: API key of the OpenAI-compatible self reviewer (the `init` name).
+        required: false
+    inputs:
+      environment:
+        description: >-
+          Environment of the run that may call an LLM with GitHub OIDC (Claude API through
+          workload identity federation, or Amazon Bedrock). The federation rule or the AWS
+          role trusts only this environment, whose deployment branches should be limited to
+          the default branch. Empty: no environment and no OIDC; use API key secrets.
+        type: string
+        default: ""
+      policy-path:
+        description: Path of the policy file, read from the base branch.
+        type: string
+        default: .review-policy.yaml
+      dry-run:
+        description: Compute and log the decision without writing to GitHub or calling paid reviewers.
+        type: boolean
+        default: false
+      builtin-policy-when-missing:
+        description: Without a policy file, label with a built-in policy instead of failing. Nothing is gated.
+        type: boolean
+        default: true
+      check-claude-auth:
+        description: >-
+          Verify the Claude credential with a free token-counting call instead of handling a
+          pull request. Pass it from your own workflow_dispatch input (see the README). See docs/anthropic-oidc.md.
+        type: boolean
+        default: false
+      aws-role-arn:
+        description: IAM role to assume through GitHub OIDC before the action, for Amazon Bedrock (empty means none).
+        type: string
+        default: ""
+      aws-region:
+        description: AWS region for Amazon Bedrock (used with aws-role-arn).
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Timeout of each job.
+        type: number
+        default: 15
+
+jobs:
+  # Pull request events and manual runs. The only job that gets an environment, an OIDC
+  # token and LLM credentials. `pull_request` works too (no fork support: forks get a
+  # read-only token and no secrets); this repository's own smoke test uses it.
+  # No permissions block here: it gets what the caller grants. Declaring id-token would
+  # fail callers that use API keys and do not grant it; the environment-bound OIDC token
+  # exists only when the caller grants id-token write.
+  orchestrate:
+    if: >-
+      github.event_name == 'pull_request_target' || github.event_name == 'pull_request'
+      || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # An empty name means no environment: the same as the widely used form
+    # `environment: ${{ cond && 'name' || '' }}`. Not yet verified by a real run here.
+    environment: ${{ inputs.environment }}
+    concurrency:
+      # One run per PR; a new push cancels the waiting run (this is also the debounce).
+      # github.run_id keeps the group valid for a manual run without a PR number.
+      group: review-orchestrator-${{ github.event.pull_request.number || github.event.inputs.pr-number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request_target' || github.event_name == 'pull_request' }}
+    steps:
+      - name: Check out review-orchestrator itself (never the pull request)
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .review-orchestrator
+          persist-credentials: false
+          sparse-checkout: |
+            /action.yml
+            /dist/
+          sparse-checkout-cone-mode: false
+
+      # Opt-in: the role is assumed only when the caller passes `aws-role-arn`, or sets an
+      # `environment` (Bedrock through OIDC needs one anyway) that has AWS_ROLE_ARN. A
+      # repository-level AWS_ROLE_ARN variable alone does not trigger it. The inputs come
+      # from the caller's `vars`, which do not include variables set on the environment;
+      # `vars` here do, which is why the environment variable is a fallback.
+      - name: Assume the AWS role for Amazon Bedrock
+        if: inputs.aws-role-arn != '' || (inputs.environment != '' && vars.AWS_ROLE_ARN != '')
+        uses: aws-actions/configure-aws-credentials@v6.3.1
+        with:
+          role-to-assume: ${{ inputs.aws-role-arn || vars.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.aws-region || vars.AWS_REGION }}
+
+      - name: Route and gate the pull request
+        uses: ./.review-orchestrator
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          policy-path: ${{ inputs.policy-path }}
+          dry-run: ${{ inputs.dry-run }}
+          builtin-policy-when-missing: ${{ inputs.builtin-policy-when-missing }}
+          check-claude-auth: ${{ inputs.check-claude-auth }}
+        env:
+          # Variables of the caller repository (and of `environment`). Empty when unset.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          TRIAGE_BASE_URL: ${{ vars.TRIAGE_BASE_URL }}
+          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
+          REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+          # Secrets: those the caller passed (or all of them, with `secrets: inherit`).
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
+          REVIEW_API_KEY: ${{ secrets.REVIEW_API_KEY }}
+
+  # Reviews and comments that can change the decision. They run from the pull request's
+  # merge ref, so they get no OIDC token, no environment and no LLM credential: they only
+  # advance the decision the pull request run recorded for the head; they never decide.
+  # Own concurrency group: GitHub cancels a queued job when another enters the same group,
+  # so sharing the group above would let a review cancel the queued push run.
+  reevaluate:
+    if: >-
+      (github.event_name == 'pull_request_review'
+        && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'issue_comment'
+        && github.event.issue.pull_request
+        && (github.event.comment.user.login == 'coderabbitai[bot]'
+          || startsWith(github.event.comment.body, '/review-orchestrator approve ')))
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # Explicit permissions: without a block this job would inherit whatever the caller
+    # grants, including `id-token: write` for an OIDC caller, and it never needs a token.
+    # Unlisted permissions (id-token among them) become none. A nested job may not ask for
+    # more than the caller grants, so the caller must grant at least these four.
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      issues: write
+    concurrency:
+      group: review-orchestrator-reevaluate-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Check out review-orchestrator itself (never the pull request)
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .review-orchestrator
+          persist-credentials: false
+          sparse-checkout: |
+            /action.yml
+            /dist/
+          sparse-checkout-cone-mode: false
+
+      - name: Re-evaluate after a review or comment
+        uses: ./.review-orchestrator
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          policy-path: ${{ inputs.policy-path }}
+          dry-run: ${{ inputs.dry-run }}
+          builtin-policy-when-missing: ${{ inputs.builtin-policy-when-missing }}
+        env:
+          # The policy is loaded and validated before the recorded decision is reused, and
+          # it may refer to these variables (an openai-compatible base URL or model). They
+          # are not credentials; the LLM secrets stay with the orchestrate job.
+          TRIAGE_BASE_URL: ${{ vars.TRIAGE_BASE_URL }}
+          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
+          REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}

@@ -209,28 +209,80 @@ with an API key secret, then move to OIDC when you run it for real.
 
 ### 1. Zero config: one workflow file
 
-Add a workflow that uses the action. With no policy file in the repository, a built-in
-policy runs in shadow mode: every PR gets a `review:L0`–`review:L4` label and a neutral
-`review-gate` check explaining why. Nothing is gated and no LLM is called.
+Call the reusable workflow. You write the triggers, the permissions you grant and one job;
+the jobs, concurrency groups, fork guards and comment filters live in
+[`review.yml`](.github/workflows/review.yml) and update with the version you pin. With no
+policy file in the repository, a built-in policy runs in shadow mode: every PR gets a
+`review:L0`–`review:L4` label and a neutral `review-gate` check explaining why. Nothing is
+gated and no LLM is called.
 
 ```yaml
 # .github/workflows/review-orchestrator.yml
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, closed]
-permissions:
-  contents: read
-  pull-requests: write
-  checks: write
-  issues: write
+  pull_request_review:
+    types: [submitted, dismissed]
+  issue_comment:
+    types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pull request to re-evaluate
+        required: true
 jobs:
-  orchestrate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: shm11C3/review-orchestrator@v0 # @v0 follows the latest v0.x.y; pin to a commit SHA for real use
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+  review:
+    # @v0 follows the latest v0.x.y; pin to a commit SHA for real use
+    uses: shm11C3/review-orchestrator/.github/workflows/review.yml@v0
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      issues: write
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
+
+The workflow runs the action of the same commit you pinned (it checks out
+review-orchestrator itself, never the pull request), so `@v0.8.0` runs v0.8.0 and a SHA
+runs that SHA. It uses the `job.workflow_repository` and `job.workflow_sha` contexts, so
+it needs GitHub.com; GitHub Enterprise Server does not have them yet. There, call the
+action directly (below).
+
+**Inputs** (all optional, passed with `with:`):
+
+| Input                         | Default               | Meaning                                                                                                                                                                                                                                                                         |
+| ----------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `environment`                 | none                  | Environment of the run that may call an LLM with GitHub OIDC (Claude API federation, Amazon Bedrock). The federation rule or AWS role trusts only this environment; limit its deployment branches to the default branch. Needs `id-token: write` in the caller's `permissions`. |
+| `policy-path`                 | `.review-policy.yaml` | Policy file, read from the base branch.                                                                                                                                                                                                                                         |
+| `dry-run`                     | `false`               | Log the decision without writing to GitHub or calling paid reviewers.                                                                                                                                                                                                           |
+| `builtin-policy-when-missing` | `true`                | Use the built-in policy when there is no policy file.                                                                                                                                                                                                                           |
+| `check-claude-auth`           | `false`               | Verify the Claude credential instead of handling a PR. Pass `${{ inputs.check-claude-auth \|\| false }}` from your own `workflow_dispatch` input.                                                                                                                               |
+| `aws-role-arn`, `aws-region`  | none                  | Assume this role through GitHub OIDC before the action, for Amazon Bedrock (needs `environment`). `AWS_ROLE_ARN` / `AWS_REGION` set as variables on the `environment` are used too; a repository-level `AWS_ROLE_ARN` alone does not make the workflow assume a role.           |
+| `timeout-minutes`             | `15`                  | Timeout of each job.                                                                                                                                                                                                                                                            |
+
+**What the caller grants.** `permissions` on the `review` job: at least `contents: read`,
+`pull-requests: write`, `checks: write` and `issues: write`, plus `id-token: write` with
+`environment`. A called workflow cannot raise them. Reviews and comments run in a second
+job that declares exactly those four permissions, so it never gets an OIDC token, and it
+has no environment and no LLM credential.
+
+**Secrets and variables passed to the action.** Pass only the secrets your policy needs,
+by name under `secrets:` (the example above passes `ANTHROPIC_API_KEY`; `init` writes the
+right lines for your policy, and none for Claude through OIDC or Amazon Bedrock). The
+workflow accepts the secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `TRIAGE_API_KEY` and
+`REVIEW_API_KEY`, all optional. `secrets: inherit` also works, but it hands the workflow
+every secret of the repository, which is more than it needs. The variables
+`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_WORKSPACE_ID`,
+`TRIAGE_BASE_URL`, `TRIAGE_MODEL`, `REVIEW_BASE_URL` and `REVIEW_MODEL` (the names `init`
+generates) are read from the repository's (or the environment's) variables. A policy whose
+`api_key_secret` is another name cannot be passed by a reusable workflow; use the action
+directly.
+
+**Using the action directly** still works for custom setups, such as other secret names,
+GitHub Enterprise Server or extra steps: `uses: shm11C3/review-orchestrator@v0` with
+`github-token: ${{ secrets.GITHUB_TOKEN }}` and the secrets as `env`. `init --workflow
+standalone` writes that full two-job workflow.
 
 ### 2. Generate a policy with `init`
 
@@ -242,7 +294,7 @@ npx -y github:shm11C3/review-orchestrator init \
 ```
 
 `init` detects lockfiles, CodeRabbit and Dependabot/Renovate, writes
-`.review-policy.yaml` and the full workflow (both in shadow mode), never overwrites
+`.review-policy.yaml` and the caller workflow (both in shadow mode; `--workflow standalone` writes the full two-job workflow instead), never overwrites
 without `--force`, and prints the secrets and variables to add. The policy has rules that
 work in any repository (CI workflows, release and signing files, lockfiles, docs) and, with
 an LLM chosen, triage on, so levels are meaningful before you write any rule of your own.

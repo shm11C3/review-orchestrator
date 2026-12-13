@@ -80,6 +80,8 @@ overwrites the subject.**
   `gh api repos/<owner>/<repo> --jq '.owner.id, .id'`
 - The `workflow_ref` condition also pins the workflow file, so another workflow in the same
   environment cannot use the rule.
+  With the reusable workflow, `workflow_ref` (and `sub`) still name your calling workflow
+  file; the reusable file appears in `job_workflow_ref`, so the condition above is unchanged.
 - Use a dedicated workspace with a spend limit for the reviews.
 - Repositories created after 2026-07-15 may use the subject
   `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:review-orchestrator`; compare it
@@ -123,9 +125,9 @@ secret and its line in the workflow.
 ## Things to know
 
 - **Review events never get a token.** They run from the pull request's merge ref, so the
-  generated workflow handles them in a separate job without `id-token: write`. Reviewers
-  that use the Claude API are unavailable there and the policy's `fallback` applies.
-  The decision recorded earlier is reused, so triage does not run again.
+  workflow handles them in a separate job without the environment, so no token that the
+  federation rule trusts is issued there. That job only advances the decision the pull
+  request run recorded; an LLM step it would start waits for a push or a manual run.
 - **How the token gets to the SDK.** The Action requests the OIDC token (about five minutes
   of validity), writes it to a file under `RUNNER_TEMP` (mode 0600), and sets
   `ANTHROPIC_IDENTITY_TOKEN_FILE` to it; it does not set `ANTHROPIC_IDENTITY_TOKEN`. The

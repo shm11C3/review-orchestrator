@@ -1,0 +1,28 @@
+# Runs the reusable workflow from this pull request's commit in dry-run mode, so a change to
+# review.yml, action.yml or dist/ is exercised on GitHub before it is released: the checkout
+# at job.workflow_sha, the local action, an empty environment and the action itself.
+# Dry run: nothing is written to GitHub and no LLM is called.
+name: reusable-workflow smoke test
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/review.yml
+      - .github/workflows/reusable-smoke.yml
+      - action.yml
+      - dist/**
+
+permissions: {}
+
+jobs:
+  smoke:
+    # The reevaluate job declares these four, and a nested job may not exceed the caller's
+    # grant. dry-run writes nothing, and fork PRs get a read-only token from GitHub anyway.
+    uses: ./.github/workflows/review.yml
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      issues: write
+    with:
+      dry-run: true

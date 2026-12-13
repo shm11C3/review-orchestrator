@@ -7,6 +7,9 @@
 # for pull requests from forks. That is safe only because nothing from the pull request
 # is checked out or executed: the action reads everything through the API.
 # Do not add a checkout step of the PR head to this workflow.
+#
+# The jobs, concurrency groups, fork guards and comment filters are in the reusable
+# workflow; pin it to a commit SHA once you have tried it.
 name: review-orchestrator
 
 on:
@@ -14,6 +17,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, closed]
   pull_request_review:
     types: [submitted, dismissed]
+  issue_comment:
+    types: [created, edited]
   workflow_dispatch:
     inputs:
       pr-number:
@@ -24,57 +29,18 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
-  pull-requests: write
-  checks: write
-  issues: write
-
-concurrency:
-  # One run per PR; a new push cancels the waiting run (this is also the debounce).
-  # github.run_id keeps the group valid for a manual check run, which has no PR number.
-  group: review-orchestrator-${{ github.event_name == 'pull_request_review' && 'review' || 'pr' }}-${{ github.event.pull_request.number || github.event.inputs.pr-number || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  # GitHub OIDC. Claude API: the Claude Console federation rule trusts only the "review-orchestrator" environment
-  # (sub: repo:OWNER/REPO:environment:review-orchestrator).
-  # Restrict that environment's deployment branches to the default branch, so only the
-  # base-branch workflow can get a token. See docs/anthropic-oidc.md.
-  orchestrate:
-    if: github.event_name != 'pull_request_review'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: review-orchestrator
+  review:
+    uses: shm11C3/review-orchestrator/.github/workflows/review.yml@<pinned-commit-sha>
     permissions:
       contents: read
       pull-requests: write
       checks: write
       issues: write
       id-token: write
-    steps:
-      # Pin this to a commit SHA once you have tried it.
-      - name: Route and gate the pull request
-        uses: shm11C3/review-orchestrator@<pinned-commit-sha>
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          # 'false' for every event but a manual run that ticks the check.
-          check-claude-auth: ${{ inputs.check-claude-auth || 'false' }}
-        env:
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
-
-  # Review events run from the pull request's merge ref, so they get no OIDC token. They
-  # only advance the decision the pull request run recorded for the head; they never decide.
-  # An LLM step they would start waits for a push or a workflow_dispatch run.
-  reevaluate:
-    if: github.event_name == 'pull_request_review'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      # Pin this to a commit SHA once you have tried it.
-      - name: Re-evaluate after a review
-        uses: shm11C3/review-orchestrator@<pinned-commit-sha>
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+    with:
+      # The Claude Console federation rule trusts only this environment (sub:
+      # repo:OWNER/REPO:environment:review-orchestrator); limit its deployment branches
+      # to the default branch.
+      environment: review-orchestrator
+      check-claude-auth: ${{ inputs.check-claude-auth || false }}

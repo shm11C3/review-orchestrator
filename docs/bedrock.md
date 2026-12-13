@@ -24,7 +24,8 @@ Three things differ from the usual setup:
   The subject for `pull_request_target` is not documented. Limit the environment's
   deployment branches to the default branch, and put `AWS_ROLE_ARN` and `AWS_REGION` in it.
 - **Review events never get the role.** They run from the pull request's merge ref, so the
-  generated workflow handles them in a separate job without `id-token: write`.
+  workflow handles them in a separate job without the environment, so no token that the
+  role trusts is issued there.
 - **Permissions are `bedrock-mantle:*`, not `bedrock:InvokeModel`.** The client calls the
   Messages API on `bedrock-mantle.{region}.api.aws`. Attach `AmazonBedrockMantleInferenceAccess`
   or allow `bedrock-mantle:CreateInference` (see AWS's

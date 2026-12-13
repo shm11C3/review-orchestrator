@@ -39,12 +39,13 @@ nothing is gated until you switch to `enforce`.
 4. Open a pull request. It gets a `review:L0`-`review:L4` label and a neutral `review-gate`
    check that explains the decision.
 
-The workflow uses `shm11C3/review-orchestrator@v0`, which follows the latest `v0.x.y`
-release. For anything beyond a trial, pin the action to a full commit SHA and let
-Dependabot or Renovate update it; the SHA of a release is on its release page.
+The workflow calls `shm11C3/review-orchestrator/.github/workflows/review.yml@v0`, which
+follows the latest `v0.x.y` release. For anything beyond a trial, pin it to a full commit
+SHA and let Dependabot or Renovate update it; the SHA of a release is on its release page.
+The reusable workflow runs the action code of the same commit.
 
 ```yaml
-- uses: shm11C3/review-orchestrator@<full commit SHA> # v0.5.0
+uses: shm11C3/review-orchestrator/.github/workflows/review.yml@<full commit SHA> # v0.8.0
 ```
 
 ## Stage 2: move to OIDC when you run it for real

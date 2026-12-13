@@ -437,3 +437,63 @@ describe("reviewer agreement with a sample step", () => {
     ]);
   });
 });
+
+describe("review fixes for sampled cascade steps", () => {
+  const cascade = (sampled: string) =>
+    ({
+      type: "cascade",
+      reviewers: ["a", "b", "c"],
+      escalate_on: { min_severity: "high" },
+      sample: { reviewers: [sampled], rate: 1 },
+    }) as unknown as Parameters<typeof advance>[1];
+
+  // Protects: copying a finished sample result into a cascade step keeps the chain moving, so
+  // the next cascade reviewer starts in the same round instead of waiting for another event.
+  it("starts the next cascade reviewer after copying a completed sample with a high finding", () => {
+    const steps: ReviewStep[] = [
+      { reviewer: "a", role: "primary", state: "completed", findingsCount: 1, maxSeverity: "high" },
+      { reviewer: "b", role: "cascade", state: "planned" },
+      { reviewer: "c", role: "cascade", state: "planned" },
+      { reviewer: "b", role: "sample", state: "completed", findingsCount: 1, maxSeverity: "high" },
+    ];
+    const r = advance(steps, cascade("b"));
+    expect(r.steps[1]).toMatchObject({ state: "completed", viaSample: true });
+    expect(r.toTrigger).toEqual([2]);
+  });
+
+  // Protects: the report counts a review that fills both the sample and a cascade or fallback
+  // role once, so sampling does not double a reviewer's runs and findings.
+  it("does not count a step that followed the sample in reviewer-quality totals", () => {
+    const record = {
+      decision: {
+        schema: 1,
+        repo: "acme/app",
+        pr: 7,
+        headSha: "h",
+        baseSha: "b",
+        policyHash: "x",
+        mode: "enforce",
+        rule: { level: "L3", floor: "L0", matched: [], requireHuman: false, unmatchedFiles: 0 },
+        strategyLevel: "L3",
+        steps: [
+          { reviewer: "self", role: "primary", state: "completed", findingsCount: 0 },
+          {
+            reviewer: "coderabbit",
+            role: "fallback",
+            state: "completed",
+            findingsCount: 3,
+            viaSample: true,
+          },
+          { reviewer: "coderabbit", role: "sample", state: "completed", findingsCount: 3 },
+        ],
+        gate: { reasons: [] },
+        missCandidate: false,
+        updatedAt: "2026-12-14T00:00:00Z",
+      } as unknown as DecisionRecord["decision"],
+      labels: [],
+      source: "replay",
+    } as DecisionRecord;
+    const cr = buildQuality([record]).reviewers.find((r) => r.name === "coderabbit");
+    expect(cr).toMatchObject({ runs: 1, completed: 1, findings: 3 });
+  });
+});

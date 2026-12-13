@@ -131,6 +131,8 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
     // Reviewer -> level it reviewed at: audit steps run the pre-downgrade (rule-level) strategy.
     const ran = new Map<string, Level>();
     for (const s of d.steps) {
+      // A cascade or fallback step that followed a sample step is the same review: count it once.
+      if (s.viaSample) continue;
       const q = ensure(s.reviewer);
       q.runs++;
       if (s.state === "unavailable") q.unavailable++;

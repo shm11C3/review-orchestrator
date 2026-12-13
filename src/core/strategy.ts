@@ -153,6 +153,7 @@ export function advance(
   // A cascade or fallback step whose reviewer is also sampled is never started itself: it
   // follows the sample step, so the reviewer runs once (and spends its quota once) per head.
   const started: number[] = [];
+  let followed = false;
   for (const i of new Set(toTrigger)) {
     const s = next[i] as ReviewStep;
     const sample = next.find((x) => x.role === "sample" && x.reviewer === s.reviewer);
@@ -163,6 +164,18 @@ export function advance(
     // Still planned (about to be triggered this round): the next round copies its state.
     if (sample.state === "planned") continue;
     next[i] = followSample(s, sample);
+    followed = true;
+  }
+  if (followed) {
+    // A copied result can move the chain on (a completed result with a high finding
+    // escalates to the next cascade reviewer; an unavailable one starts the fallback), and
+    // the caller stops when nothing is left to trigger, so advance again now. Copied steps
+    // are no longer planned, so this ends.
+    const again = advance(next, strategy);
+    return {
+      steps: again.steps,
+      toTrigger: [...new Set([...started, ...again.toTrigger])].toSorted((a, b) => a - b),
+    };
   }
   return { steps: next, toTrigger: started.toSorted((a, b) => a - b) };
 }

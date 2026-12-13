@@ -4754,6 +4754,7 @@ function advance(steps, strategy) {
 		}
 	}
 	const started = [];
+	let followed = false;
 	for (const i of new Set(toTrigger)) {
 		const s = next[i];
 		const sample = next.find((x) => x.role === "sample" && x.reviewer === s.reviewer);
@@ -4763,6 +4764,14 @@ function advance(steps, strategy) {
 		}
 		if (sample.state === "planned") continue;
 		next[i] = followSample(s, sample);
+		followed = true;
+	}
+	if (followed) {
+		const again = advance(next, strategy);
+		return {
+			steps: again.steps,
+			toTrigger: [.../* @__PURE__ */ new Set([...started, ...again.toTrigger])].toSorted((a, b) => a - b)
+		};
 	}
 	return {
 		steps: next,

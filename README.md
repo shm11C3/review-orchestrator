@@ -72,6 +72,11 @@ or an error while counting misses keeps the rule level.
 
 ### Tuning how the LLM judges risk
 
+When triage raises the level above the path rules, the orchestrator keeps one comment on the
+pull request saying so: the rule level, the new level and the model's reasons (mentions and
+markup neutralized). It is updated in place on new commits and becomes a short note when a
+later commit is no longer raised.
+
 Each repository can change how the model judges risk with `triage.prompt`:
 
 ```yaml

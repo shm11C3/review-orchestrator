@@ -207,6 +207,12 @@ export class FakeGitHub implements GitHubPort {
   async listIssueComments(_r: RepoRef, number: number, since?: string) {
     return this.pr(number).comments.filter((c) => !since || c.createdAt >= since);
   }
+  async updateIssueComment(_r: RepoRef, commentId: number, body: string) {
+    for (const pr of this.prs.values()) {
+      const c = pr.comments.find((x) => x.id === commentId);
+      if (c) c.body = body;
+    }
+  }
   async createIssueComment(_r: RepoRef, number: number, body: string) {
     const pr = this.pr(number);
     const id = this.nextId++;

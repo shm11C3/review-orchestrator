@@ -379,6 +379,10 @@ export class OctokitPort implements GitHubPort {
     await this.octokit.issues.createComment({ ...r, issue_number: number, body });
   }
 
+  async updateIssueComment(r: RepoRef, commentId: number, body: string): Promise<void> {
+    await this.octokit.issues.updateComment({ ...r, comment_id: commentId, body });
+  }
+
   async addLabels(r: RepoRef, number: number, labels: string[]): Promise<void> {
     if (labels.length === 0) return;
     await this.octokit.issues.addLabels({ ...r, issue_number: number, labels });

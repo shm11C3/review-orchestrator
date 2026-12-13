@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FEEDBACK_FOOTER, renderSelfReview, SELF_REVIEW_MARKER } from "../src/adapters/self.js";
 import type { FindingFeedback } from "../src/core/feedback.js";
+import { embedDecision } from "../src/core/decision.js";
 import { buildReport, type DecisionRecord, renderReport } from "../src/core/report.js";
 import { collectFeedback } from "../src/engine/feedback.js";
 import { FakeGitHub, file, REPO } from "./fakes.js";
@@ -171,6 +172,27 @@ describe("collectFeedback", () => {
   });
 
   // Protects: only self-review comments are read, attributed to the reviewer named in the marker.
+  // Protects: a finding counts at the level its own review ran at, not the level of a later
+  // head's decision that the replay happens to record.
+  it("takes each review's level from the decision recorded on that review's head", async () => {
+    const gh = setup();
+    await post(gh);
+    const l3 = record(undefined, "L2").decision;
+    gh.checkRuns.push({
+      id: 900,
+      name: "review-gate",
+      headSha: "abcdef1234567",
+      summary: embedDecision({ ...l3, strategyLevel: "L3", headSha: "abcdef1234567" }),
+    } as never);
+    const [f] = await collectFeedback(gh, REPO, 1, "alice");
+    expect(f?.level).toBe("L3");
+    // Reported at L3 even though the replayed decision is L1.
+    const tallyL3 = buildReport([record([f as FindingFeedback], "L1")]).quality.reviewers.find(
+      (x) => x.name === "self",
+    )?.feedbackByLevel.L3;
+    expect(tallyL3?.posted).toBe(1);
+  });
+
   it("ignores reviews that are not self reviews and keeps each reviewer's id", async () => {
     const gh = setup();
     await gh.createReview(REPO, 1, {

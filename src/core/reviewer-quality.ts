@@ -146,7 +146,9 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
       if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
     }
     for (const f of feedback ?? []) {
-      const t = ensure(f.reviewer).feedbackByLevel[ran.get(f.reviewer) ?? d.strategyLevel];
+      const t = ensure(f.reviewer).feedbackByLevel[
+        f.level ?? ran.get(f.reviewer) ?? d.strategyLevel
+      ];
       t.posted++;
       t[labelOf(f)]++;
       if (actedOn(f)) t.actedOn++;

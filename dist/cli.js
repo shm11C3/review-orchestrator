@@ -508,7 +508,7 @@ function buildQuality(records) {
 			if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
 		}
 		for (const f of feedback ?? []) {
-			const t = ensure(f.reviewer).feedbackByLevel[ran.get(f.reviewer) ?? d.strategyLevel];
+			const t = ensure(f.reviewer).feedbackByLevel[f.level ?? ran.get(f.reviewer) ?? d.strategyLevel];
 			t.posted++;
 			t[labelOf(f)]++;
 			if (actedOn(f)) t.actedOn++;
@@ -4030,6 +4030,197 @@ var SelfReviewer = class {
 	}
 };
 
+// src/adapters/human.ts
+function maintainersOf(policy) {
+	return Object.values(policy.reviewers).flatMap((r) => r.adapter === "human" ? r.maintainers : []).map((m) => m.replace(/^@/, "").toLowerCase());
+}
+/**
+* Rules whose changes must be approved by review or button, never by comment (§17.4). The bot
+* never approves them either (ADR 0016).
+*/
+const NO_COMMENT_APPROVAL_RULES = /* @__PURE__ */ new Set([
+	"policy-self",
+	"triage-instructions",
+	"reviewer-instructions"
+]);
+const COMMENT_PATTERN = /^\/review-orchestrator approve ([0-9a-f]{7,40})\s*$/im;
+const WRITE_ROLES = /* @__PURE__ */ new Set([
+	"admin",
+	"maintain",
+	"write"
+]);
+async function hasWriteAccess(gh, repo, login) {
+	try {
+		return WRITE_ROLES.has(await gh.getPermission(repo, login));
+	} catch {
+		return false;
+	}
+}
+/**
+* Collect the approvals that count for the current head commit (spec §17.3). Every
+* method requires a configured maintainer, and every approval is bound to the head SHA.
+*/
+async function evaluateHumanApproval(i) {
+	const { gh, repo, ctx, policy } = i;
+	const maintainers = maintainersOf(policy);
+	const methods = new Set(policy.approval.human);
+	const buttons = methods.has("button") && i.buttonsAvailable;
+	const isMaintainer = (login) => maintainers.includes(login.toLowerCase());
+	const approvals = i.recorded.filter((a) => a.headSha === ctx.headSha && isMaintainer(a.by) && (a.method !== "button" || buttons));
+	if (methods.has("review")) {
+		const reviews = await gh.listReviews(repo, ctx.number);
+		const latest = /* @__PURE__ */ new Map();
+		for (const r of reviews) {
+			const login = r.userLogin.toLowerCase();
+			if (!isMaintainer(login)) continue;
+			if (![
+				"APPROVED",
+				"CHANGES_REQUESTED",
+				"DISMISSED"
+			].includes(r.state)) continue;
+			const prev = latest.get(login);
+			if (!prev || (r.submittedAt ?? "") >= (prev.submittedAt ?? "")) latest.set(login, r);
+		}
+		for (const [login, r] of latest) if (r.state === "APPROVED" && r.commitId === ctx.headSha) approvals.push({
+			by: login,
+			method: "review",
+			at: r.submittedAt ?? "",
+			headSha: ctx.headSha
+		});
+	}
+	if (buttons) for (const click of i.clicks) {
+		if (click.headSha !== ctx.headSha || !isMaintainer(click.by)) continue;
+		if (!await hasWriteAccess(gh, repo, click.by)) continue;
+		approvals.push({
+			by: click.by.toLowerCase(),
+			method: "button",
+			at: click.at,
+			headSha: ctx.headSha
+		});
+	}
+	if (methods.has("comment") && !i.matchedRules.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))) for (const c of await gh.listIssueComments(repo, ctx.number)) {
+		if (!isMaintainer(c.userLogin)) continue;
+		const sha = COMMENT_PATTERN.exec(c.body)?.[1];
+		if (!sha || !ctx.headSha.startsWith(sha.toLowerCase())) continue;
+		if (!await hasWriteAccess(gh, repo, c.userLogin)) continue;
+		approvals.push({
+			by: c.userLogin.toLowerCase(),
+			method: "comment",
+			at: c.createdAt,
+			headSha: ctx.headSha
+		});
+	}
+	const unique = [...new Map(approvals.map((a) => [`${a.by}:${a.method}`, a])).values()];
+	if (unique.length > 0) return {
+		approved: true,
+		approvals: unique
+	};
+	const authorIsMaintainer = isMaintainer(ctx.author.login);
+	const others = maintainers.filter((m) => m !== ctx.author.login.toLowerCase());
+	let reason = "maintainer approval required";
+	if (maintainers.length === 0) reason = "maintainer approval required, but no maintainers are configured";
+	else if (authorIsMaintainer && others.length === 0) reason = buttons ? "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request, so use the Approve button on this check" : "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request. Let coding agents open pull requests under their own identity, or use the GitHub App's Approve button (see the docs)";
+	else if (buttons) reason = "maintainer approval required: approve the pull request or use the Approve button on this check";
+	return {
+		approved: false,
+		approvals: [],
+		reason
+	};
+}
+
+// src/engine/publish.ts
+const CHECK_NAME = "review-gate";
+const MISS_CANDIDATE_LABEL = "review-miss:candidate";
+const APPROVE_ACTION = {
+	label: "Approve",
+	description: "Approve as a maintainer",
+	identifier: "approve"
+};
+const BOT_REVIEW_MARKER = "<!-- review-orchestrator:bot-approval -->";
+function needsApproveButton(decision, policy, available) {
+	return available && policy.approval.human.includes("button") && decision.gate.humanRequired && !decision.gate.humanApproved && !decision.gate.humanAtMerge;
+}
+/**
+* Why the bot must not approve this decision even though the gate passes, or null. A change
+* to the policy or to the reviewer/triage instructions is never bot-approved. A change that
+* needs a maintainer that has not approved (`require_human`, or left to them at merge) is not either, unless
+* `approval.bot_approves_require_human` says so: the bot must not stand in for the human.
+*/
+function botApprovalExclusion(decision, policy) {
+	if (decision.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))) return "changes the policy or a prompt";
+	const strategy = strategyFor(policy, decision.strategyLevel);
+	if ((decision.gate.humanAtMerge === true || (decision.rule.requireHuman || "require_human" in strategy && strategy.require_human) && !decision.gate.humanApproved) && !policy.approval.bot_approves_require_human) return "needs a maintainer";
+	return null;
+}
+function botApprovalBody(decision) {
+	const g = decision.gate;
+	const reviewed = decision.steps.filter((s) => s.role !== "audit" && s.state === "completed").map((s) => s.reviewer);
+	const humans = (g.approvals ?? []).map((a) => `@${a.by} (${a.method})`);
+	const verdicts = decision.steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.verdict).map((s) => `${s.reviewer}: ${s.verdict}`);
+	return [
+		BOT_REVIEW_MARKER,
+		`review-orchestrator: risk ${decision.resolution.finalLevel}, every requirement for this level is met.`,
+		"",
+		`- Reviews completed: ${reviewed.join(", ") || "none required"}`,
+		...verdicts.length > 0 ? [`- Verdicts: ${verdicts.join(", ")}`] : [],
+		`- Maintainer approval: ${g.humanRequired ? humans.join(", ") || (g.humanAtMerge ? "decided at merge" : "required") : "not required"}`,
+		`- Commit: ${decision.headSha}`
+	].join("\n");
+}
+/**
+* Approve as the orchestrator once the gate passes, and withdraw that approval when the
+* gate no longer passes or the head moves (spec §17.2). Never runs in shadow mode.
+*/
+async function syncBotApproval(gh, repo, decision, policy, botLogin, log = () => {}) {
+	if (policy.approval.bot !== "when_gate_passes" || policy.mode !== "enforce") return;
+	const ours = (await gh.listReviews(repo, decision.pr)).filter((r) => r.userLogin === botLogin && r.state === "APPROVED");
+	const passing = decision.gate.conclusion === "success" && botApprovalExclusion(decision, policy) === null;
+	for (const r of ours) {
+		if (passing && r.commitId === decision.headSha) continue;
+		try {
+			await gh.dismissReview(repo, decision.pr, r.id, r.commitId === decision.headSha ? "review-orchestrator: requirements are no longer met." : "review-orchestrator: new commits were pushed.");
+		} catch (e) {
+			log(`could not dismiss approval ${r.id}: ${e.message}`);
+		}
+	}
+	if (passing && !ours.some((r) => r.commitId === decision.headSha)) await gh.createReview(repo, decision.pr, {
+		event: "APPROVE",
+		body: botApprovalBody(decision),
+		commitId: decision.headSha
+	});
+}
+function labelsFor(decision) {
+	const labels = [`risk:${decision.resolution.finalLevel}`];
+	const { className, reason } = decision.resolution.downgrade;
+	if (className && (reason === "shadow" || reason === "applied")) labels.push(`rv:class:${className}`);
+	if (decision.missCandidate) labels.push(MISS_CANDIDATE_LABEL);
+	return labels;
+}
+/** Write the decision as the `review-gate` check run and sync labels (spec §5 step 7). */
+async function publish(gh, repo, ctx, decision, opts) {
+	const wanted = labelsFor(decision);
+	const staleRisk = ctx.labels.filter((l) => LEVELS.some((lv) => l === `risk:${lv}`) && !wanted.includes(l));
+	for (const l of staleRisk) await gh.removeLabel(repo, ctx.number, l);
+	const already = new Set(ctx.labels);
+	const resolved = ctx.labels.includes("review-miss") || ctx.labels.includes("review-miss:rejected");
+	await gh.addLabels(repo, ctx.number, wanted.filter((l) => !already.has(l) && !(resolved && l === "review-miss:candidate")));
+	const g = decision.gate;
+	const completed = g.conclusion !== "pending";
+	const buttons = opts.buttonsAvailable ?? false;
+	const id = await gh.writeCheckRun(repo, {
+		...opts.existingCheckId ? { id: opts.existingCheckId } : {},
+		headSha: decision.headSha,
+		name: CHECK_NAME,
+		status: completed ? "completed" : "in_progress",
+		...completed ? { conclusion: g.conclusion } : {},
+		title: checkTitle(decision),
+		summary: renderSummary(decision),
+		...buttons ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] } : {}
+	});
+	if (opts.botLogin) await syncBotApproval(gh, repo, decision, opts.policy, opts.botLogin, opts.log);
+	return id;
+}
+
 // src/engine/feedback.ts
 /** Permissions that make a user a collaborator whose label counts. */
 const LABELLERS = /* @__PURE__ */ new Set([
@@ -4051,7 +4242,8 @@ async function collectFeedback(gh, repo, number, authorLogin, permissions = /* @
 		const reviewer = selfReviewReviewer(r.body ?? "");
 		return reviewer ? [{
 			id: r.id,
-			reviewer
+			reviewer,
+			commitId: r.commitId
 		}] : [];
 	});
 	if (reviews.length === 0) return [];
@@ -4065,27 +4257,48 @@ async function collectFeedback(gh, repo, number, authorLogin, permissions = /* @
 		}
 		return ok;
 	};
-	const out = [];
-	for (const review of reviews) for (const c of await gh.listReviewComments(repo, number, review.id)) {
-		let useful = 0;
-		let wrong = 0;
-		for (const x of await gh.listReviewCommentReactions(repo, c.id)) {
-			if (x.content !== "+1" && x.content !== "-1") continue;
-			if (isBot(x.userLogin, x.userType) || !await counts(x.userLogin)) continue;
-			if (x.content === "+1") useful++;
-			else wrong++;
+	const levels = /* @__PURE__ */ new Map();
+	const levelAt = async (commitId, reviewer) => {
+		if (!commitId) return void 0;
+		const key = `${commitId}:${reviewer}`;
+		if (!levels.has(key)) {
+			let level;
+			try {
+				const d = extractDecision((await gh.findCheckRun(repo, commitId, CHECK_NAME))?.summary);
+				const step = d?.steps.find((s) => s.reviewer === reviewer && s.state === "completed");
+				if (d && step) level = step.role === "audit" ? d.rule.level : d.strategyLevel;
+			} catch {
+				level = void 0;
+			}
+			levels.set(key, level);
 		}
-		const t = threads.get(c.id);
-		out.push({
-			reviewer: review.reviewer,
-			commentId: c.id,
-			path: t?.path ?? "",
-			line: t?.line ?? null,
-			useful,
-			wrong,
-			resolved: t?.isResolved ?? false,
-			outdated: t?.isOutdated ?? false
-		});
+		return levels.get(key);
+	};
+	const out = [];
+	for (const review of reviews) {
+		const level = await levelAt(review.commitId, review.reviewer);
+		for (const c of await gh.listReviewComments(repo, number, review.id)) {
+			let useful = 0;
+			let wrong = 0;
+			for (const x of await gh.listReviewCommentReactions(repo, c.id)) {
+				if (x.content !== "+1" && x.content !== "-1") continue;
+				if (isBot(x.userLogin, x.userType) || !await counts(x.userLogin)) continue;
+				if (x.content === "+1") useful++;
+				else wrong++;
+			}
+			const t = threads.get(c.id);
+			out.push({
+				reviewer: review.reviewer,
+				commentId: c.id,
+				path: t?.path ?? "",
+				line: t?.line ?? null,
+				useful,
+				wrong,
+				resolved: t?.isResolved ?? false,
+				outdated: t?.isOutdated ?? false,
+				...level ? { level } : {}
+			});
+		}
 	}
 	return out;
 }
@@ -84220,104 +84433,6 @@ async function newerDefaultBranchPolicy(args) {
 	}
 }
 
-// src/adapters/human.ts
-function maintainersOf(policy) {
-	return Object.values(policy.reviewers).flatMap((r) => r.adapter === "human" ? r.maintainers : []).map((m) => m.replace(/^@/, "").toLowerCase());
-}
-/**
-* Rules whose changes must be approved by review or button, never by comment (§17.4). The bot
-* never approves them either (ADR 0016).
-*/
-const NO_COMMENT_APPROVAL_RULES = /* @__PURE__ */ new Set([
-	"policy-self",
-	"triage-instructions",
-	"reviewer-instructions"
-]);
-const COMMENT_PATTERN = /^\/review-orchestrator approve ([0-9a-f]{7,40})\s*$/im;
-const WRITE_ROLES = /* @__PURE__ */ new Set([
-	"admin",
-	"maintain",
-	"write"
-]);
-async function hasWriteAccess(gh, repo, login) {
-	try {
-		return WRITE_ROLES.has(await gh.getPermission(repo, login));
-	} catch {
-		return false;
-	}
-}
-/**
-* Collect the approvals that count for the current head commit (spec §17.3). Every
-* method requires a configured maintainer, and every approval is bound to the head SHA.
-*/
-async function evaluateHumanApproval(i) {
-	const { gh, repo, ctx, policy } = i;
-	const maintainers = maintainersOf(policy);
-	const methods = new Set(policy.approval.human);
-	const buttons = methods.has("button") && i.buttonsAvailable;
-	const isMaintainer = (login) => maintainers.includes(login.toLowerCase());
-	const approvals = i.recorded.filter((a) => a.headSha === ctx.headSha && isMaintainer(a.by) && (a.method !== "button" || buttons));
-	if (methods.has("review")) {
-		const reviews = await gh.listReviews(repo, ctx.number);
-		const latest = /* @__PURE__ */ new Map();
-		for (const r of reviews) {
-			const login = r.userLogin.toLowerCase();
-			if (!isMaintainer(login)) continue;
-			if (![
-				"APPROVED",
-				"CHANGES_REQUESTED",
-				"DISMISSED"
-			].includes(r.state)) continue;
-			const prev = latest.get(login);
-			if (!prev || (r.submittedAt ?? "") >= (prev.submittedAt ?? "")) latest.set(login, r);
-		}
-		for (const [login, r] of latest) if (r.state === "APPROVED" && r.commitId === ctx.headSha) approvals.push({
-			by: login,
-			method: "review",
-			at: r.submittedAt ?? "",
-			headSha: ctx.headSha
-		});
-	}
-	if (buttons) for (const click of i.clicks) {
-		if (click.headSha !== ctx.headSha || !isMaintainer(click.by)) continue;
-		if (!await hasWriteAccess(gh, repo, click.by)) continue;
-		approvals.push({
-			by: click.by.toLowerCase(),
-			method: "button",
-			at: click.at,
-			headSha: ctx.headSha
-		});
-	}
-	if (methods.has("comment") && !i.matchedRules.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))) for (const c of await gh.listIssueComments(repo, ctx.number)) {
-		if (!isMaintainer(c.userLogin)) continue;
-		const sha = COMMENT_PATTERN.exec(c.body)?.[1];
-		if (!sha || !ctx.headSha.startsWith(sha.toLowerCase())) continue;
-		if (!await hasWriteAccess(gh, repo, c.userLogin)) continue;
-		approvals.push({
-			by: c.userLogin.toLowerCase(),
-			method: "comment",
-			at: c.createdAt,
-			headSha: ctx.headSha
-		});
-	}
-	const unique = [...new Map(approvals.map((a) => [`${a.by}:${a.method}`, a])).values()];
-	if (unique.length > 0) return {
-		approved: true,
-		approvals: unique
-	};
-	const authorIsMaintainer = isMaintainer(ctx.author.login);
-	const others = maintainers.filter((m) => m !== ctx.author.login.toLowerCase());
-	let reason = "maintainer approval required";
-	if (maintainers.length === 0) reason = "maintainer approval required, but no maintainers are configured";
-	else if (authorIsMaintainer && others.length === 0) reason = buttons ? "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request, so use the Approve button on this check" : "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request. Let coding agents open pull requests under their own identity, or use the GitHub App's Approve button (see the docs)";
-	else if (buttons) reason = "maintainer approval required: approve the pull request or use the Approve button on this check";
-	return {
-		approved: false,
-		approvals: [],
-		reason
-	};
-}
-
 // src/engine/progress.ts
 const MAX_ROUNDS = 10;
 /**
@@ -84433,99 +84548,6 @@ async function progress(decision, run, adapters) {
 		missCandidate: decision.missCandidate || isMissCandidate(decision.resolution.downgrade.reason, decision.resolution.audit, steps),
 		updatedAt: run.now().toISOString()
 	};
-}
-
-// src/engine/publish.ts
-const CHECK_NAME = "review-gate";
-const MISS_CANDIDATE_LABEL = "review-miss:candidate";
-const APPROVE_ACTION = {
-	label: "Approve",
-	description: "Approve as a maintainer",
-	identifier: "approve"
-};
-const BOT_REVIEW_MARKER = "<!-- review-orchestrator:bot-approval -->";
-function needsApproveButton(decision, policy, available) {
-	return available && policy.approval.human.includes("button") && decision.gate.humanRequired && !decision.gate.humanApproved && !decision.gate.humanAtMerge;
-}
-/**
-* Why the bot must not approve this decision even though the gate passes, or null. A change
-* to the policy or to the reviewer/triage instructions is never bot-approved. A change that
-* needs a maintainer that has not approved (`require_human`, or left to them at merge) is not either, unless
-* `approval.bot_approves_require_human` says so: the bot must not stand in for the human.
-*/
-function botApprovalExclusion(decision, policy) {
-	if (decision.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))) return "changes the policy or a prompt";
-	const strategy = strategyFor(policy, decision.strategyLevel);
-	if ((decision.gate.humanAtMerge === true || (decision.rule.requireHuman || "require_human" in strategy && strategy.require_human) && !decision.gate.humanApproved) && !policy.approval.bot_approves_require_human) return "needs a maintainer";
-	return null;
-}
-function botApprovalBody(decision) {
-	const g = decision.gate;
-	const reviewed = decision.steps.filter((s) => s.role !== "audit" && s.state === "completed").map((s) => s.reviewer);
-	const humans = (g.approvals ?? []).map((a) => `@${a.by} (${a.method})`);
-	const verdicts = decision.steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.verdict).map((s) => `${s.reviewer}: ${s.verdict}`);
-	return [
-		BOT_REVIEW_MARKER,
-		`review-orchestrator: risk ${decision.resolution.finalLevel}, every requirement for this level is met.`,
-		"",
-		`- Reviews completed: ${reviewed.join(", ") || "none required"}`,
-		...verdicts.length > 0 ? [`- Verdicts: ${verdicts.join(", ")}`] : [],
-		`- Maintainer approval: ${g.humanRequired ? humans.join(", ") || (g.humanAtMerge ? "decided at merge" : "required") : "not required"}`,
-		`- Commit: ${decision.headSha}`
-	].join("\n");
-}
-/**
-* Approve as the orchestrator once the gate passes, and withdraw that approval when the
-* gate no longer passes or the head moves (spec §17.2). Never runs in shadow mode.
-*/
-async function syncBotApproval(gh, repo, decision, policy, botLogin, log = () => {}) {
-	if (policy.approval.bot !== "when_gate_passes" || policy.mode !== "enforce") return;
-	const ours = (await gh.listReviews(repo, decision.pr)).filter((r) => r.userLogin === botLogin && r.state === "APPROVED");
-	const passing = decision.gate.conclusion === "success" && botApprovalExclusion(decision, policy) === null;
-	for (const r of ours) {
-		if (passing && r.commitId === decision.headSha) continue;
-		try {
-			await gh.dismissReview(repo, decision.pr, r.id, r.commitId === decision.headSha ? "review-orchestrator: requirements are no longer met." : "review-orchestrator: new commits were pushed.");
-		} catch (e) {
-			log(`could not dismiss approval ${r.id}: ${e.message}`);
-		}
-	}
-	if (passing && !ours.some((r) => r.commitId === decision.headSha)) await gh.createReview(repo, decision.pr, {
-		event: "APPROVE",
-		body: botApprovalBody(decision),
-		commitId: decision.headSha
-	});
-}
-function labelsFor(decision) {
-	const labels = [`risk:${decision.resolution.finalLevel}`];
-	const { className, reason } = decision.resolution.downgrade;
-	if (className && (reason === "shadow" || reason === "applied")) labels.push(`rv:class:${className}`);
-	if (decision.missCandidate) labels.push(MISS_CANDIDATE_LABEL);
-	return labels;
-}
-/** Write the decision as the `review-gate` check run and sync labels (spec §5 step 7). */
-async function publish(gh, repo, ctx, decision, opts) {
-	const wanted = labelsFor(decision);
-	const staleRisk = ctx.labels.filter((l) => LEVELS.some((lv) => l === `risk:${lv}`) && !wanted.includes(l));
-	for (const l of staleRisk) await gh.removeLabel(repo, ctx.number, l);
-	const already = new Set(ctx.labels);
-	const resolved = ctx.labels.includes("review-miss") || ctx.labels.includes("review-miss:rejected");
-	await gh.addLabels(repo, ctx.number, wanted.filter((l) => !already.has(l) && !(resolved && l === "review-miss:candidate")));
-	const g = decision.gate;
-	const completed = g.conclusion !== "pending";
-	const buttons = opts.buttonsAvailable ?? false;
-	const id = await gh.writeCheckRun(repo, {
-		...opts.existingCheckId ? { id: opts.existingCheckId } : {},
-		headSha: decision.headSha,
-		name: CHECK_NAME,
-		status: completed ? "completed" : "in_progress",
-		...completed ? { conclusion: g.conclusion } : {},
-		title: checkTitle(decision),
-		summary: renderSummary(decision),
-		...buttons ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] } : {}
-	});
-	if (opts.botLogin) await syncBotApproval(gh, repo, decision, opts.policy, opts.botLogin, opts.log);
-	return id;
 }
 
 // src/engine/handle.ts

@@ -4790,8 +4790,12 @@ function isMissCandidate(downgradeReason, audit, steps) {
 const RAISED_RISK_MARKER = "<!-- review-orchestrator:risk-raised -->";
 const MAX_REASONS = 6;
 const MAX_REASON_CHARS = 400;
-/** Model output must not notify people or break the comment's markup. */
-const neutralize = (s) => s.replace(/\s+/g, " ").trim().replace(/@/g, "@​").replace(/</g, "&lt;").slice(0, MAX_REASON_CHARS);
+/**
+* Model output must not notify people, render links or images, or break the comment's
+* markup: every Markdown metacharacter is backslash-escaped so the text renders literally,
+* HTML is escaped, and mentions get a zero-width space.
+*/
+const neutralize = (s) => s.replace(/\s+/g, " ").trim().slice(0, MAX_REASON_CHARS).replace(/[\\`*_{}[\]()#+\-.!|~>]/g, (c) => `\\${c}`).replace(/</g, "&lt;").replace(/@/g, "@​");
 /** Whether triage raised the level above the path rules, for this decision. */
 function triageRaised(d) {
 	return d.triage.ok && compareLevel(d.triage.proposedLevel, d.rule.level) > 0;
@@ -4802,7 +4806,11 @@ function triageRaised(d) {
 */
 function renderRaisedRisk(d) {
 	const sha = d.headSha.slice(0, 7);
-	if (!triageRaised(d)) return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${d.resolution.finalLevel}** from the path rules; triage no longer raises it.`;
+	if (!triageRaised(d)) {
+		const final = d.resolution.finalLevel;
+		const how = final === d.rule.level ? "the path rules' level" : `the path rules gave ${d.rule.level}, and the policy's downgrade rules set it to ${final}`;
+		return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
+	}
 	const rules = d.rule.matched.length > 0 ? d.rule.matched.map((r) => `\`${r}\``).join(", ") : "none";
 	const reasons = d.triage.reasons.slice(0, MAX_REASONS).map((r) => `- ${neutralize(r)}`).filter((l) => l.length > 2);
 	return [

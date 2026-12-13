@@ -8,9 +8,19 @@ export const RAISED_RISK_MARKER = "<!-- review-orchestrator:risk-raised -->";
 const MAX_REASONS = 6;
 const MAX_REASON_CHARS = 400;
 
-/** Model output must not notify people or break the comment's markup. */
+/**
+ * Model output must not notify people, render links or images, or break the comment's
+ * markup: every Markdown metacharacter is backslash-escaped so the text renders literally,
+ * HTML is escaped, and mentions get a zero-width space.
+ */
 const neutralize = (s: string): string =>
-  s.replace(/\s+/g, " ").trim().replace(/@/g, "@​").replace(/</g, "&lt;").slice(0, MAX_REASON_CHARS);
+  s
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_REASON_CHARS)
+    .replace(/[\\`*_{}[\]()#+\-.!|~>]/g, (c) => `\\${c}`)
+    .replace(/</g, "&lt;")
+    .replace(/@/g, "@\u200b");
 
 /** Whether triage raised the level above the path rules, for this decision. */
 export function triageRaised(d: Decision): boolean {
@@ -24,7 +34,12 @@ export function triageRaised(d: Decision): boolean {
 export function renderRaisedRisk(d: Decision): string {
   const sha = d.headSha.slice(0, 7);
   if (!triageRaised(d)) {
-    return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${d.resolution.finalLevel}** from the path rules; triage no longer raises it.`;
+    const final = d.resolution.finalLevel;
+    const how =
+      final === d.rule.level
+        ? "the path rules' level"
+        : `the path rules gave ${d.rule.level}, and the policy's downgrade rules set it to ${final}`;
+    return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${final}** (${how}); triage no longer raises it.`;
   }
   const rules =
     d.rule.matched.length > 0 ? d.rule.matched.map((r) => `\`${r}\``).join(", ") : "none";

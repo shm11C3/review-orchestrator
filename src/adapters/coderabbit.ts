@@ -71,11 +71,14 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
     // Claim, then reconcile. Concurrent runs for one pull request can pass the checks above
     // together, so each posts a marker comment and then lists the markers again: GitHub's
     // comment ids only grow, so the first `max_per_head` ids win and every other run backs off.
+    // The claim mentions nobody, so a losing claim never reaches CodeRabbit; only the winner
+    // then sends the request.
     const marker = this.marker(ctx.headSha);
-    const claimBody =
+    const how =
       this.config.trigger === "label"
-        ? `Requested a CodeRabbit review with the \`${this.config.label}\` label for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`
-        : `@coderabbitai review\n\n${marker}`;
+        ? `with the \`${this.config.label}\` label`
+        : "with a comment";
+    const claimBody = `Requested a CodeRabbit review ${how} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
     const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
     const winners = (await this.markerComments(run))
       .slice(0, this.config.budget.max_per_head)
@@ -91,9 +94,21 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
       return { state: "triggered", triggeredAt: now, note: "already triggered for this commit" };
     }
 
-    if (this.config.trigger === "label") {
-      await gh.removeLabel(repo, ctx.number, this.config.label);
-      await gh.addLabels(repo, ctx.number, [this.config.label]);
+    try {
+      if (this.config.trigger === "label") {
+        await gh.removeLabel(repo, ctx.number, this.config.label);
+        await gh.addLabels(repo, ctx.number, [this.config.label]);
+      } else {
+        await gh.createIssueComment(repo, ctx.number, "@coderabbitai review");
+      }
+    } catch (e) {
+      // No request went out: release the claim so a later run can try again.
+      await gh.deleteIssueComment(repo, claimId).catch((err: unknown) => {
+        run.log(
+          `coderabbit ${this.id}: could not release the trigger claim: ${(err as Error).message}`,
+        );
+      });
+      throw e;
     }
     return { state: "triggered", triggeredAt: run.now().toISOString() };
   }

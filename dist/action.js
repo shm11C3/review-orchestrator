@@ -91252,7 +91252,7 @@ var CodeRabbitReviewer = class {
 			};
 		}
 		const marker = this.marker(ctx.headSha);
-		const claimBody = this.config.trigger === "label" ? `Requested a CodeRabbit review with the \`${this.config.label}\` label for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}` : `@coderabbitai review\n\n${marker}`;
+		const claimBody = `Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
 		const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
 		if (!(await this.markerComments(run)).slice(0, this.config.budget.max_per_head).map((c) => c.id).includes(claimId)) {
 			try {
@@ -91266,9 +91266,16 @@ var CodeRabbitReviewer = class {
 				note: "already triggered for this commit"
 			};
 		}
-		if (this.config.trigger === "label") {
-			await gh.removeLabel(repo, ctx.number, this.config.label);
-			await gh.addLabels(repo, ctx.number, [this.config.label]);
+		try {
+			if (this.config.trigger === "label") {
+				await gh.removeLabel(repo, ctx.number, this.config.label);
+				await gh.addLabels(repo, ctx.number, [this.config.label]);
+			} else await gh.createIssueComment(repo, ctx.number, "@coderabbitai review");
+		} catch (e) {
+			await gh.deleteIssueComment(repo, claimId).catch((err) => {
+				run.log(`coderabbit ${this.id}: could not release the trigger claim: ${err.message}`);
+			});
+			throw e;
 		}
 		return {
 			state: "triggered",

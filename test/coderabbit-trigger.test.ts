@@ -56,12 +56,38 @@ describe("CodeRabbitReviewer.trigger: concurrent runs for one head", () => {
   it("leaves exactly one trigger comment when two runs pass the early check together (comment mode)", async () => {
     // Protects: a push run and a re-evaluation run that both slept through the debounce do
     // not both post `@coderabbitai review` (each would start a paid review).
-    const { pr, run } = setup();
+    const { gh, pr, run } = setup();
+    const posted: string[] = [];
+    const create = gh.createIssueComment.bind(gh);
+    gh.createIssueComment = async (r, n, body) => {
+      posted.push(body);
+      return create(r, n, body);
+    };
     const wait = barrier(2);
     const r = reviewer("comment");
     await Promise.all([r.trigger(run(wait), STEP), r.trigger(run(wait), STEP)]);
     expect(markers(pr)).toHaveLength(1);
-    expect(markers(pr)[0]?.body.startsWith("@coderabbitai review")).toBe(true);
+    // Every request ever posted, not only the surviving ones: deleting a request afterwards
+    // would not stop CodeRabbit from acting on it.
+    expect(posted.filter((b) => b.includes("@coderabbitai"))).toEqual(["@coderabbitai review"]);
+  });
+
+  it("releases its claim when the request cannot be sent, so a later run retries", async () => {
+    // Protects: a transient GitHub failure while toggling the label must not use up the
+    // commit's review budget for good.
+    const { gh, pr, run } = setup();
+    const add = gh.addLabels.bind(gh);
+    gh.addLabels = async () => {
+      throw new Error("502 from GitHub");
+    };
+    const r = reviewer("label");
+    await expect(r.trigger(run(barrier(1)), STEP)).rejects.toThrow("502");
+    expect(markers(pr)).toHaveLength(0);
+    gh.addLabels = add;
+    const retry = await r.trigger(run(barrier(1)), STEP);
+    expect(retry.state).toBe("triggered");
+    expect(retry.note).toBeUndefined();
+    expect(markers(pr)).toHaveLength(1);
   });
 
   it("re-adds the label exactly once when two runs pass the early check together (label mode)", async () => {

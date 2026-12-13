@@ -1,0 +1,145 @@
+import {
+  authorIsOnlyMaintainer,
+  commentApprovalAllowed,
+  NO_COMMENT_APPROVAL_RULES,
+} from "../adapters/human.js";
+import { triageAsksForMaintainer } from "../core/maintainer.js";
+import type { Decision } from "../core/types.js";
+import type { GitHubPort, RepoRef } from "../github/port.js";
+import type { Policy } from "../policy/schema.js";
+
+/** Marks the one comment per pull request that says how to approve. */
+export const APPROVAL_GUIDANCE_MARKER = "<!-- review-orchestrator:approval-needed -->";
+
+/** Whether the gate is waiting for a maintainer to approve this head commit. */
+export function waitsForMaintainer(d: Decision): boolean {
+  const g = d.gate;
+  return d.mode === "enforce" && g.humanRequired && !g.humanApproved && !g.humanAtMerge;
+}
+
+/** Names come from the policy, but keep them from breaking out of the inline code span. */
+const code = (s: string): string => `\`${s.replace(/`/g, "'")}\``;
+
+/** Logins must not notify anyone from this comment. */
+const mention = (login: string): string => `@​${login}`;
+
+/** Why a maintainer is needed, from the decision and the policy only (no model text). */
+function whyNeeded(d: Decision, policy: Policy): string {
+  const ruleNames = new Set(d.rule.matched);
+  const rules = policy.rules.filter((r) => r.require_human && ruleNames.has(r.name));
+  const strategy = policy.strategies[d.strategyLevel];
+  const byStrategy =
+    strategy !== undefined && "require_human" in strategy && strategy.require_human;
+  const parts: string[] = [];
+  if (rules.length > 0) {
+    parts.push(
+      `${rules.length === 1 ? "rule" : "rules"} ${rules.map((r) => code(r.name)).join(", ")} require${rules.length === 1 ? "s" : ""} a maintainer`,
+    );
+  }
+  if (byStrategy) parts.push(`the ${d.strategyLevel} strategy requires a maintainer`);
+  if (triageAsksForMaintainer(policy, d.triage)) parts.push("triage asked for a maintainer");
+  if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
+  return `${parts.join("; ")}.`;
+}
+
+export interface GuidanceOptions {
+  /** Running as the GitHub App: the Approve button exists on the `review-gate` check. */
+  buttonsAvailable: boolean;
+}
+
+/**
+ * The comment saying how to approve while the gate waits for a maintainer, or a short note
+ * once it no longer does. Pure.
+ */
+export function renderApprovalGuidance(d: Decision, policy: Policy, opts: GuidanceOptions): string {
+  const sha = d.headSha.slice(0, 7);
+  if (!waitsForMaintainer(d)) {
+    const by = [...new Set((d.gate.approvals ?? []).map((a) => mention(a.by)))];
+    const note =
+      d.gate.humanApproved && by.length > 0
+        ? `Approved by ${by.join(", ")} for ${code(sha)}.`
+        : `No maintainer approval needed for ${code(sha)}.`;
+    return `${APPROVAL_GUIDANCE_MARKER}\n${note}`;
+  }
+
+  const methods = new Set(policy.approval.human);
+  const sole = authorIsOnlyMaintainer(policy, d.author.login);
+  const matchedExcluded = d.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r));
+  const commentOk = commentApprovalAllowed(policy, d.rule.matched);
+  const button = methods.has("button") && opts.buttonsAvailable;
+  const reviewOk = methods.has("review") && !sole;
+
+  const how: string[] = [];
+  if (reviewOk) how.push("- Approve the pull request (a review).");
+  if (button) how.push("- Use the **Approve** button on the `review-gate` check.");
+  const blocks: string[] = [];
+  if (commentOk) {
+    blocks.push(
+      "- Comment (a maintainer with write access must post it):",
+      "",
+      "  ```",
+      `  /review-orchestrator approve ${sha}`,
+      "  ```",
+    );
+  }
+
+  const lines = [
+    APPROVAL_GUIDANCE_MARKER,
+    `#### Maintainer approval needed for ${code(sha)}`,
+    "",
+    `Why: ${whyNeeded(d, policy)}`,
+    "",
+  ];
+  if (how.length + blocks.length > 0) {
+    lines.push("How to approve:", ...how, ...blocks);
+    lines.push("", `An approval counts for this commit only; a new commit needs a new approval.`);
+  } else {
+    lines.push(
+      "No approval method works for the author here; a repository admin can merge by bypassing the rule.",
+    );
+  }
+  if (sole && methods.has("review")) {
+    lines.push(
+      "",
+      `GitHub does not let the author (${mention(d.author.login)}) approve their own pull request, so a review does not count here.`,
+    );
+  }
+  if (methods.has("comment") && matchedExcluded) {
+    lines.push(
+      "",
+      `Comments do not count for changes to the review policy; approve by review${button ? " or the Approve button" : ""}.`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Keeps one comment on the pull request that says how to approve: created when the gate
+ * starts waiting for a maintainer, updated when the head or the content changes (only when
+ * the body differs), and turned into a short note once nothing is waited for. Best effort.
+ */
+export async function syncApprovalGuidanceComment(
+  gh: GitHubPort,
+  repo: RepoRef,
+  number: number,
+  d: Decision,
+  policy: Policy,
+  botLogin: string | undefined,
+  buttonsAvailable: boolean,
+  log: (m: string) => void = () => {},
+): Promise<void> {
+  try {
+    const existing = (await gh.listIssueComments(repo, number)).find(
+      (c) => c.body.startsWith(APPROVAL_GUIDANCE_MARKER) && (!botLogin || c.userLogin === botLogin),
+    );
+    if (!existing && !waitsForMaintainer(d)) return;
+    const body = renderApprovalGuidance(d, policy, { buttonsAvailable });
+    if (!existing) {
+      await gh.createIssueComment(repo, number, body);
+    } else if (existing.body !== body && existing.id !== undefined) {
+      await gh.updateIssueComment(repo, existing.id, body);
+    }
+  } catch (e) {
+    log(`could not update the approval guidance comment: ${(e as Error).message}`);
+  }
+}

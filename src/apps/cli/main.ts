@@ -31,6 +31,8 @@ import {
   type LlmChoice,
   OIDC_ENVIRONMENT,
   renderStarterPolicy,
+  renderReusableWorkflow,
+  reusableWorkflowRef,
   renderWorkflow,
   requiredEnv,
 } from "../../setup/starter.js";
@@ -41,7 +43,7 @@ Commands:
   init     [--dir <path>] [--triage none|anthropic|openai-compatible|bedrock]
            [--self none|anthropic|openai-compatible|bedrock] [--anthropic-auth key|oidc]
            [--coderabbit auto|yes|no]
-           [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--force]
+           [--maintainer <login>]... [--mode shadow|enforce] [--action-ref <ref>] [--workflow reusable|standalone] [--force]
       Write a starter .review-policy.yaml and workflow into a repository checkout. The policy
       has rules that work anywhere (CI, release and signing files, lockfiles, docs); triage
       uses the --self LLM unless --triage says otherwise (--triage none turns it off).
@@ -207,6 +209,7 @@ function initRepository(values: {
   maintainer?: string[];
   mode?: string;
   "action-ref"?: string;
+  workflow?: string;
   force?: boolean;
 }): void {
   const dir = values.dir ?? ".";
@@ -237,6 +240,10 @@ function initRepository(values: {
     bots: found.bots,
   } as const;
   const actionRef = values["action-ref"] ?? DEFAULT_ACTION_REF;
+  const workflowKind = values.workflow ?? "reusable";
+  if (workflowKind !== "reusable" && workflowKind !== "standalone") {
+    throw new Error("--workflow must be reusable or standalone");
+  }
 
   const policy = renderStarterPolicy(opts);
   // Never write a policy that would fail to load.
@@ -247,7 +254,10 @@ function initRepository(values: {
 
   const files: [string, string][] = [
     [".review-policy.yaml", policy],
-    [".github/workflows/review-orchestrator.yml", renderWorkflow(actionRef, opts)],
+    [
+      ".github/workflows/review-orchestrator.yml",
+      (workflowKind === "reusable" ? renderReusableWorkflow : renderWorkflow)(actionRef, opts),
+    ],
   ];
   for (const [rel, text] of files) {
     const path = join(dir, rel);
@@ -285,7 +295,9 @@ function initRepository(values: {
       "Amazon Bedrock: create an IAM role trusted through GitHub OIDC, create the environment review-orchestrator (deployment branches: default branch), and set the variables AWS_ROLE_ARN and AWS_REGION there. See docs/bedrock.md.",
     );
   }
-  steps.push(`Pin ${actionRef} in the workflow to a commit SHA once you have tried it.`);
+  steps.push(
+    `Pin ${workflowKind === "reusable" ? reusableWorkflowRef(actionRef) : actionRef} in the workflow to a commit SHA once you have tried it.`,
+  );
   steps.push(
     "Commit both files to the default branch. The policy is read from the base branch, so it applies to pull requests opened after the merge.",
   );
@@ -316,6 +328,7 @@ async function main(argv: string[]): Promise<void> {
       maintainer: { type: "string", multiple: true },
       mode: { type: "string" },
       "action-ref": { type: "string" },
+      workflow: { type: "string" },
       force: { type: "boolean", default: false },
       environment: { type: "string" },
       branch: { type: "string" },

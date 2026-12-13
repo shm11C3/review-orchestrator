@@ -1,9 +1,12 @@
 # .github/workflows/review-orchestrator.yml
 #
 # pull_request_target runs with the base branch's workflow and secrets, so it also works
-# for pull requests from forks. That is only safe because this workflow never checks out
-# or runs code from the pull request: the action reads everything through the API.
+# for pull requests from forks. That is safe only because nothing from the pull request
+# is checked out or executed: the action reads everything through the API.
 # Do not add a checkout step of the PR head to this workflow.
+#
+# The jobs, concurrency groups, fork guards and comment filters are in the reusable
+# workflow; pin it to a commit SHA once you have tried it.
 name: review-orchestrator
 
 on:
@@ -11,33 +14,22 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, closed]
   pull_request_review:
     types: [submitted, dismissed]
+  issue_comment:
+    types: [created, edited]
   workflow_dispatch:
     inputs:
       pr-number:
         description: Pull request to re-evaluate
         required: true
 
-permissions:
-  contents: read
-  pull-requests: write
-  checks: write
-  issues: write
-
-concurrency:
-  # One run per PR; a new push cancels the waiting run (this is also the debounce).
-  group: review-orchestrator-${{ github.event_name == 'pull_request_review' && 'review' || 'pr' }}-${{ github.event.pull_request.number || github.event.inputs.pr-number }}
-  cancel-in-progress: true
-
 jobs:
-  orchestrate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: shm11C3/review-orchestrator@<pinned-commit-sha>
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          TRIAGE_BASE_URL: ${{ vars.TRIAGE_BASE_URL }}
-          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
-          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+  review:
+    uses: shm11C3/review-orchestrator/.github/workflows/review.yml@<pinned-commit-sha>
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      issues: write
+    # Passes the secrets and variables below to the action (TRIAGE_BASE_URL, TRIAGE_MODEL,
+    # TRIAGE_API_KEY, ANTHROPIC_API_KEY, ...); add them to the repository first.
+    secrets: inherit

@@ -192,28 +192,70 @@ model_input:
 
 ### 1. 設定ゼロ: ワークフローファイル1つ
 
-Actionを使うワークフローを追加します。リポジトリにポリシーファイルがなければ、組み込みの
-ポリシーが shadow モードで動きます。すべてのPRに `review:L0`〜`review:L4` のラベルと、理由を書いた
-neutral の `review-gate` チェックが付きます。何もゲートせず、LLMも呼びません。
+再利用可能なワークフローを呼び出します。自分で書くのはトリガー、付与する権限、ジョブ1つだけです。
+ジョブ、concurrency グループ、フォークの判定、コメントの絞り込みは
+[`review.yml`](.github/workflows/review.yml) にあり、固定したバージョンとともに更新されます。
+リポジトリにポリシーファイルがなければ、組み込みのポリシーが shadow モードで動きます。すべてのPRに
+`review:L0`〜`review:L4` のラベルと、理由を書いた neutral の `review-gate` チェックが付きます。
+何もゲートせず、LLMも呼びません。
 
 ```yaml
 # .github/workflows/review-orchestrator.yml
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, closed]
-permissions:
-  contents: read
-  pull-requests: write
-  checks: write
-  issues: write
+  pull_request_review:
+    types: [submitted, dismissed]
+  issue_comment:
+    types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pull request to re-evaluate
+        required: true
 jobs:
-  orchestrate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: shm11C3/review-orchestrator@v0 # @v0 は最新の v0.x.y に追従する。本番ではコミットSHAで固定する
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+  review:
+    # @v0 は最新の v0.x.y に追従する。本番ではコミットSHAで固定する
+    uses: shm11C3/review-orchestrator/.github/workflows/review.yml@v0
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      issues: write
+    secrets: inherit
 ```
+
+このワークフローは、固定したのと同じコミットのActionを実行します（review-orchestrator 自身を
+チェックアウトし、プルリクエストはチェックアウトしません）。`@v0.8.0` なら v0.8.0 を、SHA ならその
+SHA を実行します。`job.workflow_repository` と `job.workflow_sha` コンテキストを使うため、
+GitHub.com が必要です（GitHub Enterprise Server にはまだありません）。その場合は下のようにActionを
+直接使ってください。
+
+**入力**（すべて任意。`with:` で渡します）:
+
+| 入力                          | 既定値                | 意味                                                                                                                                                                                                                                                                     |
+| ----------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `environment`                 | なし                  | GitHub OIDC でLLMを呼べる実行の環境（Claude APIのフェデレーション、Amazon Bedrock）。フェデレーションルールやAWSロールはこの環境だけを信頼します。デプロイ先ブランチはデフォルトブランチに限定してください。呼び出し側の `permissions` に `id-token: write` が必要です。 |
+| `policy-path`                 | `.review-policy.yaml` | ポリシーファイル（ベースブランチから読みます）。                                                                                                                                                                                                                         |
+| `dry-run`                     | `false`               | GitHubへの書き込みと有料レビュアーの呼び出しをせず、判断だけをログに出します。                                                                                                                                                                                           |
+| `builtin-policy-when-missing` | `true`                | ポリシーファイルがないとき組み込みポリシーを使います。                                                                                                                                                                                                                   |
+| `check-claude-auth`           | `false`               | PRを処理せず、Claudeの認証情報を検証します。自分の `workflow_dispatch` の入力から `${{ inputs.check-claude-auth \|\| false }}` で渡します。                                                                                                                              |
+| `aws-role-arn`, `aws-region`  | なし                  | Actionの前に GitHub OIDC でこのロールを引き受けます（Amazon Bedrock 用。`environment` が必要）。変数 `AWS_ROLE_ARN` / `AWS_REGION`（環境に設定したものも）からも読みます。                                                                                               |
+| `timeout-minutes`             | `15`                  | 各ジョブのタイムアウト。                                                                                                                                                                                                                                                 |
+
+**呼び出し側が付与するもの。** `review` ジョブの `permissions` に `contents: read`、
+`pull-requests: write`、`checks: write`、`issues: write`、`environment` を使うなら `id-token: write` も。
+呼び出されたワークフローは権限を増やせません。レビューとコメントは、環境もOIDCトークンもない別のジョブで動きます。
+
+**Actionに渡るSecretsとVariables。** `secrets: inherit` により、Secrets の `ANTHROPIC_API_KEY`、
+`OPENAI_API_KEY`、`TRIAGE_API_KEY`、`REVIEW_API_KEY` と、Variables の `ANTHROPIC_FEDERATION_RULE_ID`、
+`ANTHROPIC_ORGANIZATION_ID`、`ANTHROPIC_WORKSPACE_ID`、`TRIAGE_BASE_URL`、`TRIAGE_MODEL`、
+`REVIEW_BASE_URL`、`REVIEW_MODEL`（`init` が生成する名前）が渡ります。ポリシーの `api_key_secret` が
+別の名前なら再利用ワークフローでは渡せないので、Actionを直接使ってください。
+
+**Actionを直接使う**方法も引き続き使えます。別名のSecret、GitHub Enterprise Server、追加のステップなどの
+独自構成向けで、`uses: shm11C3/review-orchestrator@v0` に `github-token: ${{ secrets.GITHUB_TOKEN }}` と
+`env` のSecretsを渡します。`init --workflow standalone` は、その完全な2ジョブのワークフローを書き出します。
 
 ### 2. `init` でポリシーを生成する
 
@@ -225,7 +267,7 @@ npx -y github:shm11C3/review-orchestrator init \
 ```
 
 `init` はロックファイル、CodeRabbit、Dependabot / Renovate を検出し、`.review-policy.yaml` と
-完全なワークフローを書き出します（どちらも shadow モード）。`--force` を付けない限り既存の
+呼び出し側のワークフローを書き出します（どちらも shadow モード。`--workflow standalone` なら完全な2ジョブのワークフロー）。`--force` を付けない限り既存の
 ファイルは上書きせず、追加すべき Secrets と Variables を表示します。ポリシーには、どのリポジトリでも
 使えるルール（CI のワークフロー、リリースと署名のファイル、ロックファイル、ドキュメント）が入っていて、
 LLM を選んだときはトリアージも有効になるので、自分でルールを書く前から意味のあるレベルが付きます。

@@ -10,7 +10,9 @@ import {
   defaultTriage,
   type LlmChoice,
   renderStarterPolicy,
+  renderReusableWorkflow,
   renderWorkflow,
+  reusableWorkflowRef,
   requiredEnv,
 } from "../src/setup/starter.js";
 
@@ -293,5 +295,43 @@ describe("generated workflow concurrency", () => {
       const wf = renderWorkflow("shm11C3/review-orchestrator@v0", o as never);
       expect(wf).toContain("github.event_name == 'pull_request_review' && 'review' || 'pr'");
     }
+  });
+});
+
+describe("renderReusableWorkflow", () => {
+  const ref = "acme/review-orchestrator@v0";
+  const target = "uses: acme/review-orchestrator/.github/workflows/review.yml@v0";
+
+  it("derives the workflow ref from the action ref", () => {
+    expect(reusableWorkflowRef(ref)).toBe(
+      "acme/review-orchestrator/.github/workflows/review.yml@v0",
+    );
+  });
+
+  it("calls the reusable workflow with the events, minimal permissions and inherited secrets", () => {
+    const wf = renderReusableWorkflow(ref, { triage: "none", self: "anthropic" });
+    expect(wf).toContain(target);
+    expect(wf).toContain("secrets: inherit");
+    expect(wf).toContain("issue_comment:");
+    expect(wf).toContain("types: [opened, synchronize, reopened, ready_for_review, closed]");
+    expect(wf).not.toContain("id-token");
+    expect(wf).not.toContain("with:");
+    expect(wf).not.toContain("actions/checkout");
+  });
+
+  it("grants OIDC and names the environment only when the policy needs a token", () => {
+    const wf = renderReusableWorkflow(ref, {
+      triage: "none",
+      self: "anthropic",
+      anthropicAuth: "oidc",
+    });
+    expect(wf).toContain("id-token: write");
+    expect(wf).toContain("environment: review-orchestrator");
+    expect(wf).toContain("check-claude-auth: ${{ inputs.check-claude-auth || false }}");
+    expect(wf).not.toContain("aws-role-arn");
+    const bedrock = renderReusableWorkflow(ref, { triage: "none", self: "bedrock" });
+    expect(bedrock).toContain("aws-role-arn: ${{ vars.AWS_ROLE_ARN }}");
+    expect(bedrock).toContain("aws-region: ${{ vars.AWS_REGION }}");
+    expect(bedrock).not.toContain("check-claude-auth");
   });
 });

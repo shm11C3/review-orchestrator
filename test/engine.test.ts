@@ -831,3 +831,140 @@ describe("patchKey", () => {
     expect(patchKey([x, f(undefined, { path: "bin" })], false)).toBeUndefined();
   });
 });
+
+/** A reviewer that records the check runs it sees when it is triggered, then acts as `inner`. */
+function spy(inner: ReviewerAdapter, gh: FakeGitHub, seen: unknown[]) {
+  const wrapped: ReviewerAdapter = {
+    id: inner.id,
+    capabilities: inner.capabilities,
+    trigger: async (run, step) => {
+      seen.push(structuredClone(gh.checkRuns));
+      return inner.trigger(run, step);
+    },
+    observe: (run, step) => inner.observe(run, step),
+  };
+  return wrapped;
+}
+
+function withSpy() {
+  const t = setup();
+  const seen: unknown[] = [];
+  const adapters = new Map<string, ReviewerAdapter>([
+    ["self", spy(new SelfReviewer("self", t.review, 50_000), t.gh, seen)],
+    [
+      "coderabbit",
+      spy(
+        new CodeRabbitReviewer("coderabbit", {
+          adapter: "coderabbit",
+          trigger: "comment",
+          label: "coderabbit-review",
+          bot_login: "coderabbitai[bot]",
+          budget: { max_per_head: 1, debounce_seconds: 0 },
+        }),
+        t.gh,
+        seen,
+      ),
+    ],
+  ]);
+  return { ...t, seen, adapters };
+}
+
+describe("in-progress review-gate", () => {
+  // Protects: the required check shows "in progress" while the reviewers run, and the final
+  // decision updates that same check run instead of creating a second one.
+  it("creates an in_progress review-gate before the reviewers run and updates it", async () => {
+    const { gh, run, seen, adapters } = withSpy();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    const result = await run(7, { adapters });
+
+    const before = seen[0] as { name: string; status: string; summary: string }[];
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({
+      name: "review-gate",
+      status: "in_progress",
+      title: "Reviewing",
+    });
+    expect(before[0]?.summary).toContain("head7");
+    expect(extractDecision(before[0]?.summary)).toBeNull();
+    expect(gh.checkRuns).toHaveLength(1);
+    expect(gh.checkRuns[0]?.id).toBe(result.checkRunId);
+    expect(extractDecision(gh.checkRuns[0]?.summary)?.pr).toBe(7);
+  });
+
+  // Protects: a second deciding run on the same head (workflow_dispatch) reuses the
+  // placeholder instead of creating another check run.
+  it("a later deciding run reuses a placeholder left on the head", async () => {
+    const { gh, run } = setup();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    const id = await gh.writeCheckRun(REPO, {
+      headSha: "head7",
+      name: "review-gate",
+      status: "in_progress",
+      title: "Reviewing",
+      summary: "placeholder",
+    });
+    const result = await run(7);
+    expect(result.checkRunId).toBe(id);
+    expect(gh.checkRuns).toHaveLength(1);
+    expect(extractDecision(gh.checkRuns[0]?.summary)?.pr).toBe(7);
+  });
+
+  // Protects: an existing check run for the head (a previous decision) is never replaced
+  // by a placeholder while the run is deciding.
+  it("does not create a placeholder when a check run already exists for the head", async () => {
+    const { gh, run, seen, adapters } = withSpy();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    const first = await run(7, { adapters });
+    seen.length = 0;
+    const before = structuredClone(gh.checkRuns);
+    await run(7, { adapters, fresh: true });
+    // Fresh decision: the existing decision stayed in place until the final update.
+    expect(gh.checkRuns).toHaveLength(1);
+    expect(gh.checkRuns[0]?.id).toBe(first.checkRunId);
+    for (const s of seen) expect(extractDecision((s as typeof before)[0]?.summary)).not.toBeNull();
+  });
+
+  // Protects: a dry run writes nothing, not even a placeholder.
+  it("does not create a placeholder in a dry run", async () => {
+    const { gh, run, seen, adapters } = withSpy();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    await run(7, { adapters, dryRun: true });
+    for (const s of seen) expect(s).toEqual([]);
+    expect(gh.checkRuns).toHaveLength(0);
+  });
+
+  // Protects: a run that fails after the placeholder must not leave the required check
+  // "in progress" forever, and must not satisfy it (neutral/success).
+  it("completes the placeholder as a failure and rethrows when the run throws", async () => {
+    const { gh, run, adapters } = withSpy();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    // Reviewer errors are recorded as a failed step; this throws out of the run (in publish).
+    gh.addLabels = async () => {
+      throw new Error("boom: labels unreachable");
+    };
+    await expect(run(7, { adapters })).rejects.toThrow("boom: labels unreachable");
+    expect(gh.checkRuns).toHaveLength(1);
+    expect(gh.checkRuns[0]).toMatchObject({
+      status: "completed",
+      conclusion: "failure",
+      title: "Failed",
+    });
+    expect(gh.checkRuns[0]?.summary).toContain("boom: labels unreachable");
+    expect(gh.checkRuns[0]?.summary).toContain("Re-run the workflow");
+  });
+
+  // Protects: failing to complete the placeholder must not hide the original error.
+  it("rethrows the original error when the placeholder cannot be completed", async () => {
+    const { gh, run, adapters } = withSpy();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    gh.addLabels = async () => {
+      throw new Error("original");
+    };
+    const write = gh.writeCheckRun.bind(gh);
+    gh.writeCheckRun = async (r, w) => {
+      if (w.status === "completed") throw new Error("api down");
+      return write(r, w);
+    };
+    await expect(run(7, { adapters })).rejects.toThrow("original");
+  });
+});

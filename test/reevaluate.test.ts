@@ -190,3 +190,31 @@ describe("existingOnly (re-evaluation without credentials)", () => {
     expect(writes(gh)).toEqual(before);
   });
 });
+
+describe("in-progress placeholder and re-evaluation", () => {
+  // Protects: a re-evaluation run that sees only another run's placeholder skips instead
+  // of deciding, and leaves the placeholder as it is.
+  it("skips when the head has only a placeholder", async () => {
+    const { gh, reevaluate } = world();
+    gh.addPr(1, WORKFLOW);
+    await gh.writeCheckRun(REPO, {
+      headSha: "head1",
+      name: "review-gate",
+      status: "in_progress",
+      title: "Reviewing",
+      summary: "placeholder",
+    });
+    const before = structuredClone(gh.checkRuns);
+    const r = await reevaluate(1);
+    expect(r).toEqual({ skipped: "no decision for head1 yet; the pull request run decides it" });
+    expect(gh.checkRuns).toEqual(before);
+  });
+
+  // Protects: a re-evaluation run never creates the placeholder (it does not decide).
+  it("does not create a placeholder", async () => {
+    const { gh, reevaluate } = world();
+    gh.addPr(1, WORKFLOW);
+    await reevaluate(1);
+    expect(gh.checkRuns).toHaveLength(0);
+  });
+});

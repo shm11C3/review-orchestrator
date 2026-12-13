@@ -22,7 +22,8 @@ gets. L0 is CI only and L4 is the most review the policy asks for. Each reposito
 what the levels mean. They can follow risk, or how much design judgment a change carries.
 The policy maps each level to a strategy (who reviews), labels the pull request
 `review:L0`–`review:L4`, and the `review-gate` check run shows the level with its meaning
-(`triage.prompt.levels`, or the built-in descriptions).
+(`triage.prompt.levels`, or the built-in descriptions). The check shows as "in progress" as soon as
+the run starts and is completed with the decision (or marked failed if the run fails).
 
 ```mermaid
 flowchart TD

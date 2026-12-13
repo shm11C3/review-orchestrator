@@ -67,7 +67,7 @@ export function defaultTriage(requested: LlmChoice | undefined, self: LlmChoice)
 /** Where the Action is published. Pin it to a commit SHA in real workflows. */
 export const DEFAULT_ACTION_REF = "shm11C3/review-orchestrator@v0";
 
-const TRIAGE_PROMPT_EXAMPLE = `  # Tune how the model judges risk here (optional):
+const TRIAGE_PROMPT_EXAMPLE = `  # Tune how the model judges the review level here (optional):
   # prompt:
   #   levels:
   #     L3: "high; anything that touches billing."
@@ -210,7 +210,7 @@ export function renderStarterPolicy(o: StarterOptions): string {
 # Levels: L0 trivial (CI only) · L1 low · L2 medium · L3 high · L4 critical.
 # Per file the strictest matching rule wins; files matching no rule get default_level.
 # The rules below work in any repository (CI, release and signing files, lockfiles, docs);
-# add rules for where risk lives in yours (init --suggest drafts them from recent PRs).
+# add rules for the parts of yours that need more review (init --suggest drafts them from recent PRs).
 version: 1
 
 # shadow: the check is always neutral, nothing is gated, and external reviewers keep

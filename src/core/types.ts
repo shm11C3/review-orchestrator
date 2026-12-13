@@ -224,6 +224,8 @@ export interface Decision {
   checkers: Record<string, boolean>;
   resolution: Resolution;
   strategyLevel: Level;
+  /** Meaning of the final level as the policy described it (`triage.prompt.levels`, else the built-in guide); display only. */
+  levelMeaning?: string;
   steps: ReviewStep[];
   gate: GateState;
   missCandidate: boolean;

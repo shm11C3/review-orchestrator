@@ -40,11 +40,15 @@ export function renderSummary(d: Decision): string {
   const r = d.resolution;
   const dg = r.downgrade;
   const lines: string[] = [];
-  lines.push(`### Level ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
+  lines.push(`### Review level ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
   lines.push("");
+  if (d.levelMeaning) {
+    lines.push(`> ${esc(d.levelMeaning)}`);
+    lines.push("");
+  }
   if (d.policySource === "builtin") {
     lines.push(
-      "> No `.review-policy.yaml` on the base branch, so the built-in policy was used: risk labels only, nothing is gated. Run `review-orchestrator init` to create one.",
+      "> No `.review-policy.yaml` on the base branch, so the built-in policy was used: review level labels only, nothing is gated. Run `review-orchestrator init` to create one.",
     );
     lines.push("");
   }

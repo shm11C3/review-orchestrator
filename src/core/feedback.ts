@@ -24,7 +24,7 @@ export interface FindingFeedback {
   /** The commented line changed in a later commit. */
   outdated: boolean;
   /**
-   * Risk level the review was posted at, from the decision recorded on that review's head
+   * Review level the review was posted at, from the decision recorded on that review's head
    * commit (audit steps: the rule level). Absent when that decision cannot be read.
    */
   level?: Level;

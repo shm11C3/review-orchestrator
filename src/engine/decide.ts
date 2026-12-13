@@ -9,7 +9,7 @@ import type { LlmClient } from "../llm/client.js";
 import { createLlmClient } from "../llm/index.js";
 import type { LoadedPolicy } from "../policy/load.js";
 import type { LlmConfig, Policy } from "../policy/schema.js";
-import { runTriage } from "../triage/index.js";
+import { DEFAULT_LEVEL_GUIDE, runTriage } from "../triage/index.js";
 
 export interface DecideOptions {
   gh: GitHubPort;
@@ -123,6 +123,9 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
     checkers,
     resolution,
     strategyLevel: resolution.finalLevel,
+    levelMeaning:
+      policy.triage?.prompt?.levels?.[resolution.finalLevel] ??
+      DEFAULT_LEVEL_GUIDE[resolution.finalLevel],
     steps,
     gate: {
       conclusion: "pending",

@@ -25,7 +25,8 @@ export function appManifest(o: ManifestOptions): Record<string, unknown> {
   return {
     name: o.name,
     url: o.homepage ?? "https://github.com/shm11C3/review-orchestrator",
-    description: "Routes pull requests to reviewers by risk and gates merges (self-hosted).",
+    description:
+      "Routes pull requests to reviewers by review level and gates merges (self-hosted).",
     hook_attributes: { url: o.webhookUrl, active: true },
     ...(o.redirectUrl ? { redirect_url: o.redirectUrl } : {}),
     public: false,

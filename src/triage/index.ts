@@ -135,7 +135,7 @@ export function buildTriagePrompt(
 
 /**
  * Run LLM triage. Any failure returns ok=false with the rule level, so a broken or
- * manipulated triage can never lower the risk (design principle 3).
+ * manipulated triage can never lower the review level (design principle 3).
  */
 export async function runTriage(
   client: LlmClient | null,

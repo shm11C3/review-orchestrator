@@ -36,7 +36,7 @@ nothing is gated until you switch to `enforce`.
      --policy .review-policy.yaml --no-llm
    ```
 
-4. Open a pull request. It gets a `risk:L0`-`risk:L4` label and a neutral `review-gate`
+4. Open a pull request. It gets a `review:L0`-`review:L4` label and a neutral `review-gate`
    check that explains the decision.
 
 The workflow uses `shm11C3/review-orchestrator@v0`, which follows the latest `v0.x.y`

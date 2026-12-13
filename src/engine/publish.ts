@@ -6,7 +6,7 @@ import { strategyFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { CheckRunAction, GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
-import { syncRaisedRiskComment } from "./raised-risk.js";
+import { syncLevelRaisedComment } from "./level-raised.js";
 
 export const CHECK_NAME = "review-gate";
 export const MISS_CANDIDATE_LABEL = "review-miss:candidate";
@@ -69,7 +69,7 @@ function botApprovalBody(decision: Decision): string {
     .map((s) => `${s.reviewer}: ${s.verdict}`);
   return [
     BOT_REVIEW_MARKER,
-    `review-orchestrator: risk ${decision.resolution.finalLevel}, every requirement for this level is met.`,
+    `review-orchestrator: review level ${decision.resolution.finalLevel}, every requirement for this level is met.`,
     "",
     `- Reviews completed: ${reviewed.join(", ") || "none required"}`,
     ...(verdicts.length > 0 ? [`- Verdicts: ${verdicts.join(", ")}`] : []),
@@ -122,7 +122,7 @@ export async function syncBotApproval(
 }
 
 export function labelsFor(decision: Decision): string[] {
-  const labels = [`risk:${decision.resolution.finalLevel}`];
+  const labels = [`review:${decision.resolution.finalLevel}`];
   const { className, reason } = decision.resolution.downgrade;
   // Only decisions that count towards a class's record get its label (spec §6.4).
   if (className && (reason === "shadow" || reason === "applied")) {
@@ -141,10 +141,10 @@ export async function publish(
   opts: PublishOptions,
 ): Promise<number> {
   const wanted = labelsFor(decision);
-  const staleRisk = ctx.labels.filter(
-    (l) => LEVELS.some((lv) => l === `risk:${lv}`) && !wanted.includes(l),
+  const staleReview = ctx.labels.filter(
+    (l) => LEVELS.some((lv) => l === `review:${lv}`) && !wanted.includes(l),
   );
-  for (const l of staleRisk) await gh.removeLabel(repo, ctx.number, l);
+  for (const l of staleReview) await gh.removeLabel(repo, ctx.number, l);
   const already = new Set(ctx.labels);
   // Never re-add the candidate label after a maintainer resolved it.
   const resolved =
@@ -156,7 +156,7 @@ export async function publish(
   );
 
   // When triage raised the level, say why on the pull request, not only in the check.
-  await syncRaisedRiskComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
+  await syncLevelRaisedComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
 
   const g = decision.gate;
   const completed = g.conclusion !== "pending";

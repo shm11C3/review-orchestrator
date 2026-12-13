@@ -16,7 +16,12 @@ import { loadPolicy } from "../src/policy/load.js";
 
 const NOW = () => new Date("2026-11-29T00:00:00Z");
 
-function setup(policyYaml = POLICY_YAML, severity = "low", verdict = "approve") {
+function setup(
+  policyYaml = POLICY_YAML,
+  severity = "low",
+  verdict = "approve",
+  findingPath = "apps/api/src/server.ts",
+) {
   const gh = new FakeGitHub();
   gh.files.set("base:.review-policy.yaml", policyYaml);
   const triage = new FakeLlm({
@@ -27,7 +32,9 @@ function setup(policyYaml = POLICY_YAML, severity = "low", verdict = "approve") 
       summary: "ok",
       verdict,
       verdict_reason: verdict === "approve" ? "fine" : "needs a fix",
-      findings: [{ path: "a.ts", line: 3, severity, title: "nit", body: "" }],
+      findings: [
+        { path: findingPath, line: 3, severity, title: "nit", body: "", evidence: "-a\n+b" },
+      ],
     },
   });
   const adapters = new Map<string, ReviewerAdapter>([

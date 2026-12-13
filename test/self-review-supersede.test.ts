@@ -5,7 +5,14 @@ import { FakeGitHub, FakeLlm, file, prContext, REPO } from "./fakes.js";
 import { fixturePolicy } from "./policy-fixture.js";
 
 const PATCH = "@@ -1,2 +1,2 @@\n ctx\n+added";
-const finding = { path: "src/a.ts", line: 2, severity: "high", title: "bug", body: "b" };
+const finding = {
+  path: "src/a.ts",
+  line: 2,
+  severity: "high",
+  title: "bug",
+  body: "b",
+  evidence: "added",
+};
 
 function setup(headSha: string, gh = new FakeGitHub(), botLogin?: string) {
   const files = [file("src/a.ts", { patch: PATCH })];

@@ -11,9 +11,17 @@ import type {
   ReviewInfo,
   ReviewLineComment,
   ReviewThreadInfo,
+  TreeEntry,
 } from "../src/github/port.js";
 import * as v from "valibot";
-import type { JsonRequest, LlmClient } from "../src/llm/client.js";
+import type {
+  JsonRequest,
+  LlmClient,
+  LlmTool,
+  ToolHandlers,
+  ToolLoopBudget,
+  ToolResult,
+} from "../src/llm/client.js";
 
 export const REPO: RepoRef = { owner: "acme", repo: "app" };
 
@@ -121,6 +129,21 @@ export class FakeGitHub implements GitHubPort {
   blobs = new Map<string, string>();
   async getBlobText(_r: RepoRef, sha: string) {
     return this.blobs.get(sha) ?? null;
+  }
+  /** Repository content at the head commit, for getTree; add entries with `addHeadFile`. */
+  tree: TreeEntry[] = [];
+  treeTruncated = false;
+  /** Commit shas getTree was asked for. */
+  treeCalls: string[] = [];
+  async getTree(_r: RepoRef, commitSha: string) {
+    this.treeCalls.push(commitSha);
+    return { entries: this.tree, truncated: this.treeTruncated };
+  }
+  /** A file at the head commit: a tree entry plus its blob (`blob:<path>`). */
+  addHeadFile(path: string, text: string, mode = "100644") {
+    const sha = `blob:${path}`;
+    this.tree.push({ path, type: "blob", mode, sha, size: Buffer.byteLength(text) });
+    this.blobs.set(sha, text);
   }
   /** Set to move the default branch past the PR's base commit; null makes the call fail. */
   defaultBranchHead: { branch: string; sha: string } | null = { branch: "main", sha: "base" };
@@ -286,5 +309,42 @@ export class FakeLlm implements LlmClient {
     if (r instanceof Error) throw r;
     if (r === undefined) throw new Error(`no fake response for ${req.schemaName}`);
     return v.parse(req.schema, r);
+  }
+}
+
+/** One scripted tool call. */
+export interface ScriptedCall {
+  tool: string;
+  input: unknown;
+}
+
+/**
+ * A model with a tool loop: it makes the scripted calls in order through the handlers it
+ * is given, then answers with `final` (which sees every tool result, as the real model would).
+ */
+export class FakeToolLlm extends FakeLlm {
+  toolRequests: { tools: readonly LlmTool[]; budget: ToolLoopBudget }[] = [];
+  results: ToolResult[] = [];
+  constructor(
+    private readonly script: ScriptedCall[],
+    private readonly final: (results: ToolResult[]) => unknown,
+  ) {
+    super({});
+  }
+  async generateJsonWithTools<T>(
+    req: JsonRequest<T>,
+    tools: readonly LlmTool[],
+    handlers: ToolHandlers,
+    budget: ToolLoopBudget,
+  ): Promise<T> {
+    this.calls.push(req as JsonRequest<unknown>);
+    this.toolRequests.push({ tools, budget });
+    for (const c of this.script) {
+      const handler = handlers[c.tool];
+      this.results.push(
+        handler ? await handler(c.input) : { text: `Unknown tool "${c.tool}".`, isError: true },
+      );
+    }
+    return v.parse(req.schema, this.final(this.results));
   }
 }

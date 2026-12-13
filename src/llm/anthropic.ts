@@ -7,7 +7,16 @@ import Anthropic, {
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import * as v from "valibot";
 import type { LlmConfig } from "../policy/schema.js";
-import { type JsonRequest, type LlmClient, LlmError, outputJsonSchema } from "./client.js";
+import {
+  extractJson,
+  type JsonRequest,
+  type LlmClient,
+  LlmError,
+  type LlmTool,
+  outputJsonSchema,
+  type ToolHandlers,
+  type ToolLoopBudget,
+} from "./client.js";
 
 type AnthropicSdkConfig = NonNullable<
   NonNullable<ConstructorParameters<typeof Anthropic>[0]>["config"]
@@ -15,6 +24,19 @@ type AnthropicSdkConfig = NonNullable<
 type AnthropicConfig = Extract<LlmConfig, { adapter: "anthropic" }>;
 
 type Effort = AnthropicConfig["effort"];
+
+function apiError(e: unknown, provider: string): LlmError {
+  if (e instanceof BadRequestError) {
+    return new LlmError(`${provider} rejected the request: ${e.message}`, "config");
+  }
+  if (e instanceof AuthenticationError || e instanceof PermissionDeniedError) {
+    return new LlmError(`${provider} authentication failed: ${e.message}`, "config");
+  }
+  if (e instanceof APIError) {
+    return new LlmError(`${provider} API error ${e.status}: ${e.message}`, "unavailable");
+  }
+  return new LlmError(`${provider} request failed: ${(e as Error).message}`, "unavailable");
+}
 
 /**
  * One structured-output call on an Anthropic Messages client. Shared by the Claude API
@@ -42,16 +64,7 @@ export async function generateWithMessages<T>(
       },
     });
   } catch (e) {
-    if (e instanceof BadRequestError) {
-      throw new LlmError(`${opts.provider} rejected the request: ${e.message}`, "config");
-    }
-    if (e instanceof AuthenticationError || e instanceof PermissionDeniedError) {
-      throw new LlmError(`${opts.provider} authentication failed: ${e.message}`, "config");
-    }
-    if (e instanceof APIError) {
-      throw new LlmError(`${opts.provider} API error ${e.status}: ${e.message}`, "unavailable");
-    }
-    throw new LlmError(`${opts.provider} request failed: ${(e as Error).message}`, "unavailable");
+    throw apiError(e, opts.provider);
   }
   if (response.stop_reason === "refusal") {
     throw new LlmError("model declined the request", "refused");
@@ -67,6 +80,111 @@ export async function generateWithMessages<T>(
     );
   }
   return parsed.output;
+}
+
+/**
+ * Structured output with a manual tool loop on the Messages API. Every turn is a
+ * `messages.create` with the tools, `tool_choice: auto`, and `output_config.format` set to
+ * the answer schema: while the model calls tools (`stop_reason: tool_use`) the format does
+ * not apply, and the turn that ends (`end_turn`) is schema-constrained JSON, so no
+ * separate "final" call is needed. A final call without tools is not an option: the API
+ * rejects a conversation that holds tool_use blocks when `tools` is absent.
+ *
+ * Tool calls run one at a time, in order, so a handler's budget is deterministic. The
+ * assistant turn is sent back unchanged (the API needs its tool_use blocks), then one user
+ * turn with a tool_result for each call. `budget.maxTurns` caps the loop: a model that keeps
+ * calling tools after the handlers told it to conclude ends in an error, not a hang.
+ */
+export async function generateWithMessagesAndTools<T>(
+  messages: Anthropic["messages"],
+  opts: { model: string; effort: Effort; provider: string },
+  req: JsonRequest<T>,
+  tools: readonly LlmTool[],
+  handlers: ToolHandlers,
+  budget: ToolLoopBudget,
+): Promise<T> {
+  const history: Anthropic.Messages.MessageParam[] = [{ role: "user", content: req.user }];
+  const toolParams: Anthropic.Messages.Tool[] = tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    input_schema: t.inputSchema as Anthropic.Messages.Tool["input_schema"],
+  }));
+  const outputConfig = {
+    format: jsonSchemaOutputFormat(
+      outputJsonSchema(req.schema) as Parameters<typeof jsonSchemaOutputFormat>[0],
+    ),
+    ...(opts.effort ? { effort: opts.effort } : {}),
+  };
+  for (let turn = 0; turn < budget.maxTurns; turn++) {
+    let response: Anthropic.Messages.Message;
+    try {
+      response = await messages.create({
+        model: opts.model,
+        max_tokens: req.maxTokens ?? 16000,
+        system: req.system,
+        messages: history,
+        tools: toolParams,
+        tool_choice: { type: "auto" },
+        output_config: outputConfig,
+      });
+    } catch (e) {
+      throw apiError(e, opts.provider);
+    }
+    if (response.stop_reason === "refusal") {
+      throw new LlmError("model declined the request", "refused");
+    }
+    if (response.stop_reason === "max_tokens") {
+      throw new LlmError("model output was cut off at max_tokens", "invalid_output");
+    }
+    if (response.stop_reason === "tool_use" || response.stop_reason === "pause_turn") {
+      history.push({
+        role: "assistant",
+        content: response.content as Anthropic.Messages.ContentBlockParam[],
+      });
+      const results: Anthropic.Messages.ToolResultBlockParam[] = [];
+      for (const block of response.content) {
+        if (block.type !== "tool_use") continue;
+        const handler = Object.hasOwn(handlers, block.name) ? handlers[block.name] : undefined;
+        if (!handler) {
+          results.push({
+            type: "tool_result",
+            tool_use_id: block.id,
+            content: `Unknown tool "${block.name}".`,
+            is_error: true,
+          });
+          continue;
+        }
+        let out: Awaited<ReturnType<typeof handler>>;
+        try {
+          out = await handler(block.input);
+        } catch (e) {
+          out = { text: `Tool failed: ${(e as Error).message}`, isError: true };
+        }
+        results.push({
+          type: "tool_result",
+          tool_use_id: block.id,
+          content: out.text,
+          ...(out.isError ? { is_error: true } : {}),
+        });
+      }
+      // A paused turn carries no tool calls: send it back as it is to let the model go on.
+      if (results.length > 0) history.push({ role: "user", content: results });
+      continue;
+    }
+    const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+    const parsed = v.safeParse(req.schema, extractJson(text));
+    if (!parsed.success) {
+      throw new LlmError(
+        `model output failed schema validation: ${v.summarize(parsed.issues)}`,
+        "invalid_output",
+      );
+    }
+    return parsed.output;
+  }
+  throw new LlmError(
+    `the model did not finish within ${budget.maxTurns} turns of tool use`,
+    "invalid_output",
+  );
 }
 
 /**
@@ -169,6 +287,22 @@ export class AnthropicClient implements LlmClient {
       this.client.messages,
       { model: this.model, effort: this.effort, provider: "Anthropic" },
       req,
+    );
+  }
+
+  generateJsonWithTools<T>(
+    req: JsonRequest<T>,
+    tools: readonly LlmTool[],
+    handlers: ToolHandlers,
+    budget: ToolLoopBudget,
+  ): Promise<T> {
+    return generateWithMessagesAndTools(
+      this.client.messages,
+      { model: this.model, effort: this.effort, provider: "Anthropic" },
+      req,
+      tools,
+      handlers,
+      budget,
     );
   }
 }

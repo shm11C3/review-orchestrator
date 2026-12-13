@@ -11,11 +11,46 @@ export interface JsonRequest<T> {
   maxTokens?: number;
 }
 
+/** A read-only tool the model may call while it works toward its JSON answer. */
+export interface LlmTool {
+  name: string;
+  description: string;
+  /** JSON Schema of the tool's input (an object schema). */
+  inputSchema: Record<string, unknown>;
+}
+
+/** What a tool hands back to the model. An error is text too, so the model can adapt. */
+export interface ToolResult {
+  text: string;
+  isError?: boolean;
+}
+
+/** Tool implementations by tool name. They own their budgets and never throw for bad input. */
+export type ToolHandlers = Record<string, (input: unknown) => Promise<ToolResult>>;
+
+/**
+ * Hard stop for the loop itself, whatever the handlers do: the number of model turns after
+ * which a client gives up instead of calling the model again.
+ */
+export interface ToolLoopBudget {
+  maxTurns: number;
+}
+
 /** Minimal provider-neutral interface: one call that returns schema-validated JSON. */
 export interface LlmClient {
   readonly id: string;
   readonly model: string;
   generateJson<T>(req: JsonRequest<T>): Promise<T>;
+  /**
+   * Like generateJson, but the model may call `tools` first (a tool loop). Optional: a
+   * client without it (openai-compatible) is used without tools.
+   */
+  generateJsonWithTools?<T>(
+    req: JsonRequest<T>,
+    tools: readonly LlmTool[],
+    handlers: ToolHandlers,
+    budget: ToolLoopBudget,
+  ): Promise<T>;
 }
 
 export class LlmError extends Error {

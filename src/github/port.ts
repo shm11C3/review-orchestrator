@@ -25,6 +25,17 @@ export interface PullInfo {
   updatedAt: string;
 }
 
+/** One entry of a git tree: a file (blob), a directory (tree) or a submodule (commit). */
+export interface TreeEntry {
+  path: string;
+  type: "blob" | "tree" | "commit";
+  /** Git file mode; "120000" is a symlink. */
+  mode: string;
+  sha: string;
+  /** Size in bytes; blobs only. */
+  size?: number;
+}
+
 export interface ReviewInfo {
   id: number;
   userLogin: string;
@@ -114,6 +125,11 @@ export interface GitHubPort {
    * or null when it does not exist.
    */
   getBlobText(r: RepoRef, sha: string): Promise<string | null>;
+  /**
+   * Every entry of the repository at a commit (the recursive git tree). `truncated` is true
+   * when GitHub cut the listing off, so it is not the whole repository.
+   */
+  getTree(r: RepoRef, commitSha: string): Promise<{ entries: TreeEntry[]; truncated: boolean }>;
   /** The repository's default branch and the commit it points at now. */
   getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }>;
   listReviews(r: RepoRef, number: number): Promise<ReviewInfo[]>;

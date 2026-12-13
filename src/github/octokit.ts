@@ -12,6 +12,7 @@ import type {
   ReviewInfo,
   ReviewLineComment,
   ReviewThreadInfo,
+  TreeEntry,
 } from "./port.js";
 
 /** GitHub caps the files endpoint at 3000 files. */
@@ -102,6 +103,30 @@ export class OctokitPort implements GitHubPort {
       if ((e as { status?: number }).status === 404) return null;
       throw e;
     }
+  }
+
+  async getTree(
+    r: RepoRef,
+    commitSha: string,
+  ): Promise<{ entries: TreeEntry[]; truncated: boolean }> {
+    const { data } = await this.octokit.git.getTree({
+      ...r,
+      tree_sha: commitSha,
+      recursive: "true",
+    });
+    const entries: TreeEntry[] = [];
+    for (const e of data.tree) {
+      if (!e.path || !e.sha || !e.mode) continue;
+      if (e.type !== "blob" && e.type !== "tree" && e.type !== "commit") continue;
+      entries.push({
+        path: e.path,
+        type: e.type,
+        mode: e.mode,
+        sha: e.sha,
+        ...(e.size !== undefined ? { size: e.size } : {}),
+      });
+    }
+    return { entries, truncated: Boolean(data.truncated) };
   }
 
   async getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }> {

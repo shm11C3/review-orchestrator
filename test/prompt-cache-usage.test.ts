@@ -5,6 +5,7 @@ import { SelfReviewer } from "../src/adapters/self.js";
 import type { RunContext } from "../src/adapters/types.js";
 import { embedDecision, extractDecision, renderSummary } from "../src/core/decision.js";
 import { buildReport, type DecisionRecord, renderReport } from "../src/core/report.js";
+import { buildQuality, renderQuality } from "../src/core/reviewer-quality.js";
 import { evaluateRules } from "../src/core/rules.js";
 import type { Decision, TokenUsage } from "../src/core/types.js";
 import {
@@ -57,7 +58,8 @@ function fakeMessages(responses: unknown[]) {
     requests.push({ ...p, messages: [...p.messages] });
     return responses[i++];
   };
-  const messages = { create: respond, parse: respond } as unknown as Anthropic["messages"];
+  // Only `create`: the helpers must not use `parse`, which throws on a cut-off answer.
+  const messages = { create: respond } as unknown as Anthropic["messages"];
   return { messages, requests };
 }
 
@@ -150,8 +152,7 @@ describe("Anthropic prompt caching", () => {
 function finalParsed() {
   return {
     stop_reason: "end_turn",
-    parsed_output: { answer: "ok" },
-    content: [],
+    content: [{ type: "text", text: '{"answer":"ok"}' }],
     usage: usage(5, 2, 0, 0),
   };
 }
@@ -229,17 +230,22 @@ describe("usage reporting", () => {
     ]);
   });
 
-  // Protects: a call that fails after the API answered (cut off at max_tokens) still has its
-  // usage recorded.
+  // Protects: a call that fails after the API answered (cut off at max_tokens, with half a
+  // JSON answer that a parsing client would throw on) still has its usage recorded.
   it("reports usage of a call that is cut off at max_tokens", async () => {
-    const { messages } = fakeMessages([
-      { stop_reason: "max_tokens", content: [], parsed_output: null, usage: usage(9, 8, 0, 0) },
+    const { messages, requests } = fakeMessages([
+      {
+        stop_reason: "max_tokens",
+        content: [{ type: "text", text: '{"answer":"o' }],
+        usage: usage(9, 8, 0, 0),
+      },
     ]);
     const { seen, onUsage } = sumOf();
     await expect(generateWithMessages(messages, opts, { ...baseReq, onUsage })).rejects.toThrow(
       /max_tokens/,
     );
     expect(seen).toHaveLength(1);
+    expect(requests).toHaveLength(1);
   });
 
   // Protects: the OpenAI-compatible mapping: cached_tokens is the cache read (and is not
@@ -421,5 +427,42 @@ describe("usage in triage, self review, summary and report", () => {
     expect(text).toContain("triage: 2 run(s), 4 call(s); total input 20, cache read 200");
     expect(text).toContain("per run input 10, cache read 100, cache write 20, output 5");
     expect(text).toContain("  self L3: 1 run(s)");
+  });
+});
+
+describe("report usage without reviewer steps", () => {
+  // Protects: triage tokens are reported even when no decision ran a reviewer (L0 or skip
+  // strategies), instead of the whole usage section disappearing.
+  it("renders triage usage when no step exists", () => {
+    const record = {
+      decision: {
+        schema: 1,
+        repo: "acme/app",
+        pr: 1,
+        headSha: "h",
+        strategyLevel: "L0",
+        rule: { level: "L0", floor: "L0", matched: [], requireHuman: false, unmatchedFiles: 0 },
+        triage: {
+          ok: true,
+          proposedLevel: "L0",
+          reasons: [],
+          confidence: 1,
+          usage: {
+            inputTokens: 7,
+            outputTokens: 3,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            calls: 1,
+          },
+        },
+        steps: [],
+        gate: { reasons: [] },
+        missCandidate: false,
+      } as unknown as Decision,
+      labels: [],
+      source: "replay",
+    } as DecisionRecord;
+    const out = renderQuality(buildQuality([record])).join("\n");
+    expect(out).toContain("triage: 1 run(s)");
   });
 });

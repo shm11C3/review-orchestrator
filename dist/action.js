@@ -52749,7 +52749,7 @@ function apiError(e, provider) {
 async function generateWithMessages(messages, opts, req) {
 	let response;
 	try {
-		response = await messages.parse({
+		response = await messages.create({
 			model: opts.model,
 			max_tokens: req.maxTokens ?? 16e3,
 			system: req.system,
@@ -52769,7 +52769,8 @@ async function generateWithMessages(messages, opts, req) {
 	reportUsage(response.usage, req.onUsage);
 	if (response.stop_reason === "refusal") throw new LlmError("model declined the request", "refused");
 	if (response.stop_reason === "max_tokens") throw new LlmError("model output was cut off at max_tokens", "invalid_output");
-	const parsed = safeParse(req.schema, response.parsed_output);
+	const text = response.content.flatMap((blk) => blk.type === "text" ? [blk.text] : []).join("");
+	const parsed = safeParse(req.schema, extractJson(text));
 	if (!parsed.success) throw new LlmError(`model output failed schema validation: ${summarize(parsed.issues)}`, "invalid_output");
 	return parsed.output;
 }

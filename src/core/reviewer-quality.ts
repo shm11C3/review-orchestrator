@@ -254,7 +254,8 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
 }
 
 export function renderQuality(q: QualityReport): string[] {
-  if (q.reviewers.length === 0) return [];
+  // Triage can spend tokens even when no decision ran a reviewer (L0, skip strategies).
+  if (q.reviewers.length === 0) return renderUsage(q);
   const out: string[] = [];
   out.push("Reviewer quality (per reviewer, over all recorded steps):");
   for (const r of q.reviewers) {

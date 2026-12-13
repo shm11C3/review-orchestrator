@@ -78,9 +78,12 @@ export async function generateWithMessages<T>(
   opts: MessagesOptions,
   req: JsonRequest<T>,
 ): Promise<T> {
-  let response: Awaited<ReturnType<Anthropic["messages"]["parse"]>>;
+  // `messages.create`, not `messages.parse`: parse throws on a JSON answer cut off at
+  // max_tokens before the usage of that billed call can be read. The text is parsed and
+  // validated here instead, as in the tool loop.
+  let response: Anthropic.Messages.Message;
   try {
-    response = await messages.parse({
+    response = await messages.create({
       model: opts.model,
       max_tokens: req.maxTokens ?? 16000,
       system: req.system,
@@ -105,7 +108,8 @@ export async function generateWithMessages<T>(
   if (response.stop_reason === "max_tokens") {
     throw new LlmError("model output was cut off at max_tokens", "invalid_output");
   }
-  const parsed = v.safeParse(req.schema, response.parsed_output);
+  const text = response.content.flatMap((blk) => (blk.type === "text" ? [blk.text] : [])).join("");
+  const parsed = v.safeParse(req.schema, extractJson(text));
   if (!parsed.success) {
     throw new LlmError(
       `model output failed schema validation: ${v.summarize(parsed.issues)}`,

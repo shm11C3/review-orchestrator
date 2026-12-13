@@ -6,7 +6,7 @@ type Payload = Record<string, unknown> & {
   action?: string;
   installation?: { id?: number };
   repository?: { full_name?: string };
-  sender?: { login?: string };
+  sender?: { login?: string; type?: string };
 };
 
 const PR_ACTIONS = new Set(["opened", "synchronize", "reopened", "ready_for_review", "edited"]);
@@ -75,6 +75,8 @@ export function jobFromEvent(
   }
 
   if (event === "issue_comment" && p.action === "created") {
+    // Our own comments (the approval guidance quotes the command) must not wake us up.
+    if (p.sender?.type === "Bot" || p.sender?.login?.endsWith("[bot]")) return null;
     const issue = p.issue as { number?: number; pull_request?: unknown } | undefined;
     const body = (p.comment as { body?: string } | undefined)?.body ?? "";
     if (!issue?.number || !issue.pull_request || !body.includes(COMMENT_APPROVAL_PREFIX))

@@ -1,0 +1,214 @@
+import { describe, expect, it, vi } from "vitest";
+import { evaluateHumanApproval } from "../src/adapters/human.js";
+import type { Decision } from "../src/core/types.js";
+import {
+  APPROVAL_GUIDANCE_MARKER,
+  renderApprovalGuidance,
+  syncApprovalGuidanceComment,
+} from "../src/engine/approval-guidance.js";
+import { loadPolicy } from "../src/policy/load.js";
+import { jobFromEvent } from "../src/server/events.js";
+import { FakeGitHub, file, prContext, REPO } from "./fakes.js";
+import { POLICY_YAML } from "./policy-fixture.js";
+
+const policyWith = (human: string) =>
+  loadPolicy(`${POLICY_YAML}\napproval:\n  human: ${human}\n`, {}).policy;
+
+const HEAD = "06df3ee1234567890";
+
+const decision = (
+  over: {
+    head?: string;
+    author?: string;
+    matched?: string[];
+    mode?: "shadow" | "enforce";
+    approved?: boolean;
+    atMerge?: boolean;
+    required?: boolean;
+  } = {},
+) =>
+  ({
+    headSha: over.head ?? HEAD,
+    mode: over.mode ?? "enforce",
+    author: { login: over.author ?? "boss", association: "OWNER" },
+    rule: {
+      level: "L4",
+      floor: "L4",
+      matched: over.matched ?? ["release"],
+      requireHuman: true,
+      unmatchedFiles: 0,
+    },
+    triage: { ok: true, proposedLevel: "L4", reasons: ["model text @x"] },
+    strategyLevel: "L4",
+    gate: {
+      humanRequired: over.required ?? true,
+      humanApproved: over.approved ?? false,
+      ...(over.atMerge ? { humanAtMerge: true } : {}),
+      approvals: over.approved ? [{ by: "boss", method: "comment", at: "t", headSha: HEAD }] : [],
+    },
+  }) as unknown as Decision;
+
+const ours = (gh: FakeGitHub) =>
+  (gh.prs.get(1)?.comments ?? []).filter((c) => c.body.startsWith(APPROVAL_GUIDANCE_MARKER));
+
+const sync = (gh: FakeGitHub, d: Decision, human = "[review, comment]", buttons = false) =>
+  syncApprovalGuidanceComment(gh, REPO, 1, d, policyWith(human), undefined, buttons);
+
+describe("approval guidance comment", () => {
+  // Protects: a sole maintainer who authored the PR is told the exact comment command for
+  // this commit, and is not offered a review approval GitHub would refuse.
+  it("gives the command and no review option to a sole-maintainer author", async () => {
+    const gh = new FakeGitHub();
+    gh.addPr(1, [file("a.ts")]);
+    await sync(gh, decision());
+    expect(ours(gh)).toHaveLength(1);
+    const body = ours(gh)[0]?.body ?? "";
+    expect(body.split("\n").map((l) => l.trim())).toContain("/review-orchestrator approve 06df3ee");
+    expect(body).toContain("Maintainer approval needed for `06df3ee`");
+    expect(body).toContain("rule `release` requires a maintainer");
+    expect(body).not.toContain("- Approve the pull request");
+    expect(body).toContain("does not let the author");
+    expect(body).not.toContain("model text");
+  });
+
+  // Protects: a change to the review policy never advertises comment approval, because
+  // comments do not count for it.
+  it("says comments do not count for policy-self changes", async () => {
+    const body = renderApprovalGuidance(
+      decision({ matched: ["policy-self"], author: "alice" }),
+      policyWith("[review, comment]"),
+      { buttonsAvailable: false },
+    );
+    expect(body).not.toContain("/review-orchestrator approve 06df3ee");
+    expect(body).toContain("Comments do not count for changes to the review policy");
+    expect(body).toContain("- Approve the pull request");
+  });
+
+  // Protects: when no method works for the author, the comment says who can still merge.
+  it("points to an admin bypass when nothing works for the author", () => {
+    const body = renderApprovalGuidance(decision(), policyWith("[review]"), {
+      buttonsAvailable: false,
+    });
+    expect(body).toContain("repository admin can merge by bypassing the rule");
+  });
+
+  // Protects: the Approve button is only mentioned when running as the GitHub App.
+  it("mentions the Approve button only with buttons available", () => {
+    const p = policyWith("[review, comment, button]");
+    expect(renderApprovalGuidance(decision(), p, { buttonsAvailable: true })).toContain(
+      "**Approve** button",
+    );
+    expect(renderApprovalGuidance(decision(), p, { buttonsAvailable: false })).not.toContain(
+      "**Approve** button",
+    );
+  });
+
+  // Protects: shadow mode and merge-time approval never wait for anyone, so nothing is posted.
+  it("posts nothing in shadow mode, at merge, or when no maintainer is required", async () => {
+    for (const d of [
+      decision({ mode: "shadow" }),
+      decision({ atMerge: true }),
+      decision({ required: false }),
+    ]) {
+      const gh = new FakeGitHub();
+      gh.addPr(1, [file("a.ts")]);
+      await sync(gh, d);
+      expect(ours(gh)).toHaveLength(0);
+    }
+  });
+
+  // Protects: a later approval turns the same comment into a short note that does not
+  // notify, and no second comment appears.
+  it("becomes an approved note once a maintainer approves", async () => {
+    const gh = new FakeGitHub();
+    gh.addPr(1, [file("a.ts")]);
+    await sync(gh, decision());
+    await sync(gh, decision({ approved: true }));
+    expect(ours(gh)).toHaveLength(1);
+    expect(ours(gh)[0]?.body).toContain("Approved by @​boss for `06df3ee`");
+    expect(ours(gh)[0]?.body).not.toContain("/review-orchestrator approve");
+  });
+
+  // Protects: no longer requiring a maintainer updates the existing comment, but never
+  // creates one just to say so.
+  it("notes that approval is no longer needed", async () => {
+    const gh = new FakeGitHub();
+    gh.addPr(1, [file("a.ts")]);
+    await sync(gh, decision({ required: false }));
+    expect(ours(gh)).toHaveLength(0);
+    await sync(gh, decision());
+    await sync(gh, decision({ required: false }));
+    expect(ours(gh)).toHaveLength(1);
+    expect(ours(gh)[0]?.body).toContain("No maintainer approval needed for `06df3ee`");
+  });
+
+  // Protects: a new head updates the one comment with the new SHA.
+  it("updates the same comment for a new head", async () => {
+    const gh = new FakeGitHub();
+    gh.addPr(1, [file("a.ts")]);
+    await sync(gh, decision());
+    await sync(gh, decision({ head: "fedcba9876543210" }));
+    expect(ours(gh)).toHaveLength(1);
+    expect(ours(gh)[0]?.body).toContain("/review-orchestrator approve fedcba9");
+    expect(ours(gh)[0]?.body).not.toContain("06df3ee");
+  });
+
+  // Protects: an unchanged run does not edit the comment (no needless notifications).
+  it("does not update when nothing changed", async () => {
+    const gh = new FakeGitHub();
+    gh.addPr(1, [file("a.ts")]);
+    const spy = vi.spyOn(gh, "updateIssueComment");
+    await sync(gh, decision());
+    await sync(gh, decision());
+    expect(spy).not.toHaveBeenCalled();
+    expect(ours(gh)).toHaveLength(1);
+  });
+
+  // Protects: the orchestrator's own guidance comment, which contains the command line,
+  // never counts as a maintainer's approval.
+  it("is not counted as an approval", async () => {
+    const gh = new FakeGitHub();
+    gh.addPr(1, [file("a.ts")], { authorLogin: "boss", headSha: HEAD });
+    await sync(gh, decision());
+    expect(ours(gh)[0]?.body).toContain("/review-orchestrator approve 06df3ee");
+    const result = await evaluateHumanApproval({
+      gh,
+      repo: REPO,
+      ctx: prContext([file("a.ts")], {
+        number: 1,
+        headSha: HEAD,
+        author: { login: "boss", association: "OWNER", isBot: false },
+      }),
+      policy: policyWith("[review, comment]"),
+      matchedRules: [],
+      recorded: [],
+      clicks: [],
+      buttonsAvailable: false,
+    });
+    expect(result.approved).toBe(false);
+  });
+});
+
+describe("issue_comment events from bots", () => {
+  const base = { installation: { id: 7 }, repository: { full_name: "o/r" } };
+  const comment = (sender: Record<string, unknown>) => ({
+    ...base,
+    action: "created",
+    sender,
+    issue: { number: 3, pull_request: {} },
+    comment: { body: "/review-orchestrator approve 06df3ee" },
+  });
+  const opts = { appId: 42, now: new Date() };
+
+  // Protects: the App does not re-run on its own guidance comment, while a human's
+  // approval comment still starts a run.
+  it("ignores comments sent by a bot", () => {
+    expect(
+      jobFromEvent("issue_comment", comment({ login: "app[bot]", type: "Bot" }), opts),
+    ).toBeNull();
+    expect(jobFromEvent("issue_comment", comment({ login: "app[bot]" }), opts)).toBeNull();
+    expect(
+      jobFromEvent("issue_comment", comment({ login: "boss", type: "User" }), opts),
+    ).toMatchObject({ number: 3 });
+  });
+});

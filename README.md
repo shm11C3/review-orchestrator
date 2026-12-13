@@ -84,6 +84,11 @@ pull request saying so: the rule level, the new level and the model's reasons (m
 markup neutralized). It is updated in place on new commits and becomes a short note when a
 later commit is no longer raised.
 
+While the gate waits for a maintainer (`enforce` mode), the orchestrator also keeps one comment on
+the pull request saying how to approve: the methods that work for this pull request and, when
+comment approval is allowed, the exact `/review-orchestrator approve <sha>` command for the
+current commit. It is updated on new commits and becomes a short note once approved.
+
 Each repository can change how the model judges the review level with `triage.prompt`:
 
 ```yaml

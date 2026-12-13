@@ -2,7 +2,7 @@ import { runCheckers } from "../checkers/index.js";
 import { patchKey } from "../core/patch-key.js";
 import { auditLevel, resolveLevel } from "../core/resolve.js";
 import { evaluateRules } from "../core/rules.js";
-import { planSteps } from "../core/strategy.js";
+import { planSteps, sampleFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
@@ -104,13 +104,19 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
     checkers,
     missCounts,
   });
-  const steps = planSteps(policy, resolution.finalLevel, auditLevel(rule, resolution));
+  const fullName = `${repo.owner}/${repo.repo}`;
+  const sampleKey = { repo: fullName, pr: ctx.number };
+  const steps = planSteps(policy, resolution.finalLevel, auditLevel(rule, resolution), sampleKey);
+  const picked = sampleFor(policy, resolution.finalLevel, sampleKey);
+  const sampleReviewers = steps.filter((s) => s.role === "sample").map((s) => s.reviewer);
+  const sampled =
+    picked && sampleReviewers.length > 0 ? { reviewers: sampleReviewers, rate: picked.rate } : null;
   const at = now().toISOString();
   const key = patchKey(ctx.files, ctx.filesTruncated);
 
   return {
     schema: 1,
-    repo: `${repo.owner}/${repo.repo}`,
+    repo: fullName,
     pr: ctx.number,
     headSha: ctx.headSha,
     baseSha: ctx.baseSha,
@@ -127,6 +133,7 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
       policy.triage?.prompt?.levels?.[resolution.finalLevel] ??
       DEFAULT_LEVEL_GUIDE[resolution.finalLevel],
     steps,
+    ...(sampled ? { sampled } : {}),
     gate: {
       conclusion: "pending",
       enforcedConclusion: "pending",

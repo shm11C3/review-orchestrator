@@ -164,6 +164,28 @@ strategies:
   L2: { type: review, reviewers: [self], block_on: { min_severity: high } }
 ```
 
+### 2人目のレビュアーを抜き取りで足す
+
+ほとんど段階が上がらないcascadeでは、最初のレビュアーが何を見逃しているのか分かりません。`review` または `cascade` の戦略に `sample` を書くと、そのレベルのPRの一部に2人目のレビュアーも加わり、2人の結果を比べられます（`report` に一致率が出ます）。
+
+```yaml
+strategies:
+  L3:
+    type: cascade
+    reviewers: [claude-opus-high, coderabbit]
+    escalate_on: { min_severity: high }
+    fallback: coderabbit
+    sample: { reviewers: [coderabbit], rate: 0.3 }
+```
+
+- 抜き取るかどうかはPRごと（リポジトリ、PR番号、レベル）に決まるので、同じPRへのpushでは同じ結果になります。`rate` は0〜1、`reviewers` は `reviewers:` に定義したレビュアーです（`adapter: human` は不可）。
+- 抜き取られたPRには、primary でないレビュアーごとに `sample` ステップが加わります。primary と同じく、すぐに起動します。ゲートはその完了を待ち（`waiting for the sampled reviewer ...`）、check run にも抜き取り対象であることが出ます。
+- `sample` は任意です。unavailable や failed で終わった場合は無視され、ゲートを止めず、fallback も起動せず、メンテナも求めません。
+- 完了した `sample` は、必須のレビューと同じく `block_on` と `request_changes` の判定に数えます。`high` の指摘が出れば、メンテナが承認するまでゲートが止まります。
+- `sample` のレビュアーが `high` 以上の指摘を出し、最初のレビュアーが出していないときは、`review-miss:candidate` を付けます。
+- `sample` のレビュアーがcascadeやfallbackのレビュアーでもある場合（上の `coderabbit`）は、headごとに1回だけ依頼します。cascadeやfallbackのステップは、レビュアーをもう一度起動せず、`sample` のステップの結果に従います。
+- shadow では、ほかのステップと同じ扱いです（利用枠を使うサービスは観察だけ）。
+
 ### Claudeが判断し、人はマージで承認する
 
 `self` のレビュアーは、短い理由とともに `approve` か `request_changes` の判定も返し、レビューの先頭に出します。`approve` と完全に一致しない判定は `request_changes` として扱います。必要なレビューが完了したあと、どれかが `request_changes` を出していれば、ゲートは `action_required`（shadowでは neutral）です。cascadeでは、完了したすべてのステップを数えます。判定のないレビュアー（CodeRabbit）はこれでは止まらず、`block_on` はこれまでどおり並行して働きます。`approval.bot: when_gate_passes` はゲートが通ったときに承認するので、ボットの承認はClaudeの判定に従います。

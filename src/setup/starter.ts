@@ -434,7 +434,8 @@ ${PERMISSIONS.map((p) => `      ${p}`).join("\n")}
 ${awsStep}${step("Route and gate the pull request", true)}
 
   # Review events run from the pull request's merge ref, so they get no OIDC token. They
-  # re-evaluate the recorded decision; an LLM step they would start is marked unavailable.
+  # only advance the decision the pull request run recorded for the head; they never decide.
+  # An LLM step they would start waits for a push or a workflow_dispatch run.
   reevaluate:
     if: github.event_name == 'pull_request_review'
     runs-on: ubuntu-latest

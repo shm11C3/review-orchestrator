@@ -85,7 +85,11 @@ async function main(): Promise<void> {
 
   const tokenRefresher = await provideAnthropicIdentityToken(process.env);
   try {
-    await handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number);
+    await handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number, {
+      // These runs have no Claude credential: they fold approvals and reviews into the
+      // decision the pull request run recorded, and never decide on their own.
+      existingOnly: eventName === "issue_comment" || eventName === "pull_request_review",
+    });
   } finally {
     tokenRefresher.stop();
   }
@@ -99,6 +103,7 @@ async function handle(
   owner: string,
   repoName: string,
   number: number,
+  { existingOnly }: { existingOnly: boolean },
 ): Promise<void> {
   const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
   const repo = { owner, repo: repoName };
@@ -114,8 +119,13 @@ async function handle(
       // The Action acts as github-actions[bot]; `approval.bot` also needs the repository
       // setting "Allow GitHub Actions to create and approve pull requests" (spec §17.2).
       botLogin: "github-actions[bot]",
+      existingOnly,
       log: (m) => core.info(m),
     });
+    if ("skipped" in result) {
+      core.info(`PR #${number}: ${result.skipped}`);
+      return;
+    }
     const d = result.decision;
     core.setOutput("level", d.resolution.finalLevel);
     core.setOutput("gate", d.gate.enforcedConclusion);

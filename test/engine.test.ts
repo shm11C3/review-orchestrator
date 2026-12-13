@@ -17,7 +17,12 @@ import { loadPolicy } from "../src/policy/load.js";
 
 const NOW = () => new Date("2026-11-29T00:00:00Z");
 
-function setup(policyYaml = POLICY_YAML, severity = "low", verdict = "approve") {
+function setup(
+  policyYaml = POLICY_YAML,
+  severity = "low",
+  verdict = "approve",
+  findingPath = "apps/api/src/server.ts",
+) {
   const gh = new FakeGitHub();
   gh.files.set("base:.review-policy.yaml", policyYaml);
   const triage = new FakeLlm({
@@ -28,7 +33,9 @@ function setup(policyYaml = POLICY_YAML, severity = "low", verdict = "approve") 
       summary: "ok",
       verdict,
       verdict_reason: verdict === "approve" ? "fine" : "needs a fix",
-      findings: [{ path: "a.ts", line: 3, severity, title: "nit", body: "" }],
+      findings: [
+        { path: findingPath, line: 3, severity, title: "nit", body: "", evidence: "-a\n+b" },
+      ],
     },
   });
   const adapters = new Map<string, ReviewerAdapter>([
@@ -692,7 +699,7 @@ const patch = (at: number) => `@@ -${at},2 +${at},3 @@ function old() {\n ctx\n-
 async function reviewThenRebase(
   opts: { policy?: string; files?: Parameters<typeof file>[1] } = {},
 ) {
-  const t = setup(opts.policy ?? withApproval(""), "low", "approve");
+  const t = setup(opts.policy ?? withApproval(""), "low", "approve", "src/components/Button.tsx");
   const pr = t.gh.addPr(70, [
     file("src/components/Button.tsx", { patch: patch(10), blobSha: "blob-button" }),
   ]);

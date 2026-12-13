@@ -39,7 +39,7 @@ describe("commentableLines: which new-side lines a review comment may target", (
 
 function setup(
   files: ReturnType<typeof file>[],
-  findings: { path: string; line: number; title: string }[],
+  findings: { path: string; line: number; title: string; evidence_path?: string }[],
 ) {
   const gh = new FakeGitHub();
   const pr = gh.addPr(1, files);
@@ -60,7 +60,12 @@ function setup(
       summary: "Overall ok",
       verdict: "approve",
       verdict_reason: "fine",
-      findings: findings.map((f) => ({ ...f, severity: "high", body: "details" })),
+      findings: findings.map((f) => ({
+        ...f,
+        severity: "high",
+        body: "details",
+        evidence: "added2",
+      })),
     },
   });
   return { gh, pr, rc, llm };
@@ -74,7 +79,7 @@ describe("SelfReviewer: posting as a pull request review", () => {
         { path: "src/a.ts", line: 3, title: "in diff" },
         { path: "src/a.ts", line: 2000, title: "outside hunks" },
         { path: "src/a.ts", line: 0, title: "no line" },
-        { path: "src/other.ts", line: 3, title: "unknown file" },
+        { path: "src/other.ts", line: 3, title: "unknown file", evidence_path: "src/a.ts" },
       ],
     );
     const r = await new SelfReviewer("self", llm, 50_000).trigger(rc);
@@ -112,7 +117,8 @@ describe("SelfReviewer: posting as a pull request review", () => {
     );
     await new SelfReviewer("self", two.llm, 50_000, ["docs/**"]).trigger(two.rc);
     expect(two.gh.commentReviews[0]?.comments).toEqual([]);
-    expect(two.gh.commentReviews[0]?.body).toContain("hallucinated");
+    // Evidence from a withheld file is never accepted, so the finding is not posted at all.
+    expect(two.gh.commentReviews[0]?.body).not.toContain("hallucinated");
   });
 
   it("posts a body-only review when no finding can be placed", async () => {

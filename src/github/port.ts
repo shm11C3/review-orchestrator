@@ -51,6 +51,30 @@ export interface ReviewCommentRef {
   nodeId: string;
 }
 
+/** One comment of a review thread. */
+export interface ReviewThreadComment {
+  /** REST id, the target of a reply. */
+  id: number;
+  nodeId: string;
+  userLogin: string;
+  body: string;
+  createdAt: string;
+}
+
+/** An inline review thread: its first comment opened it, the rest are replies. */
+export interface ReviewThreadInfo {
+  /** GraphQL node id. */
+  id: string;
+  isResolved: boolean;
+  /** GitHub's flag that the diff the thread was made on has changed since. */
+  isOutdated: boolean;
+  path: string;
+  /** Line on the current diff; null when the thread is outdated. */
+  line: number | null;
+  originalLine: number | null;
+  comments: ReviewThreadComment[];
+}
+
 export interface ReviewLineComment {
   path: string;
   line: number;
@@ -114,6 +138,10 @@ export interface GitHubPort {
   getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }>;
   listReviews(r: RepoRef, number: number): Promise<ReviewInfo[]>;
   listReviewComments(r: RepoRef, number: number, reviewId: number): Promise<ReviewCommentRef[]>;
+  /** Every inline review thread of the pull request, with its comments and state. */
+  listReviewThreads(r: RepoRef, number: number): Promise<ReviewThreadInfo[]>;
+  /** Replies in the thread that `commentId` (a review comment) belongs to. */
+  replyToReviewComment(r: RepoRef, number: number, commentId: number, body: string): Promise<void>;
   /** Replaces the body of a submitted review. */
   updateReviewBody(r: RepoRef, number: number, reviewId: number, body: string): Promise<void>;
   /** Collapses a comment (issue comment or review comment) as outdated, by GraphQL node id. */

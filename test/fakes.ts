@@ -9,6 +9,7 @@ import type {
   ReviewCommentRef,
   ReviewInfo,
   ReviewLineComment,
+  ReviewThreadInfo,
   TreeEntry,
 } from "../src/github/port.js";
 import * as v from "valibot";
@@ -163,6 +164,22 @@ export class FakeGitHub implements GitHubPort {
   minimizeError: Error | null = null;
   async listReviewComments(_r: RepoRef, number: number, reviewId: number) {
     return this.pr(number).lineComments.filter((c) => c.reviewId === reviewId);
+  }
+  /** Inline review threads as GitHub would return them; tests add the ones they need. */
+  threads: ReviewThreadInfo[] = [];
+  /** When set, listReviewThreads rejects with it. */
+  threadsError: Error | null = null;
+  async listReviewThreads(_r: RepoRef, _number: number) {
+    if (this.threadsError) throw this.threadsError;
+    return this.threads;
+  }
+  /** Replies posted with replyToReviewComment. */
+  replies: { number: number; commentId: number; body: string }[] = [];
+  /** When set, replyToReviewComment rejects with it. */
+  replyError: Error | null = null;
+  async replyToReviewComment(_r: RepoRef, number: number, commentId: number, body: string) {
+    if (this.replyError) throw this.replyError;
+    this.replies.push({ number, commentId, body });
   }
   async updateReviewBody(_r: RepoRef, number: number, reviewId: number, body: string) {
     const review = this.pr(number).reviews.find((x) => x.id === reviewId);

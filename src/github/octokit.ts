@@ -10,6 +10,7 @@ import type {
   ReviewCommentRef,
   ReviewInfo,
   ReviewLineComment,
+  ReviewThreadInfo,
   TreeEntry,
 } from "./port.js";
 
@@ -148,6 +149,98 @@ export class OctokitPort implements GitHubPort {
       per_page: 100,
     });
     return raw.map((c): ReviewCommentRef => ({ id: c.id, nodeId: c.node_id }));
+  }
+
+  async listReviewThreads(r: RepoRef, number: number): Promise<ReviewThreadInfo[]> {
+    interface Page {
+      repository: {
+        pullRequest: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: boolean; endCursor: string | null };
+            nodes: {
+              id: string;
+              isResolved: boolean;
+              isOutdated: boolean;
+              path: string;
+              line: number | null;
+              originalLine: number | null;
+              comments: {
+                nodes: {
+                  databaseId: number | null;
+                  id: string;
+                  body: string;
+                  createdAt: string;
+                  author: { login: string } | null;
+                }[];
+              };
+            }[];
+          };
+        } | null;
+      } | null;
+    }
+    const threads: ReviewThreadInfo[] = [];
+    let cursor: string | null = null;
+    // Bounded: 10 pages of 100 threads is far more than a review's context can hold.
+    for (let page = 0; page < 10; page++) {
+      const { data } = await this.octokit.request("POST /graphql", {
+        query: `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              reviewThreads(first: 100, after: $cursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  id isResolved isOutdated path line originalLine
+                  comments(first: 30) { nodes { databaseId id body createdAt author { login } } }
+                }
+              }
+            }
+          }
+        }`,
+        variables: { owner: r.owner, repo: r.repo, number, cursor },
+      });
+      const body = data as { data?: Page; errors?: { message: string }[] };
+      if (body.errors && body.errors.length > 0) {
+        throw new Error(body.errors.map((e) => e.message).join("; "));
+      }
+      const connection: NonNullable<Page["repository"]>["pullRequest"] =
+        body.data?.repository?.pullRequest ?? null;
+      if (!connection) break;
+      for (const t of connection.reviewThreads.nodes) {
+        threads.push({
+          id: t.id,
+          isResolved: t.isResolved,
+          isOutdated: t.isOutdated,
+          path: t.path,
+          line: t.line,
+          originalLine: t.originalLine,
+          comments: t.comments.nodes.flatMap((c) =>
+            c.databaseId === null
+              ? []
+              : [
+                  {
+                    id: c.databaseId,
+                    nodeId: c.id,
+                    userLogin: c.author?.login ?? "ghost",
+                    body: c.body,
+                    createdAt: c.createdAt,
+                  },
+                ],
+          ),
+        });
+      }
+      if (!connection.reviewThreads.pageInfo.hasNextPage) break;
+      cursor = connection.reviewThreads.pageInfo.endCursor;
+    }
+    return threads;
+  }
+
+  async replyToReviewComment(r: RepoRef, number: number, commentId: number, body: string) {
+    await this.octokit.pulls.createReplyForReviewComment({
+      ...r,
+      pull_number: number,
+      comment_id: commentId,
+      body,
+    });
   }
 
   async updateReviewBody(r: RepoRef, number: number, reviewId: number, body: string) {

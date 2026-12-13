@@ -308,7 +308,9 @@ describe("SelfReviewer with repository tools", () => {
 
 describe("buildReviewSystemPrompt: tools", () => {
   it("tells the model a claim outside the diff needs a tool check, and without tools forbids such claims", () => {
-    expect(buildReviewSystemPrompt([], { maxCalls: 7 })).toContain("at most 7 tool calls");
+    expect(buildReviewSystemPrompt([], { tools: { maxCalls: 7 } })).toContain(
+      "at most 7 tool calls",
+    );
     expect(buildReviewSystemPrompt([])).toContain("do not report them");
   });
 });

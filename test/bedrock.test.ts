@@ -40,6 +40,51 @@ const message = (text: string, stop = "end_turn") => ({
   usage: { input_tokens: 1, output_tokens: 1 },
 });
 
+describe("BedrockClient tool loop", () => {
+  // Protects: the real SDK serializes the loop as the Messages API wants it: tools with
+  // tool_choice auto and the output format on each request, the tool_use turn echoed back,
+  // then a tool_result block with the tool's text.
+  it("sends tools, runs the call and returns the JSON of the final turn", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const replies = [
+      {
+        ...message("", "tool_use"),
+        content: [{ type: "tool_use", id: "tu_1", name: "read_file", input: { path: "a.ts" } }],
+      },
+      message(JSON.stringify({ proposed_level: "L1", reasons: [], confidence: 0.5 })),
+    ];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(await new Request(input, init).text()));
+      return new Response(JSON.stringify(replies[bodies.length - 1]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    const client = new BedrockClient(config, { ...KEYS, AWS_REGION: "us-east-1" }, fetchImpl);
+    const out = await client.generateJsonWithTools(
+      { system: "s", user: "u", schema: triageOutputSchema, schemaName: "triage" },
+      [{ name: "read_file", description: "d", inputSchema: { type: "object", properties: {} } }],
+      { read_file: async () => ({ text: "file text" }) },
+      { maxTurns: 4 },
+    );
+    expect(out).toEqual({ proposed_level: "L1", reasons: [], confidence: 0.5 });
+    expect(bodies).toHaveLength(2);
+    for (const b of bodies) {
+      expect(b).toMatchObject({
+        tool_choice: { type: "auto" },
+        tools: [{ name: "read_file" }],
+        output_config: { format: { type: "json_schema" } },
+      });
+    }
+    const sent = bodies[1]?.messages as { role: string; content: unknown }[];
+    const last = sent[sent.length - 1];
+    expect(last).toEqual({
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "tu_1", content: "file text" }],
+    });
+  });
+});
+
 describe("BedrockClient", () => {
   it("needs a region from the policy or the environment", () => {
     expect(() => new BedrockClient(config, KEYS)).toThrow(LlmError);

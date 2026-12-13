@@ -1,7 +1,14 @@
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 import type { LlmConfig } from "../policy/schema.js";
-import { generateWithMessages } from "./anthropic.js";
-import { type JsonRequest, type LlmClient, LlmError } from "./client.js";
+import { generateWithMessages, generateWithMessagesAndTools } from "./anthropic.js";
+import {
+  type JsonRequest,
+  type LlmClient,
+  LlmError,
+  type LlmTool,
+  type ToolHandlers,
+  type ToolLoopBudget,
+} from "./client.js";
 
 type BedrockConfig = Extract<LlmConfig, { adapter: "bedrock" }>;
 
@@ -60,6 +67,22 @@ export class BedrockClient implements LlmClient {
       this.client.messages,
       { model: this.model, effort: this.effort, provider: "Amazon Bedrock" },
       req,
+    );
+  }
+
+  generateJsonWithTools<T>(
+    req: JsonRequest<T>,
+    tools: readonly LlmTool[],
+    handlers: ToolHandlers,
+    budget: ToolLoopBudget,
+  ): Promise<T> {
+    return generateWithMessagesAndTools(
+      this.client.messages,
+      { model: this.model, effort: this.effort, provider: "Amazon Bedrock" },
+      req,
+      tools,
+      handlers,
+      budget,
     );
   }
 }

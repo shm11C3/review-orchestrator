@@ -136,9 +136,22 @@ const reviewerContextSchema = v.strictObject({
 });
 export type ReviewerContext = v.InferOutput<typeof reviewerContextSchema>;
 
+/**
+ * Read-only repository tools during an LLM review (list_files, read_file, search at the
+ * head commit). On by default for the Claude adapters (anthropic, bedrock); an
+ * openai-compatible reviewer has no tool loop and ignores it.
+ */
+const reviewerToolsSchema = v.strictObject({
+  repository: v.optional(v.boolean(), true),
+  /** Most tool calls in one review. */
+  max_calls: v.optional(positiveInt, 20),
+});
+export type ReviewerTools = v.InferOutput<typeof reviewerToolsSchema>;
+
 const reviewerExtras = {
   prompt: v.optional(reviewerPromptSchema),
   context: v.optional(reviewerContextSchema),
+  tools: v.optional(reviewerToolsSchema),
 };
 
 const triageConfig = v.variant("adapter", [

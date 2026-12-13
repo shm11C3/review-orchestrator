@@ -43,6 +43,10 @@ export function buildAdapters(
                   (t): t is string => Boolean(t),
                 ),
                 fullFiles: cfg.context?.full_files ?? false,
+                tools: {
+                  repository: cfg.tools?.repository ?? true,
+                  maxCalls: cfg.tools?.max_calls ?? 20,
+                },
               },
             ),
           );

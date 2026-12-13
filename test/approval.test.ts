@@ -64,6 +64,17 @@ describe("evaluateHumanApproval", () => {
     expect(r.reason).not.toContain("/review-orchestrator approve");
   });
 
+  // Protects: a sole-maintainer author is told that a comment works (with this head's SHA)
+  // when comment approval is allowed, and not when a matched rule excludes it.
+  it("mentions the comment command in the self-approval reason only where it works", async () => {
+    const { run } = setup("  human: [review, comment]\n", "boss");
+    const r = await run();
+    expect(r.reason).toContain("GitHub does not allow approving your own pull request");
+    expect(r.reason).toContain("comment `/review-orchestrator approve abcdef1`");
+    const excluded = await run({ matchedRules: ["policy-self"] });
+    expect(excluded.reason).not.toContain("/review-orchestrator approve");
+  });
+
   it("accepts a button click by a maintainer with write access, bound to the head", async () => {
     const { gh, run } = setup("  human: [review, button]\n", "boss");
     const click = { by: "boss", headSha: "abcdef1234567890", at: "t" };

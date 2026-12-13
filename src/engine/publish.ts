@@ -6,6 +6,7 @@ import { strategyFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { CheckRunAction, GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
+import { syncApprovalGuidanceComment } from "./approval-guidance.js";
 import { syncLevelRaisedComment } from "./level-raised.js";
 
 export const CHECK_NAME = "review-gate";
@@ -157,6 +158,17 @@ export async function publish(
 
   // When triage raised the level, say why on the pull request, not only in the check.
   await syncLevelRaisedComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
+
+  await syncApprovalGuidanceComment(
+    gh,
+    repo,
+    ctx.number,
+    decision,
+    opts.policy,
+    opts.botLogin,
+    opts.buttonsAvailable ?? false,
+    opts.log,
+  );
 
   const g = decision.gate;
   const completed = g.conclusion !== "pending";

@@ -25,6 +25,24 @@ export const NO_COMMENT_APPROVAL_RULES = new Set([
   "reviewer-instructions",
 ]);
 
+/** Whether comment approval works for a pull request that matched these rules. */
+export function commentApprovalAllowed(policy: Policy, matchedRules: readonly string[]): boolean {
+  return (
+    policy.approval.human.includes("comment") &&
+    !matchedRules.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))
+  );
+}
+
+/**
+ * The author is a maintainer and the only one, so GitHub's rule against approving your own
+ * pull request leaves them without a review approval.
+ */
+export function authorIsOnlyMaintainer(policy: Policy, authorLogin: string): boolean {
+  const maintainers = maintainersOf(policy);
+  const author = authorLogin.toLowerCase();
+  return maintainers.includes(author) && maintainers.every((m) => m === author);
+}
+
 const COMMENT_PATTERN = /^\/review-orchestrator approve ([0-9a-f]{7,40})\s*$/im;
 
 const WRITE_ROLES = new Set(["admin", "maintain", "write"]);
@@ -32,7 +50,7 @@ const WRITE_ROLES = new Set(["admin", "maintain", "write"]);
 export interface HumanApprovalResult {
   approved: boolean;
   approvals: HumanApproval[];
-  /** Why approval is still missing, without spelling out any approval command. */
+  /** Why approval is still missing, and how to give it. */
   reason?: string;
 }
 
@@ -107,8 +125,7 @@ export async function evaluateHumanApproval(i: HumanApprovalInput): Promise<Huma
     }
   }
 
-  const commentAllowed =
-    methods.has("comment") && !i.matchedRules.some((r) => NO_COMMENT_APPROVAL_RULES.has(r));
+  const commentAllowed = commentApprovalAllowed(policy, i.matchedRules);
   if (commentAllowed) {
     for (const c of await gh.listIssueComments(repo, ctx.number)) {
       if (!isMaintainer(c.userLogin)) continue;
@@ -133,9 +150,16 @@ export async function evaluateHumanApproval(i: HumanApprovalInput): Promise<Huma
   if (maintainers.length === 0) {
     reason = "maintainer approval required, but no maintainers are configured";
   } else if (authorIsMaintainer && others.length === 0) {
-    reason = buttons
-      ? "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request, so use the Approve button on this check"
-      : "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request. Let coding agents open pull requests under their own identity, or use the GitHub App's Approve button (see the docs)";
+    const limit =
+      "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request";
+    const command = `comment \`/review-orchestrator approve ${ctx.headSha.slice(0, 7)}\``;
+    reason = commentAllowed
+      ? buttons
+        ? `${limit}; ${command} or use the Approve button on this check (see the pull request comment)`
+        : `${limit}; ${command} (see the pull request comment)`
+      : buttons
+        ? `${limit}, so use the Approve button on this check`
+        : `${limit}. Let coding agents open pull requests under their own identity, or use the GitHub App's Approve button (see the docs)`;
   } else if (buttons) {
     reason =
       "maintainer approval required: approve the pull request or use the Approve button on this check";

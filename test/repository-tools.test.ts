@@ -127,21 +127,36 @@ describe("RepositoryTools", () => {
     expect((await call("read_file", { path: "Cargo.toml", start_line: 99 })).isError).toBe(true);
     expect((await call("read_file", { path: "nope" })).text).toBe("No such file: nope");
     expect((await call("search", { pattern: "" })).isError).toBe(true);
-    expect((await call("search", { pattern: "(", regex: true })).text).toContain("Invalid regular");
-    expect((await call("search", { pattern: "(a+)+$", regex: true })).text).toContain("backtrack");
   });
 
-  it("searches as a literal by default and as a regex on request", async () => {
+  // Protects: a model-supplied pattern is never run as a regular expression, so it cannot
+  // backtrack catastrophically and block the run (even if the model asks for regex).
+  it("searches only for literal strings", async () => {
     const { call } = tools(repo());
     expect((await call("search", { pattern: 'sha2 = "0.1.' })).text).toContain("0 match(es)");
-    expect((await call("search", { pattern: 'sha2 = "0\\.1.', regex: true })).text).toContain(
-      "Cargo.toml:6",
+    expect((await call("search", { pattern: "(a|aa)+$", regex: true })).text).toContain(
+      "0 match(es)",
     );
     expect((await call("search", { pattern: "SERDE", ignore_case: true })).text).toContain(
       "Cargo.toml:5",
     );
     expect((await call("search", { pattern: "sha2", path_prefix: "src/" })).text).not.toContain(
       "Cargo.toml",
+    );
+  });
+
+  // Protects: a truncated repository listing never yields a false "absent" — the exact kind
+  // of false positive these tools exist to prevent.
+  it("does not assert absence when GitHub truncated the listing", async () => {
+    const gh = repo((g) => {
+      g.treeTruncated = true;
+    });
+    const { call } = tools(gh);
+    const read = await call("read_file", { path: "missing/Cargo.toml" });
+    expect(read.text).toContain("may still exist");
+    expect(read.text).not.toContain("No such file");
+    expect((await call("search", { pattern: "no-such-text" })).text).toContain(
+      "no match is not evidence of absence",
     );
   });
 

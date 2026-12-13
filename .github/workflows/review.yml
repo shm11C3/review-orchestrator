@@ -177,3 +177,11 @@ jobs:
           policy-path: ${{ inputs.policy-path }}
           dry-run: ${{ inputs.dry-run }}
           builtin-policy-when-missing: ${{ inputs.builtin-policy-when-missing }}
+        env:
+          # The policy is loaded and validated before the recorded decision is reused, and
+          # it may refer to these variables (an openai-compatible base URL or model). They
+          # are not credentials; the LLM secrets stay with the orchestrate job.
+          TRIAGE_BASE_URL: ${{ vars.TRIAGE_BASE_URL }}
+          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
+          REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}

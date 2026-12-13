@@ -3608,7 +3608,6 @@ const readInput = object({
 const searchInput = object({
 	pattern: string(),
 	path_prefix: optional(string()),
-	regex: optional(boolean()),
 	ignore_case: optional(boolean())
 });
 const REPOSITORY_TOOLS = [
@@ -3641,16 +3640,12 @@ const REPOSITORY_TOOLS = [
 	},
 	{
 		name: "search",
-		description: "Search file contents at the pull request's head commit for a literal string (or, with regex true, a regular expression), optionally under `path_prefix`. Returns matching lines as path:line: text. Searches a bounded set of files, nearest the root first.",
+		description: "Search file contents at the pull request's head commit for a literal string (no regular expressions), optionally under `path_prefix`. Returns matching lines as path:line: text. Searches a bounded set of files, nearest the root first.",
 		inputSchema: {
 			type: "object",
 			properties: {
 				pattern: { type: "string" },
 				path_prefix: { type: "string" },
-				regex: {
-					type: "boolean",
-					description: "Treat pattern as a regular expression."
-				},
 				ignore_case: { type: "boolean" }
 			},
 			required: ["pattern"]
@@ -3658,10 +3653,6 @@ const REPOSITORY_TOOLS = [
 	}
 ];
 const lineNumber = (n, text) => `${n}| ${text}`;
-/** A regex that can backtrack catastrophically is not run: nested quantifiers, backreferences. */
-function unsafeRegex(pattern) {
-	return /\([^)]*[*+}][^)]*\)[*+{]/.test(pattern) || /\\[1-9]/.test(pattern);
-}
 /**
 * Read-only repository tools for a review, at the head commit and through GitHubPort only.
 * Excluded paths are invisible (not listed, not readable, not searched), reads are git
@@ -3792,10 +3783,10 @@ var RepositoryTools = class {
 	async readFile(input) {
 		const path = input.path.replace(/^\.?\//, "");
 		this.o.log?.(`repository tool read_file: ${path}`);
-		const { files } = await this.files();
+		const { files, truncated } = await this.files();
 		const entry = files.find((f) => f.path === path);
 		if (!entry) return {
-			text: `No such file: ${path}`,
+			text: truncated ? `${path} is not in the repository listing, but GitHub truncated that listing, so the file may still exist. Do not conclude it is absent.` : `No such file: ${path}`,
 			isError: true
 		};
 		if ((entry.size ?? 0) > MAX_READ_FILE_BYTES) return {
@@ -3843,27 +3834,9 @@ var RepositoryTools = class {
 			isError: true
 		};
 		const ignoreCase = input.ignore_case === true;
-		let test;
-		if (input.regex) {
-			if (unsafeRegex(input.pattern)) return {
-				text: "That regular expression can backtrack too much; simplify it or search for a literal.",
-				isError: true
-			};
-			let re;
-			try {
-				re = new RegExp(input.pattern, ignoreCase ? "i" : "");
-			} catch (e) {
-				return {
-					text: `Invalid regular expression: ${e.message}`,
-					isError: true
-				};
-			}
-			test = (line) => re.test(line);
-		} else {
-			const needle = ignoreCase ? input.pattern.toLowerCase() : input.pattern;
-			test = (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
-		}
-		const { files } = await this.files();
+		const needle = ignoreCase ? input.pattern.toLowerCase() : input.pattern;
+		const test = (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
+		const { files, truncated } = await this.files();
 		const candidates = files.filter((f) => f.path.startsWith(prefix) && f.mode !== SYMLINK_MODE && (f.size ?? 0) <= MAX_SEARCH_FILE_BYTES);
 		const searched = candidates.slice(0, MAX_SEARCH_FILES);
 		const items = [];
@@ -3889,7 +3862,11 @@ var RepositoryTools = class {
 				}
 			}
 		}
-		const tail = [...matches >= MAX_MATCHES ? [`[stopped at ${MAX_MATCHES} matches; narrow the search]`] : [], ...candidates.length > searched.length ? [`[searched the first ${searched.length} of ${candidates.length} files, nearest the root first; narrow with path_prefix]`] : []];
+		const tail = [
+			...truncated ? ["[GitHub truncated the repository listing, so some files were not searched: no match is not evidence of absence]"] : [],
+			...matches >= MAX_MATCHES ? [`[stopped at ${MAX_MATCHES} matches; narrow the search]`] : [],
+			...candidates.length > searched.length ? [`[searched the first ${searched.length} of ${candidates.length} files, nearest the root first; narrow with path_prefix]`] : []
+		];
 		return { text: this.emit(`${matches} match(es)`, items, tail).text };
 	}
 };

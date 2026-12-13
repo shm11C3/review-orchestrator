@@ -35,7 +35,6 @@ const readInput = v.object({
 const searchInput = v.object({
   pattern: v.string(),
   path_prefix: v.optional(v.string()),
-  regex: v.optional(v.boolean()),
   ignore_case: v.optional(v.boolean()),
 });
 
@@ -66,13 +65,12 @@ export const REPOSITORY_TOOLS: readonly LlmTool[] = [
   {
     name: "search",
     description:
-      "Search file contents at the pull request's head commit for a literal string (or, with regex true, a regular expression), optionally under `path_prefix`. Returns matching lines as path:line: text. Searches a bounded set of files, nearest the root first.",
+      "Search file contents at the pull request's head commit for a literal string (no regular expressions), optionally under `path_prefix`. Returns matching lines as path:line: text. Searches a bounded set of files, nearest the root first.",
     inputSchema: {
       type: "object",
       properties: {
         pattern: { type: "string" },
         path_prefix: { type: "string" },
-        regex: { type: "boolean", description: "Treat pattern as a regular expression." },
         ignore_case: { type: "boolean" },
       },
       required: ["pattern"],
@@ -101,11 +99,6 @@ interface Item {
 }
 
 const lineNumber = (n: number, text: string) => `${n}| ${text}`;
-
-/** A regex that can backtrack catastrophically is not run: nested quantifiers, backreferences. */
-function unsafeRegex(pattern: string): boolean {
-  return /\([^)]*[*+}][^)]*\)[*+{]/.test(pattern) || /\\[1-9]/.test(pattern);
-}
 
 /**
  * Read-only repository tools for a review, at the head commit and through GitHubPort only.
@@ -248,10 +241,18 @@ export class RepositoryTools {
   private async readFile(input: v.InferOutput<typeof readInput>): Promise<ToolResult> {
     const path = input.path.replace(/^\.?\//, "");
     this.o.log?.(`repository tool read_file: ${path}`);
-    const { files } = await this.files();
+    const { files, truncated } = await this.files();
     const entry = files.find((f) => f.path === path);
-    // An excluded path answers exactly like a missing one.
-    if (!entry) return { text: `No such file: ${path}`, isError: true };
+    // An excluded path answers exactly like a missing one. With a truncated listing, a file
+    // that is not in it may still exist: never assert absence then.
+    if (!entry) {
+      return {
+        text: truncated
+          ? `${path} is not in the repository listing, but GitHub truncated that listing, so the file may still exist. Do not conclude it is absent.`
+          : `No such file: ${path}`,
+        isError: true,
+      };
+    }
     if ((entry.size ?? 0) > MAX_READ_FILE_BYTES) {
       return {
         text: `${path} is too large to read (${entry.size} bytes); use search.`,
@@ -307,26 +308,11 @@ export class RepositoryTools {
       return { text: `The pattern must be 1 to ${MAX_PATTERN_CHARS} characters.`, isError: true };
     }
     const ignoreCase = input.ignore_case === true;
-    let test: (line: string) => boolean;
-    if (input.regex) {
-      if (unsafeRegex(input.pattern)) {
-        return {
-          text: "That regular expression can backtrack too much; simplify it or search for a literal.",
-          isError: true,
-        };
-      }
-      let re: RegExp;
-      try {
-        re = new RegExp(input.pattern, ignoreCase ? "i" : "");
-      } catch (e) {
-        return { text: `Invalid regular expression: ${(e as Error).message}`, isError: true };
-      }
-      test = (line) => re.test(line);
-    } else {
-      const needle = ignoreCase ? input.pattern.toLowerCase() : input.pattern;
-      test = (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
-    }
-    const { files } = await this.files();
+    // Literal only: a model-supplied regular expression runs synchronously and can backtrack
+    // catastrophically, blocking the run; no pattern guard can rule that out.
+    const needle = ignoreCase ? input.pattern.toLowerCase() : input.pattern;
+    const test = (line: string) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
+    const { files, truncated } = await this.files();
     const candidates = files.filter(
       (f) =>
         f.path.startsWith(prefix) &&
@@ -355,6 +341,11 @@ export class RepositoryTools {
       }
     }
     const tail = [
+      ...(truncated
+        ? [
+            "[GitHub truncated the repository listing, so some files were not searched: no match is not evidence of absence]",
+          ]
+        : []),
       ...(matches >= MAX_MATCHES ? [`[stopped at ${MAX_MATCHES} matches; narrow the search]`] : []),
       ...(candidates.length > searched.length
         ? [

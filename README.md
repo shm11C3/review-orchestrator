@@ -89,6 +89,29 @@ the pull request saying how to approve: the methods that work for this pull requ
 comment approval is allowed, the exact `/review-orchestrator approve <sha>` command for the
 current commit. It is updated on new commits and becomes a short note once approved.
 
+Whether the author may approve their own pull request is a policy choice, `approval.self`:
+
+```yaml
+approval:
+  human: [review, comment]
+  self: except_policy # never | except_policy | always
+```
+
+- `except_policy` (default): the author's own approval counts, except on changes to the review
+  policy and to the triage and reviewer instructions, where comments never count. A sole
+  maintainer merges those by an admin bypass of the branch rules.
+- `always`: the author's own approval counts on every change, and the author's
+  `/review-orchestrator approve <sha>` comment counts on policy and instruction changes too (other
+  maintainers' comments still do not count there; they approve by review). The trade-off:
+  anything that can post comments as the maintainer, including a coding agent running under the
+  maintainer's account, can approve the maintainer's own pull requests, including changes to the
+  review policy itself. Choose it when agents use their own identities, or when you accept that.
+- `never`: the author's own approval never counts (comment or Approve button); another maintainer
+  must approve. Use it for teams with more than one maintainer.
+
+`approval.bot` and `bot_approves_require_human` are not affected: the bot never approves policy
+or instruction changes. The approval guidance comment and the gate reason follow this setting.
+
 Each repository can change how the model judges the review level with `triage.prompt`:
 
 ```yaml

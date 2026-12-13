@@ -1,6 +1,7 @@
 import {
   authorIsOnlyMaintainer,
-  commentApprovalAllowed,
+  commentApprovalOffered,
+  maintainersOf,
   NO_COMMENT_APPROVAL_RULES,
 } from "../adapters/human.js";
 import { triageAsksForMaintainer } from "../core/maintainer.js";
@@ -65,8 +66,10 @@ export function renderApprovalGuidance(d: Decision, policy: Policy, opts: Guidan
   const methods = new Set(policy.approval.human);
   const sole = authorIsOnlyMaintainer(policy, d.author.login);
   const matchedExcluded = d.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r));
-  const commentOk = commentApprovalAllowed(policy, d.rule.matched);
-  const button = methods.has("button") && opts.buttonsAvailable;
+  const commentOk = commentApprovalOffered(policy, d.rule.matched, d.author.login);
+  const selfNever = policy.approval.self === "never";
+  const authorMaintainer = maintainersOf(policy).includes(d.author.login.toLowerCase());
+  const button = methods.has("button") && opts.buttonsAvailable && !(sole && selfNever);
   const reviewOk = methods.has("review") && !sole;
 
   const how: string[] = [];
@@ -93,25 +96,34 @@ export function renderApprovalGuidance(d: Decision, policy: Policy, opts: Guidan
   if (how.length + blocks.length > 0) {
     lines.push("How to approve:", ...how, ...blocks);
     lines.push("", `An approval counts for this commit only; a new commit needs a new approval.`);
+  } else if (sole && selfNever) {
+    lines.push(
+      `The author's own approval does not count under this policy (${code("approval.self: never")}); another maintainer must approve, or a repository admin can merge by bypassing the rule.`,
+    );
   } else {
     lines.push(
       "No approval method works for the author here; a repository admin can merge by bypassing the rule.",
     );
   }
-  if (sole && methods.has("review")) {
+  if (sole && !selfNever && methods.has("review")) {
     lines.push(
       "",
       `GitHub does not let the author (${mention(d.author.login)}) approve their own pull request, so a review does not count here.`,
     );
   }
-  if (methods.has("comment") && matchedExcluded) {
+  if (selfNever && authorMaintainer && !sole) {
+    lines.push("", "The author's own approval does not count under this policy.");
+  }
+  if (methods.has("comment") && matchedExcluded && !(sole && commentOk)) {
     // Name only the methods that work here: a sole-maintainer author cannot review.
     const instead = [reviewOk ? "a review" : "", button ? "the Approve button" : ""].filter(
       Boolean,
     );
     lines.push(
       "",
-      `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`,
+      commentOk
+        ? "On changes to the review policy or its instruction files only the author's comment counts; other maintainers approve by review."
+        : `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`,
     );
   }
   return lines.join("\n");

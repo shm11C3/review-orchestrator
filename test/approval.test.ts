@@ -159,3 +159,92 @@ describe("syncBotApproval", () => {
     expect(gh.createdReviews).toHaveLength(0);
   });
 });
+
+const two = (self: string, human = "[review, comment]") =>
+  setup(`  human: ${human}\n  self: ${self}\n`, "boss");
+const say = (
+  pr: { comments: { userLogin: string; body: string; createdAt: string }[] },
+  by: string,
+) =>
+  pr.comments.push({
+    userLogin: by,
+    body: "/review-orchestrator approve abcdef1",
+    createdAt: "t",
+  });
+
+describe("approval.self", () => {
+  // Protects: the setting accepts exactly the three values and defaults to today's behavior.
+  it("accepts never, except_policy and always, defaults to except_policy, rejects others", () => {
+    expect(withApproval("  human: [review]\n").approval.self).toBe("except_policy");
+    for (const v of ["never", "except_policy", "always"]) {
+      expect(withApproval(`  self: ${v}\n`).approval.self).toBe(v);
+    }
+    expect(() => withApproval("  self: sometimes\n")).toThrow(/self/);
+  });
+
+  // Protects: with `never` the author's own comment is ignored on an ordinary change while
+  // another maintainer's comment still counts.
+  it("never: ignores the author's comment but counts another maintainer's", async () => {
+    const { pr, run } = setup("  human: [review, comment]\n  self: never\n", "boss");
+    pr.comments.push({
+      userLogin: "boss",
+      body: "/review-orchestrator approve abcdef1",
+      createdAt: "t",
+    });
+    expect((await run()).approved).toBe(false);
+    // A second maintainer in the fixture policy would be needed; use a policy where alice is one.
+    const other = setup("  human: [review, comment]\n  self: never\n", "alice");
+    other.pr.comments.push({
+      userLogin: "boss",
+      body: "/review-orchestrator approve abcdef1",
+      createdAt: "t",
+    });
+    expect((await other.run()).approved).toBe(true);
+  });
+
+  // Protects: `except_policy` keeps today's behavior: the author's comment counts on an
+  // ordinary change and not on a policy change.
+  it("except_policy: author's comment counts except on policy-self", async () => {
+    const { pr, run } = two("except_policy");
+    say(pr, "boss");
+    expect((await run()).approved).toBe(true);
+    expect((await run({ matchedRules: ["policy-self"] })).approved).toBe(false);
+  });
+
+  // Protects: `always` lets the author's comment count on a policy change, while another
+  // maintainer's comment still does not count there, and the author's counts on ordinary ones.
+  it("always: author's comment counts on policy-self, others' do not", async () => {
+    const { pr, run } = two("always");
+    say(pr, "boss");
+    expect((await run({ matchedRules: ["policy-self"] })).approved).toBe(true);
+    expect((await run()).approved).toBe(true);
+    const other = setup("  human: [review, comment]\n  self: always\n", "alice");
+    say(other.pr, "boss");
+    expect((await other.run({ matchedRules: ["policy-self"] })).approved).toBe(false);
+    expect((await other.run()).approved).toBe(true);
+  });
+
+  // Protects: approvals recorded earlier are re-filtered by the current setting, so
+  // switching to `never` withdraws the author's recorded approval.
+  it("never: re-filters recorded approvals by the author", async () => {
+    const recorded = [
+      { by: "boss", method: "comment" as const, at: "t", headSha: "abcdef1234567890" },
+    ];
+    const never = two("never");
+    expect((await never.run({ recorded })).approved).toBe(false);
+    const ok = two("except_policy");
+    expect((await ok.run({ recorded })).approved).toBe(true);
+  });
+
+  // Protects: the gate reason names the command under `always` on a policy change, and says
+  // another maintainer must approve under `never`, never offering the command.
+  it("names the right way in the sole-maintainer gate reason", async () => {
+    const always = await two("always").run({ matchedRules: ["policy-self"] });
+    expect(always.reason).toContain("comment `/review-orchestrator approve abcdef1`");
+    const never = await two("never").run();
+    expect(never.reason).toContain("another maintainer must approve");
+    expect(never.reason).not.toContain("/review-orchestrator approve");
+    const exceptPolicy = await two("except_policy").run({ matchedRules: ["policy-self"] });
+    expect(exceptPolicy.reason).not.toContain("/review-orchestrator approve");
+  });
+});

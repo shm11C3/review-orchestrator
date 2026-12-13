@@ -236,6 +236,13 @@ const approvalSchema = v.strictObject({
    * triage-instruction and reviewer-instruction changes.
    */
   bot_approves_require_human: v.optional(v.boolean(), false),
+  /**
+   * Whether the pull request's author may approve it. `never`: their approval never counts.
+   * `except_policy`: it counts, except on policy and instruction changes (comments never
+   * count there). `always`: it counts everywhere, and the author's own comment counts even
+   * on policy and instruction changes.
+   */
+  self: v.optional(v.picklist(["never", "except_policy", "always"]), "except_policy"),
 });
 export type ApprovalPolicy = v.InferOutput<typeof approvalSchema>;
 
@@ -358,6 +365,7 @@ const policyObject = v.strictObject({
     bot: "off" as const,
     human: ["review" as const],
     bot_approves_require_human: false,
+    self: "except_policy" as const,
   })),
 });
 

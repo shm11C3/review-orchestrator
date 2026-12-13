@@ -14,6 +14,9 @@ import { POLICY_YAML } from "./policy-fixture.js";
 const policyWith = (human: string) =>
   loadPolicy(`${POLICY_YAML}\napproval:\n  human: ${human}\n`, {}).policy;
 
+const policySelf = (self: string, human = "[review, comment]") =>
+  loadPolicy(`${POLICY_YAML}\napproval:\n  human: ${human}\n  self: ${self}\n`, {}).policy;
+
 const HEAD = "06df3ee1234567890";
 
 const decision = (
@@ -204,6 +207,35 @@ describe("approval guidance comment", () => {
       buttonsAvailable: false,
     });
     expect(result.approved).toBe(false);
+  });
+});
+
+const render = (self: string, matched: string[]) =>
+  renderApprovalGuidance(decision({ matched }), policySelf(self), { buttonsAvailable: false });
+
+describe("approval guidance and approval.self", () => {
+  // Protects: under `always` a sole maintainer on a policy change is given the comment
+  // command and is not told that comments do not count.
+  it("always: shows the command for the author on a policy change", () => {
+    const body = render("always", ["policy-self"]);
+    expect(body.split("\n").map((l) => l.trim())).toContain("/review-orchestrator approve 06df3ee");
+    expect(body).not.toContain("Comments do not count");
+  });
+
+  // Protects: under `never` a sole maintainer is never shown the command and is told
+  // another maintainer must approve.
+  it("never: no command, says another maintainer must approve", () => {
+    const body = render("never", ["release"]);
+    expect(body).not.toContain("/review-orchestrator approve");
+    expect(body).toContain("another maintainer must approve");
+    expect(body).toContain("admin can merge by bypassing");
+  });
+
+  // Protects: `except_policy` keeps the existing wording on a policy change.
+  it("except_policy: unchanged on a policy change", () => {
+    const body = render("except_policy", ["policy-self"]);
+    expect(body).not.toContain("/review-orchestrator approve");
+    expect(body).toContain("Comments do not count for changes to the review policy");
   });
 });
 

@@ -20,3 +20,4 @@
 | [0014](0014-gate-blocks-on-serious-findings.md)            | ゲートは重大な指摘で止め、メンテナの承認で解除する                                     |
 | [0015](0015-oidc-token-file-and-refresh.md)                | GitHubのOIDCトークンはRUNNER_TEMPのファイルで渡し、期限の前に更新する                  |
 | [0016](0016-claude-verdict-and-merge-as-human-approval.md) | Claudeの判定でゲートを通し、人の承認はマージで行う                                     |
+| [0017](0017-verified-findings-with-repository-tools.md)    | 再現率より精度を優先し、根拠のある指摘だけを、リポジトリを調べたうえで出す             |

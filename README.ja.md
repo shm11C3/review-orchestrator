@@ -113,6 +113,18 @@ reviewers:
 同じ `max_patch_chars` の予算内で加えます（収まらないファイルは省きます）。`model_input.exclude` に
 一致するファイルは取得も送信もしません。
 
+`self` レビュアーは、確かめた指摘だけを出します（再現率より精度を優先します）。各指摘は、根拠にした行を
+そのまま引用し、決まった手順のフィルターが、引用が差分（またはレビュアーが読んだファイル）にない指摘、
+作者に「確認して」「検証して」と頼む指摘、info の指摘を落とします。落とした数はステップの `note` に残ります。
+判定（verdict）はモデルの答えのままで、残った指摘から計算し直しません。Claudeのレビュアー（`anthropic`、
+`bedrock`）は、差分の外に「ない」と主張する前に、PRのheadをリポジトリから読み取り専用で調べられます
+（`list_files`、`read_file`、`search`。1回のレビューで呼び出し20回、200 KBまで）。`tools: { repository: false }`
+で止め、`tools: { max_calls: N }` で予算を変えます（`openai-compatible` にはツールのループがないので、`tools`
+は無視されます）。`model_input.exclude` に一致するパスは、ツールからは見えません。再レビューでは、前回の指摘と作者の返信を
+（信頼しないデータとして区切って）渡します。答えた・解決した指摘は新しい根拠なしには繰り返さず、根拠なしに
+重大度を上げず、同じ行でまだ開いている指摘は、そのスレッドに返信します。詳しくは
+[ADR 0017](docs/adr/0017-verified-findings-with-repository-tools.md) を参照してください。
+
 ### 重大な指摘でゲートを止める
 
 既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、レビューがやり直されて解除されます。重大度を報告するレビュアー（LLMの `self` など）は `min_severity` で止めます。CodeRabbitの結果は重大度を解析しませんが、レビューの状態が `CHANGES_REQUESTED` なら止めます（`block_on: { change_requests: false }` で無効にできます）。それ以外の指摘では止めません。`block_on` は `escalate_on` とは独立です。

@@ -126,6 +126,21 @@ changed files at the head commit after the diff, inside the same `max_patch_char
 (files that do not fit are left out). Files matching `model_input.exclude` are never fetched
 or sent.
 
+The `self` reviewer posts only findings it has verified (precision over recall). Each finding
+quotes the exact lines it is about, and a deterministic filter drops findings whose quote is not
+in the diff (or in a file the reviewer read), that ask the author to "confirm" or "verify"
+something, or that are info-level; the dropped counts go in the step note. The verdict is the
+model's and is not recomputed from what survives. Claude reviewers (`anthropic`, `bedrock`) can
+also read the repository read-only at the PR head (`list_files`, `read_file`, `search`) before
+claiming something is missing outside the diff, within 20 tool calls and 200 KB per review
+(`tools: { repository: false }` turns it off, `tools: { max_calls: N }` changes the budget; an
+`openai-compatible` reviewer has no tool loop and ignores `tools`). Paths matching
+`model_input.exclude` are invisible to the tools. On a re-review the reviewer is given its
+earlier findings and the author's replies (fenced as untrusted): an answered or resolved
+finding is not repeated without new evidence, severity does not rise without it, and a finding
+still open on the same line is posted as a reply in its thread. See
+[ADR 0017](docs/adr/0017-verified-findings-with-repository-tools.md).
+
 ### Holding the gate on serious findings
 
 By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.

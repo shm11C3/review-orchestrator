@@ -35,15 +35,23 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
     return `<!-- ${CODERABBIT_TRIGGER_MARKER}:${headSha} -->`;
   }
 
+  /** Our trigger-marker comments for the head commit, oldest (lowest id) first. */
+  private async markerComments(run: RunContext): Promise<{ id: number }[]> {
+    const marker = this.marker(run.ctx.headSha);
+    const comments = await run.gh.listIssueComments(run.repo, run.ctx.number);
+    return comments
+      .filter((c) => c.body.includes(marker))
+      .flatMap((c) => (c.id === undefined ? [] : [{ id: c.id }]))
+      .toSorted((a, b) => a.id - b.id);
+  }
+
   async trigger(run: RunContext, _step: ReviewStep): Promise<StepUpdate> {
     const { gh, repo, ctx } = run;
     const now = run.now().toISOString();
     if (run.dryRun) return { state: "skipped", triggeredAt: now, note: "dry run: not triggered" };
 
-    // max_per_head: count our earlier trigger comments for this head commit.
-    const comments = await gh.listIssueComments(repo, ctx.number);
-    const earlier = comments.filter((c) => c.body.includes(this.marker(ctx.headSha))).length;
-    if (earlier >= this.config.budget.max_per_head) {
+    // max_per_head: cheap early exit when earlier runs already requested enough reviews.
+    if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) {
       return { state: "triggered", triggeredAt: now, note: "already triggered for this commit" };
     }
 
@@ -54,17 +62,53 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
         return { state: "skipped", note: "superseded by a newer commit before triggering" };
       }
       if (state === "wait") return { note: "waiting for more commits before triggering" };
+      // Another run may have triggered while this one slept.
+      if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) {
+        return { state: "triggered", triggeredAt: now, note: "already triggered for this commit" };
+      }
     }
 
-    if (this.config.trigger === "label") {
-      await gh.removeLabel(repo, ctx.number, this.config.label);
-      await gh.addLabels(repo, ctx.number, [this.config.label]);
-    } else {
-      await gh.createIssueComment(
-        repo,
-        ctx.number,
-        `@coderabbitai review\n\n${this.marker(ctx.headSha)}`,
-      );
+    // Claim, then reconcile. Concurrent runs for one pull request can pass the checks above
+    // together, so each posts a marker comment and then lists the markers again: GitHub's
+    // comment ids only grow, so the first `max_per_head` ids win and every other run backs off.
+    // The claim mentions nobody, so a losing claim never reaches CodeRabbit; only the winner
+    // then sends the request.
+    const marker = this.marker(ctx.headSha);
+    const how =
+      this.config.trigger === "label"
+        ? `with the \`${this.config.label}\` label`
+        : "with a comment";
+    const claimBody = `Requested a CodeRabbit review ${how} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
+    const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
+    const winners = (await this.markerComments(run))
+      .slice(0, this.config.budget.max_per_head)
+      .map((c) => c.id);
+    if (!winners.includes(claimId)) {
+      try {
+        await gh.deleteIssueComment(repo, claimId);
+      } catch (e) {
+        run.log(
+          `coderabbit ${this.id}: could not delete a duplicate trigger comment: ${(e as Error).message}`,
+        );
+      }
+      return { state: "triggered", triggeredAt: now, note: "already triggered for this commit" };
+    }
+
+    try {
+      if (this.config.trigger === "label") {
+        await gh.removeLabel(repo, ctx.number, this.config.label);
+        await gh.addLabels(repo, ctx.number, [this.config.label]);
+      } else {
+        await gh.createIssueComment(repo, ctx.number, "@coderabbitai review");
+      }
+    } catch (e) {
+      // No request went out: release the claim so a later run can try again.
+      await gh.deleteIssueComment(repo, claimId).catch((err: unknown) => {
+        run.log(
+          `coderabbit ${this.id}: could not release the trigger claim: ${(err as Error).message}`,
+        );
+      });
+      throw e;
     }
     return { state: "triggered", triggeredAt: run.now().toISOString() };
   }

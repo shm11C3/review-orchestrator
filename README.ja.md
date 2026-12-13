@@ -291,6 +291,7 @@ PRを承認することもできます（`approval.bot`）。手順は [docs/sel
 `mode: shadow` の間はチェックが常に neutral で、CodeRabbitは自身の自動レビューを続けます。
 オーケストレーターはそれを観測するだけです。`report` の結果で裏付けが取れたら、`mode: enforce`
 に切り替え、CodeRabbitの自動レビューを無効にし、`review-gate` を必須チェックにします。
+依頼の前に、そのコミット用の短いコメント（メンションなし）を残します。`max_per_head` を数え、並行して動く実行が同じレビューを二重に依頼しないようにするためです。`trigger: comment` では、その後に `@coderabbitai review` のコメントを続けます。
 
 ワークフローは `pull_request_target` を使うので、フォークからのPRでも動きます。これが安全なのは、
 PRの内容をチェックアウトも実行もしないからです。ポリシーは常にベースコミットから読むので、PRが

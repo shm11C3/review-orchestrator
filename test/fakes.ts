@@ -205,7 +205,9 @@ export class FakeGitHub implements GitHubPort {
     return this.pr(number).reviewComments[reviewId] ?? 0;
   }
   async listIssueComments(_r: RepoRef, number: number, since?: string) {
-    return this.pr(number).comments.filter((c) => !since || c.createdAt >= since);
+    return this.pr(number)
+      .comments.filter((c) => !since || c.createdAt >= since)
+      .toSorted((a, b) => (a.id ?? 0) - (b.id ?? 0));
   }
   async updateIssueComment(_r: RepoRef, commentId: number, body: string) {
     for (const pr of this.prs.values()) {
@@ -223,6 +225,10 @@ export class FakeGitHub implements GitHubPort {
       body,
       createdAt: new Date().toISOString(),
     });
+    return id;
+  }
+  async deleteIssueComment(_r: RepoRef, commentId: number) {
+    for (const pr of this.prs.values()) pr.comments = pr.comments.filter((c) => c.id !== commentId);
   }
   async addLabels(_r: RepoRef, number: number, labels: string[]) {
     const pull = this.pr(number).pull;

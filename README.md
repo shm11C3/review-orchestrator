@@ -304,6 +304,9 @@ requirement is met (`approval.bot`). See [docs/self-hosting.md](docs/self-hostin
 In `mode: shadow` the check is always neutral and CodeRabbit keeps its own auto review;
 the orchestrator only observes it. Switch to `mode: enforce`, disable CodeRabbit's auto
 review, and make `review-gate` a required check once `report` supports it.
+Before each request the orchestrator leaves a short comment (no mention) for the commit; it
+counts them to enforce `max_per_head` and to keep concurrent runs from requesting the same
+review twice. With `trigger: comment` the `@coderabbitai review` comment follows it.
 
 The workflow uses `pull_request_target` so it works for forks. That is safe only because
 nothing from the PR is checked out or executed. The policy is always read from the base

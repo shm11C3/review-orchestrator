@@ -308,10 +308,19 @@ describe("renderReusableWorkflow", () => {
     );
   });
 
-  it("calls the reusable workflow with the events, minimal permissions and inherited secrets", () => {
+  // Protects: the caller hands the reusable workflow only the secrets the policy needs, not
+  // every secret of the repository (`secrets: inherit`), and none at all for OIDC setups.
+  it("calls the reusable workflow with the events, minimal permissions and an explicit secret mapping", () => {
     const wf = renderReusableWorkflow(ref, { triage: "none", self: "anthropic" });
     expect(wf).toContain(target);
-    expect(wf).toContain("secrets: inherit");
+    expect(wf).not.toContain("inherit");
+    expect(wf).toContain(
+      "    secrets:\n      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}\n",
+    );
+    const two = renderReusableWorkflow(ref, { triage: "openai-compatible", self: "anthropic" });
+    expect(two).toContain("      TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}\n");
+    expect(two).toContain("      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}\n");
+    expect(two).not.toContain("REVIEW_API_KEY");
     expect(wf).toContain("issue_comment:");
     expect(wf).toContain("types: [opened, synchronize, reopened, ready_for_review, closed]");
     expect(wf).not.toContain("id-token");
@@ -327,6 +336,8 @@ describe("renderReusableWorkflow", () => {
     });
     expect(wf).toContain("id-token: write");
     expect(wf).toContain("environment: review-orchestrator");
+    expect(wf).not.toContain("secrets:");
+    expect(wf).not.toContain("inherit");
     expect(wf).toContain("check-claude-auth: ${{ inputs.check-claude-auth || false }}");
     expect(wf).not.toContain("aws-role-arn");
     const bedrock = renderReusableWorkflow(ref, { triage: "none", self: "bedrock" });

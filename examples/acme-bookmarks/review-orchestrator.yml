@@ -30,6 +30,8 @@ jobs:
       pull-requests: write
       checks: write
       issues: write
-    # Passes the secrets and variables below to the action (TRIAGE_BASE_URL, TRIAGE_MODEL,
-    # TRIAGE_API_KEY, ANTHROPIC_API_KEY, ...); add them to the repository first.
-    secrets: inherit
+    # Only the secrets the policy needs; add them to the repository first. The variables
+    # (TRIAGE_BASE_URL, TRIAGE_MODEL) are read from the repository's `vars`.
+    secrets:
+      TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

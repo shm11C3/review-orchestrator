@@ -222,7 +222,8 @@ jobs:
       pull-requests: write
       checks: write
       issues: write
-    secrets: inherit
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
 このワークフローは、固定したのと同じコミットのActionを実行します（review-orchestrator 自身を
@@ -240,18 +241,23 @@ GitHub.com が必要です（GitHub Enterprise Server にはまだありませ�
 | `dry-run`                     | `false`               | GitHubへの書き込みと有料レビュアーの呼び出しをせず、判断だけをログに出します。                                                                                                                                                                                           |
 | `builtin-policy-when-missing` | `true`                | ポリシーファイルがないとき組み込みポリシーを使います。                                                                                                                                                                                                                   |
 | `check-claude-auth`           | `false`               | PRを処理せず、Claudeの認証情報を検証します。自分の `workflow_dispatch` の入力から `${{ inputs.check-claude-auth \|\| false }}` で渡します。                                                                                                                              |
-| `aws-role-arn`, `aws-region`  | なし                  | Actionの前に GitHub OIDC でこのロールを引き受けます（Amazon Bedrock 用。`environment` が必要）。変数 `AWS_ROLE_ARN` / `AWS_REGION`（環境に設定したものも）からも読みます。                                                                                               |
+| `aws-role-arn`, `aws-region`  | なし                  | Actionの前に GitHub OIDC でこのロールを引き受けます（Amazon Bedrock 用。`environment` が必要）。`environment` に変数 `AWS_ROLE_ARN` / `AWS_REGION` を設定してあればそれも使います（リポジトリ単位の `AWS_ROLE_ARN` だけではロールを引き受けません）。                    |
 | `timeout-minutes`             | `15`                  | 各ジョブのタイムアウト。                                                                                                                                                                                                                                                 |
 
-**呼び出し側が付与するもの。** `review` ジョブの `permissions` に `contents: read`、
+**呼び出し側が付与するもの。** `review` ジョブの `permissions` に、少なくとも `contents: read`、
 `pull-requests: write`、`checks: write`、`issues: write`、`environment` を使うなら `id-token: write` も。
-呼び出されたワークフローは権限を増やせません。レビューとコメントは、環境もOIDCトークンもない別のジョブで動きます。
+呼び出されたワークフローは権限を増やせません。レビューとコメントは、この4つだけを宣言した別のジョブで動くため
+OIDCトークンを受け取らず、環境もLLMの認証情報もありません。
 
-**Actionに渡るSecretsとVariables。** `secrets: inherit` により、Secrets の `ANTHROPIC_API_KEY`、
-`OPENAI_API_KEY`、`TRIAGE_API_KEY`、`REVIEW_API_KEY` と、Variables の `ANTHROPIC_FEDERATION_RULE_ID`、
-`ANTHROPIC_ORGANIZATION_ID`、`ANTHROPIC_WORKSPACE_ID`、`TRIAGE_BASE_URL`、`TRIAGE_MODEL`、
-`REVIEW_BASE_URL`、`REVIEW_MODEL`（`init` が生成する名前）が渡ります。ポリシーの `api_key_secret` が
-別の名前なら再利用ワークフローでは渡せないので、Actionを直接使ってください。
+**Actionに渡るSecretsとVariables。** ポリシーが必要とするSecretsだけを、`secrets:` の下に名前で渡します
+（上の例は `ANTHROPIC_API_KEY` を渡しています。`init` はポリシーに合う行を書き出し、OIDC経由のClaudeや
+Amazon Bedrockでは何も書きません）。ワークフローが受け取れるSecretsは `ANTHROPIC_API_KEY`、
+`OPENAI_API_KEY`、`TRIAGE_API_KEY`、`REVIEW_API_KEY` で、いずれも任意です。`secrets: inherit` も使えますが、
+リポジトリのすべてのSecretsをワークフローに渡してしまうため、必要以上の権限を与えます。Variables の
+`ANTHROPIC_FEDERATION_RULE_ID`、`ANTHROPIC_ORGANIZATION_ID`、`ANTHROPIC_WORKSPACE_ID`、`TRIAGE_BASE_URL`、
+`TRIAGE_MODEL`、`REVIEW_BASE_URL`、`REVIEW_MODEL`（`init` が生成する名前）は、リポジトリ（または環境）の
+Variablesから読みます。ポリシーの `api_key_secret` が別の名前なら再利用ワークフローでは渡せないので、
+Actionを直接使ってください。
 
 **Actionを直接使う**方法も引き続き使えます。別名のSecret、GitHub Enterprise Server、追加のステップなどの
 独自構成向けで、`uses: shm11C3/review-orchestrator@v0` に `github-token: ${{ secrets.GITHUB_TOKEN }}` と

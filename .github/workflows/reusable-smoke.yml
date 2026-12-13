@@ -16,11 +16,13 @@ permissions: {}
 
 jobs:
   smoke:
+    # The reevaluate job declares these four, and a nested job may not exceed the caller's
+    # grant. dry-run writes nothing, and fork PRs get a read-only token from GitHub anyway.
     uses: ./.github/workflows/review.yml
     permissions:
       contents: read
-      pull-requests: read
-      checks: read
-      issues: read
+      pull-requests: write
+      checks: write
+      issues: write
     with:
       dry-run: true

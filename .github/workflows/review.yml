@@ -6,17 +6,23 @@
 #     review:
 #       uses: shm11C3/review-orchestrator/.github/workflows/review.yml@v0
 #       permissions: { contents: read, pull-requests: write, checks: write, issues: write }
-#       secrets: inherit
+#       secrets:
+#         ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 #
 # `review-orchestrator init` writes that caller. What the caller must grant:
-#   - permissions: contents read, pull-requests write, checks write, issues write, and
-#     id-token write when `environment` is set (GitHub OIDC for Claude or Amazon Bedrock).
-#     A called workflow cannot raise the caller's permissions, so they are not declared on
-#     the `orchestrate` job here; it gets what the caller grants.
-#   - `secrets: inherit`, for the LLM credentials the policy names (see the env of the
-#     `orchestrate` job). The action reads them from the environment by name, and a reusable
-#     workflow cannot know an arbitrary name, so only the names listed there are passed.
-#     A policy that names another secret needs the action used directly (README).
+#   - permissions: at least contents read, pull-requests write, checks write and issues
+#     write (the `reevaluate` job declares exactly these four and nothing else, so it never
+#     gets an OIDC token), plus id-token write when `environment` is set (GitHub OIDC for
+#     Claude or Amazon Bedrock). A called workflow cannot raise the caller's permissions.
+#     The `orchestrate` job declares no permissions block: it gets what the caller grants,
+#     and a block asking for id-token would fail the runs of callers that use API keys and
+#     do not grant it.
+#   - secrets: pass only the LLM credentials the policy needs, each mapped by name under
+#     `secrets:` (those declared under `on.workflow_call.secrets` below). `secrets: inherit`
+#     also works, but hands this workflow every secret of the caller. The action reads
+#     credentials from the environment by name, and a reusable workflow cannot know an
+#     arbitrary name, so only the declared names are passed on. A policy that names another
+#     secret needs the action used directly (README).
 #
 # Which action code runs: the same commit as this file. A caller pinned to
 # `.../review.yml@v0.8.0` runs the action of v0.8.0, not of a moving ref. Inside a reusable
@@ -34,6 +40,19 @@ name: review-orchestrator
 
 on:
   workflow_call:
+    secrets:
+      ANTHROPIC_API_KEY:
+        description: Anthropic API key, for a policy that uses Claude without OIDC.
+        required: false
+      OPENAI_API_KEY:
+        description: API key for an OpenAI-compatible provider that a policy names OPENAI_API_KEY.
+        required: false
+      TRIAGE_API_KEY:
+        description: API key of the OpenAI-compatible triage model (the `init` name).
+        required: false
+      REVIEW_API_KEY:
+        description: API key of the OpenAI-compatible self reviewer (the `init` name).
+        required: false
     inputs:
       environment:
         description: >-
@@ -78,6 +97,9 @@ jobs:
   # Pull request events and manual runs. The only job that gets an environment, an OIDC
   # token and LLM credentials. `pull_request` works too (no fork support: forks get a
   # read-only token and no secrets); this repository's own smoke test uses it.
+  # No permissions block here: it gets what the caller grants. Declaring id-token would
+  # fail callers that use API keys and do not grant it; the environment-bound OIDC token
+  # exists only when the caller grants id-token write.
   orchestrate:
     if: >-
       github.event_name == 'pull_request_target' || github.event_name == 'pull_request'
@@ -105,10 +127,13 @@ jobs:
             /dist/
           sparse-checkout-cone-mode: false
 
-      # The inputs come from the caller's `vars`, which do not include variables set on
-      # the environment; `vars` here do, so AWS_ROLE_ARN / AWS_REGION may live there too.
+      # Opt-in: the role is assumed only when the caller passes `aws-role-arn`, or sets an
+      # `environment` (Bedrock through OIDC needs one anyway) that has AWS_ROLE_ARN. A
+      # repository-level AWS_ROLE_ARN variable alone does not trigger it. The inputs come
+      # from the caller's `vars`, which do not include variables set on the environment;
+      # `vars` here do, which is why the environment variable is a fallback.
       - name: Assume the AWS role for Amazon Bedrock
-        if: inputs.aws-role-arn != '' || vars.AWS_ROLE_ARN != ''
+        if: inputs.aws-role-arn != '' || (inputs.environment != '' && vars.AWS_ROLE_ARN != '')
         uses: aws-actions/configure-aws-credentials@v6.3.1
         with:
           role-to-assume: ${{ inputs.aws-role-arn || vars.AWS_ROLE_ARN }}
@@ -131,7 +156,7 @@ jobs:
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
           REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
-          # Secrets, through `secrets: inherit`.
+          # Secrets: those the caller passed (or all of them, with `secrets: inherit`).
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
@@ -152,8 +177,15 @@ jobs:
           || startsWith(github.event.comment.body, '/review-orchestrator approve ')))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    # No permissions block: a nested job may not ask for more than the caller grants, and a
-    # caller that grants less (a dry run) would fail to start. It gets the caller's grant.
+    # Explicit permissions: without a block this job would inherit whatever the caller
+    # grants, including `id-token: write` for an OIDC caller, and it never needs a token.
+    # Unlisted permissions (id-token among them) become none. A nested job may not ask for
+    # more than the caller grants, so the caller must grant at least these four.
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      issues: write
     concurrency:
       group: review-orchestrator-reevaluate-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: true

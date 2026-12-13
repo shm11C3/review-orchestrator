@@ -470,7 +470,7 @@ export function renderReusableWorkflow(
   actionRef: string,
   o: Pick<StarterOptions, "triage" | "self" | "anthropicAuth">,
 ): string {
-  const { bedrock, oidc, oidcVariables } = requiredEnv(o);
+  const { secrets, bedrock, oidc, oidcVariables } = requiredEnv(o);
   const anthropicOidc = oidcVariables.length > 0;
   const inputs: string[] = [];
   if (oidc) inputs.push(`      environment: ${OIDC_ENVIRONMENT}`);
@@ -524,8 +524,7 @@ jobs:
   review:
     uses: ${reusableWorkflowRef(actionRef)}
     permissions:
-${PERMISSIONS.map((p) => `      ${p}`).join("\n")}${oidc ? "\n      id-token: write" : ""}${inputs.length ? `\n    with:\n${inputs.join("\n")}` : ""}
-    secrets: inherit
+${PERMISSIONS.map((p) => `      ${p}`).join("\n")}${oidc ? "\n      id-token: write" : ""}${inputs.length ? `\n    with:\n${inputs.join("\n")}` : ""}${secrets.length ? `\n    secrets:\n${secrets.map((n) => `      ${n}: \${{ secrets.${n} }}`).join("\n")}` : ""}
 `;
 }
 

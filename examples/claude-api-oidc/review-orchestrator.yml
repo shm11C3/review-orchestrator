@@ -44,4 +44,3 @@ jobs:
       # to the default branch.
       environment: review-orchestrator
       check-claude-auth: ${{ inputs.check-claude-auth || false }}
-    secrets: inherit

@@ -234,7 +234,8 @@ jobs:
       pull-requests: write
       checks: write
       issues: write
-    secrets: inherit
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
 The workflow runs the action of the same commit you pinned (it checks out
@@ -252,19 +253,24 @@ action directly (below).
 | `dry-run`                     | `false`               | Log the decision without writing to GitHub or calling paid reviewers.                                                                                                                                                                                                           |
 | `builtin-policy-when-missing` | `true`                | Use the built-in policy when there is no policy file.                                                                                                                                                                                                                           |
 | `check-claude-auth`           | `false`               | Verify the Claude credential instead of handling a PR. Pass `${{ inputs.check-claude-auth \|\| false }}` from your own `workflow_dispatch` input.                                                                                                                               |
-| `aws-role-arn`, `aws-region`  | none                  | Assume this role through GitHub OIDC before the action, for Amazon Bedrock (needs `environment`). Also read from the variables `AWS_ROLE_ARN` / `AWS_REGION`, including ones set on the environment.                                                                            |
+| `aws-role-arn`, `aws-region`  | none                  | Assume this role through GitHub OIDC before the action, for Amazon Bedrock (needs `environment`). `AWS_ROLE_ARN` / `AWS_REGION` set as variables on the `environment` are used too; a repository-level `AWS_ROLE_ARN` alone does not make the workflow assume a role.           |
 | `timeout-minutes`             | `15`                  | Timeout of each job.                                                                                                                                                                                                                                                            |
 
-**What the caller grants.** `permissions` on the `review` job: `contents: read`,
-`pull-requests: write`, `checks: write`, `issues: write`, plus `id-token: write` with
+**What the caller grants.** `permissions` on the `review` job: at least `contents: read`,
+`pull-requests: write`, `checks: write` and `issues: write`, plus `id-token: write` with
 `environment`. A called workflow cannot raise them. Reviews and comments run in a second
-job with no environment and no OIDC token.
+job that declares exactly those four permissions, so it never gets an OIDC token, and it
+has no environment and no LLM credential.
 
-**Secrets and variables passed to the action.** With `secrets: inherit`, the workflow
-passes the secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `TRIAGE_API_KEY` and
-`REVIEW_API_KEY`, and the variables `ANTHROPIC_FEDERATION_RULE_ID`,
-`ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_WORKSPACE_ID`, `TRIAGE_BASE_URL`, `TRIAGE_MODEL`,
-`REVIEW_BASE_URL` and `REVIEW_MODEL` (the names `init` generates). A policy whose
+**Secrets and variables passed to the action.** Pass only the secrets your policy needs,
+by name under `secrets:` (the example above passes `ANTHROPIC_API_KEY`; `init` writes the
+right lines for your policy, and none for Claude through OIDC or Amazon Bedrock). The
+workflow accepts the secrets `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `TRIAGE_API_KEY` and
+`REVIEW_API_KEY`, all optional. `secrets: inherit` also works, but it hands the workflow
+every secret of the repository, which is more than it needs. The variables
+`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_WORKSPACE_ID`,
+`TRIAGE_BASE_URL`, `TRIAGE_MODEL`, `REVIEW_BASE_URL` and `REVIEW_MODEL` (the names `init`
+generates) are read from the repository's (or the environment's) variables. A policy whose
 `api_key_secret` is another name cannot be passed by a reusable workflow; use the action
 directly.
 

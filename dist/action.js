@@ -93339,7 +93339,7 @@ function parseReviewBodyFindings(body) {
 	return out;
 }
 /** The finding an inline thread of this reviewer opened, or null when it is not one. */
-function previousFromThread(t, reviewer) {
+function previousFromThread(t, reviewer, prAuthor) {
 	const root = t.comments[0];
 	if (!root || !root.body.includes(inlineMarker(reviewer))) return null;
 	const text = root.body.replace(inlineMarker(reviewer), "").trim();
@@ -93359,8 +93359,10 @@ function previousFromThread(t, reviewer) {
 			resolved: t.isResolved,
 			outdated: t.isOutdated,
 			line: t.line,
+			openedAt: root.createdAt,
 			replies: t.comments.slice(1).filter((c) => c.userLogin !== root.userLogin).map((c) => ({
 				author: c.userLogin,
+				fromAuthor: prAuthor !== void 0 && c.userLogin.toLowerCase() === prAuthor.toLowerCase(),
 				text: cut(c.body.trim(), MAX_REPLY_CHARS)
 			}))
 		}
@@ -93371,7 +93373,8 @@ const status = (p) => {
 	if (!t) return "posted in the review body (no thread)";
 	if (t.resolved) return "resolved";
 	const state = t.outdated ? "outdated: the code it was on has changed" : "open";
-	return t.replies.length > 0 ? `${state}, the author replied` : `${state}, no reply`;
+	if (t.replies.some((r) => r.fromAuthor)) return `${state}, the author replied`;
+	return t.replies.length > 0 ? `${state}, others replied (not the author)` : `${state}, no reply`;
 };
 /** The previous findings as the text fenced into the prompt. */
 function renderPreviousForPrompt(previous) {
@@ -93411,6 +93414,8 @@ function isSameFinding(f, p) {
 	return f.line !== void 0 && p.line !== void 0 && Math.abs(f.line - p.line) <= NEAR_LINES && similarity(f.title, p.title) >= SAME_TOPIC;
 }
 const rank = (s) => SEVERITIES.indexOf(s ?? "medium");
+/** A match with a thread beats one without; a current thread beats an outdated one. */
+const matchScore = (x) => (x.thread ? 2 : 0) + (x.thread && !x.thread.outdated ? 1 : 0);
 /**
 * Deterministic guard over findings that repeat an earlier one:
 * - on a resolved thread whose code is unchanged: dropped;
@@ -93427,7 +93432,7 @@ function applyPreviousGuard(findings, previous) {
 		droppedAnswered: 0
 	};
 	for (const f of findings) {
-		const p = previous.find((x) => x.thread && isSameFinding(f, x)) ?? previous.find((x) => isSameFinding(f, x));
+		const p = previous.filter((x) => isSameFinding(f, x)).toSorted((a, b) => matchScore(b) - matchScore(a) || (b.thread?.openedAt ?? "").localeCompare(a.thread?.openedAt ?? ""))[0];
 		if (!p) {
 			const { newEvidence: _unused, ...first } = f;
 			result.kept.push({ finding: first });
@@ -93439,7 +93444,7 @@ function applyPreviousGuard(findings, previous) {
 			result.droppedResolved++;
 			continue;
 		}
-		if (t && !t.outdated && t.replies.length > 0 && !hasNew) {
+		if (t && !t.outdated && t.replies.some((r) => r.fromAuthor) && !hasNew) {
 			result.droppedAnswered++;
 			continue;
 		}
@@ -94430,11 +94435,12 @@ var SelfReviewer = class {
 			if (reviews.length === 0 && comments.length === 0) return [];
 			const fromThreads = (await gh.listReviewThreads(repo, number)).flatMap((t) => {
 				const root = t.comments[0];
-				const p = root && ours(root.userLogin) ? previousFromThread(t, this.id) : null;
+				const p = root && ours(root.userLogin) ? previousFromThread(t, this.id, run.ctx.author.login) : null;
 				return p ? [p] : [];
 			});
 			const bodies = [...reviews.map((r) => r.body ?? ""), ...comments.slice(-1).map((c) => c.body)].filter((b) => !b.includes(SUPERSEDED));
-			return [...fromThreads, ...bodies.flatMap((b) => parseReviewBodyFindings(b))];
+			const withheld = new Set(run.ctx.files.flatMap((f) => pathsOf(f).some((p) => matchesAny(p, this.exclude)) ? pathsOf(f) : []));
+			return [...fromThreads, ...bodies.flatMap((b) => parseReviewBodyFindings(b))].filter((p) => !matchesAny(p.path, this.exclude) && !withheld.has(p.path));
 		} catch (e) {
 			run.log(`self review ${this.id}: could not read the earlier review: ${e.message}`);
 			return [];

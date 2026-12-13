@@ -23,8 +23,13 @@ export interface PreviousThread {
   outdated: boolean;
   /** Line on the current diff; null once outdated. */
   line: number | null;
-  /** Comments by anyone but the reviewer, oldest first. Untrusted text. */
-  replies: { author: string; text: string }[];
+  /** When the thread was opened (ISO time), to prefer the latest of several matches. */
+  openedAt: string;
+  /**
+   * Comments by anyone but the reviewer, oldest first. Untrusted text. `fromAuthor` marks
+   * the pull request's author: only an author reply counts as an answer.
+   */
+  replies: { author: string; fromAuthor: boolean; text: string }[];
 }
 
 export interface PreviousFinding {
@@ -86,7 +91,11 @@ export function parseReviewBodyFindings(body: string): PreviousFinding[] {
 }
 
 /** The finding an inline thread of this reviewer opened, or null when it is not one. */
-export function previousFromThread(t: ReviewThreadInfo, reviewer: string): PreviousFinding | null {
+export function previousFromThread(
+  t: ReviewThreadInfo,
+  reviewer: string,
+  prAuthor?: string,
+): PreviousFinding | null {
   const root = t.comments[0];
   if (!root || !root.body.includes(inlineMarker(reviewer))) return null;
   const text = root.body.replace(inlineMarker(reviewer), "").trim();
@@ -108,10 +117,16 @@ export function previousFromThread(t: ReviewThreadInfo, reviewer: string): Previ
       resolved: t.isResolved,
       outdated: t.isOutdated,
       line: t.line,
+      openedAt: root.createdAt,
       replies: t.comments
         .slice(1)
         .filter((c) => c.userLogin !== root.userLogin)
-        .map((c) => ({ author: c.userLogin, text: cut(c.body.trim(), MAX_REPLY_CHARS) })),
+        .map((c) => ({
+          author: c.userLogin,
+          fromAuthor:
+            prAuthor !== undefined && c.userLogin.toLowerCase() === prAuthor.toLowerCase(),
+          text: cut(c.body.trim(), MAX_REPLY_CHARS),
+        })),
     },
   };
 }
@@ -121,7 +136,8 @@ const status = (p: PreviousFinding): string => {
   if (!t) return "posted in the review body (no thread)";
   if (t.resolved) return "resolved";
   const state = t.outdated ? "outdated: the code it was on has changed" : "open";
-  return t.replies.length > 0 ? `${state}, the author replied` : `${state}, no reply`;
+  if (t.replies.some((r) => r.fromAuthor)) return `${state}, the author replied`;
+  return t.replies.length > 0 ? `${state}, others replied (not the author)` : `${state}, no reply`;
 };
 
 /** The previous findings as the text fenced into the prompt. */
@@ -195,6 +211,10 @@ export interface GuardResult {
 
 const rank = (s: Severity | undefined) => SEVERITIES.indexOf(s ?? "medium");
 
+/** A match with a thread beats one without; a current thread beats an outdated one. */
+const matchScore = (x: PreviousFinding): number =>
+  (x.thread ? 2 : 0) + (x.thread && !x.thread.outdated ? 1 : 0);
+
 /**
  * Deterministic guard over findings that repeat an earlier one:
  * - on a resolved thread whose code is unchanged: dropped;
@@ -209,10 +229,14 @@ export function applyPreviousGuard(
 ): GuardResult {
   const result: GuardResult = { kept: [], capped: 0, droppedResolved: 0, droppedAnswered: 0 };
   for (const f of findings) {
-    // Prefer a match that has a thread: that is where the author's answer is.
-    const p =
-      previous.find((x) => x.thread && isSameFinding(f, x)) ??
-      previous.find((x) => isSameFinding(f, x));
+    // Prefer a match with a thread (that is where the answer is), then a current thread over
+    // an outdated one, then the latest: an older assessment must not override a newer one.
+    const matches = previous.filter((x) => isSameFinding(f, x));
+    const p = matches.toSorted(
+      (a, b) =>
+        matchScore(b) - matchScore(a) ||
+        (b.thread?.openedAt ?? "").localeCompare(a.thread?.openedAt ?? ""),
+    )[0];
     if (!p) {
       // Nothing to be new against: the claim is meaningless on a first report.
       const { newEvidence: _unused, ...first } = f;
@@ -225,7 +249,7 @@ export function applyPreviousGuard(
       result.droppedResolved++;
       continue;
     }
-    if (t && !t.outdated && t.replies.length > 0 && !hasNew) {
+    if (t && !t.outdated && t.replies.some((r) => r.fromAuthor) && !hasNew) {
       result.droppedAnswered++;
       continue;
     }

@@ -59,8 +59,10 @@ const reply = (text: string, login = "alice") => ({
   createdAt: "2026-12-10T01:00:00Z",
 });
 
-const earlier = (t: ReviewThreadInfo): PreviousFinding => {
-  const p = previousFromThread(t, "self");
+/** The PR author in these fixtures; `reply()` defaults to them. */
+const AUTHOR = "alice";
+const earlier = (t: ReviewThreadInfo, prAuthor = AUTHOR): PreviousFinding => {
+  const p = previousFromThread(t, "self", prAuthor);
   if (!p) throw new Error("not a finding thread");
   return p;
 };
@@ -101,7 +103,7 @@ describe("reading earlier findings", () => {
         reply("Still applies.", BOT),
       ],
     });
-    expect(previousFromThread(t, "self")).toMatchObject({
+    expect(previousFromThread(t, "self", AUTHOR)).toMatchObject({
       path: "src/a.ts",
       line: 2,
       severity: "medium",
@@ -113,7 +115,11 @@ describe("reading earlier findings", () => {
         resolved: false,
         outdated: true,
         replies: [
-          { author: "alice", text: "It is bounded by the caller, see x.\n\nSecond paragraph." },
+          {
+            author: "alice",
+            fromAuthor: true,
+            text: "It is bounded by the caller, see x.\n\nSecond paragraph.",
+          },
         ],
       },
     });
@@ -142,6 +148,28 @@ describe("applyPreviousGuard", () => {
     const r = applyPreviousGuard([repeat()], [answered]);
     expect(r.kept).toEqual([]);
     expect(r.droppedAnswered).toBe(1);
+  });
+
+  // Protects: only the PR author's reply counts as an answer; another participant's
+  // comment ("this is a blocker") must not suppress a valid repeated finding.
+  it("does not treat a reply from someone other than the PR author as an answer", () => {
+    const byOther = earlier(
+      thread({
+        comments: [...thread().comments, reply("This is a blocker; please fix.", "carol")],
+      }),
+    );
+    const r = applyPreviousGuard([repeat()], [byOther]);
+    expect(r.kept).toHaveLength(1);
+    expect(r.droppedAnswered).toBe(0);
+  });
+
+  // Protects: when a finding was reposted after its first thread went outdated, the current
+  // thread's state (resolved here) decides, not the older outdated one.
+  it("prefers the current matching thread over an older outdated one", () => {
+    const old = earlier(thread({ id: "PRRT_old", isOutdated: true, line: null }));
+    const current = earlier(thread({ id: "PRRT_new", isResolved: true }));
+    const r = applyPreviousGuard([repeat()], [old, current]);
+    expect(r.droppedResolved).toBe(1);
   });
 
   // Protects: a repeat with new evidence is allowed, and carries it.
@@ -303,6 +331,22 @@ describe("SelfReviewer: re-review", () => {
     await new SelfReviewer("self", llm, 50_000).trigger(runAt(gh, "aaaaaaa1"));
     expect(llm.calls[0]?.user).not.toContain("previous-review");
     expect(llm.calls[0]?.system).not.toContain("previous review");
+  });
+
+  // Protects: model_input.exclude covers history: an earlier finding (and its replies) on a
+  // now-withheld path never reaches the model.
+  it("does not send earlier findings on a path that is now excluded", async () => {
+    const { gh, openThread } = await afterFirstReview();
+    openThread({}, [reply("SECRET_REPLY_TEXT")]);
+    const llm = new FakeLlm({
+      review: { summary: "s", verdict: "approve", verdict_reason: "", findings: [] },
+    });
+    // Another, allowed file is still reviewed, so the model is called.
+    const rc = runAt(gh, "aaaaaaa2");
+    rc.ctx.files = [...rc.ctx.files, file("src/b.ts", { patch: "@@ -1 +1 @@\n-x\n+y" })];
+    await new SelfReviewer("self", llm, 50_000, ["src/a.ts"]).trigger(rc);
+    expect(llm.calls).toHaveLength(1);
+    expect(llm.calls[0]?.user ?? "").not.toContain("SECRET_REPLY_TEXT");
   });
 
   // Protects: the earlier findings and the author's replies reach the prompt, fenced as untrusted,

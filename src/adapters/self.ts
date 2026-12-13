@@ -619,7 +619,10 @@ export class SelfReviewer implements ReviewerAdapter {
       if (reviews.length === 0 && comments.length === 0) return [];
       const fromThreads = (await gh.listReviewThreads(repo, number)).flatMap((t) => {
         const root = t.comments[0];
-        const p = root && ours(root.userLogin) ? previousFromThread(t, this.id) : null;
+        const p =
+          root && ours(root.userLogin)
+            ? previousFromThread(t, this.id, run.ctx.author.login)
+            : null;
         return p ? [p] : [];
       });
       // A superseded review's body no longer holds its findings; the latest fallback
@@ -628,7 +631,16 @@ export class SelfReviewer implements ReviewerAdapter {
         ...reviews.map((r) => r.body ?? ""),
         ...comments.slice(-1).map((c) => c.body),
       ].filter((b) => !b.includes(SUPERSEDED));
-      return [...fromThreads, ...bodies.flatMap((b) => parseReviewBodyFindings(b))];
+      // model_input.exclude covers history too: a finding (and its replies) on a withheld
+      // path, including either side of a withheld rename, never reaches the model.
+      const withheld = new Set(
+        run.ctx.files.flatMap((f) =>
+          pathsOf(f).some((p) => matchesAny(p, this.exclude)) ? pathsOf(f) : [],
+        ),
+      );
+      return [...fromThreads, ...bodies.flatMap((b) => parseReviewBodyFindings(b))].filter(
+        (p) => !matchesAny(p.path, this.exclude) && !withheld.has(p.path),
+      );
     } catch (e) {
       run.log(`self review ${this.id}: could not read the earlier review: ${(e as Error).message}`);
       return [];

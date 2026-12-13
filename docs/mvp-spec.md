@@ -88,6 +88,14 @@ PRイベント
   │     変更ファイル・パッチ・ステータス（added/modified/renamed）・作者との関係（author_association）
   │     ラベル・ベースブランチのポリシーファイル
   │
+  │     同じheadとポリシーの判断があれば再利用する。新しいheadに判断がなくても、以前のhead（最大5件）に
+  │     変更の内容キー（`patch_key`）とポリシーのハッシュが同じ判断があれば（rebase）、トリアージ・レベル・
+  │     完了したレビュー結果を引き継ぎ（ステップのnoteに「unchanged since <sha7>」）、レビュアーを起動しない。
+  │     引き継ぐのは完了したステップだけで、それ以外は通常どおり起動する。selfレビューは新しい投稿をせず、
+  │     古いレビューを折りたたまない。ゲートとボット承認は新しいheadについて通常どおり判定する。
+  │     内容キー: ファイルごとのパス・旧パス・状態・パッチ（hunkヘッダの行番号と見出しは除く）のSHA-256。
+  │     パッチのないファイル（バイナリや巨大な差分）やファイル一覧の切り詰めがあるとキーを作らず、再利用しない。
+  │
   ├─ 2. ルールによる判定 → rule level, floor, require_human
   │
   ├─ 3. LLMトリアージ → proposed level, reasons
@@ -539,6 +547,7 @@ Check run `review-gate` の出力のsummaryに、次の内容を `<!-- review-or
   "head_sha": "…",
   "base_sha": "…",
   "policy_hash": "sha256:…",
+  "patch_key": "sha256:…",
   "author": { "login": "…", "association": "CONTRIBUTOR" },
   "rule": { "level": "L3", "floor": "L2", "matched": ["api-core"], "require_human": false },
   "triage": {

@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { CodeRabbitReviewer } from "../src/adapters/coderabbit.js";
 import { SelfReviewer } from "../src/adapters/self.js";
 import type { ReviewerAdapter } from "../src/adapters/types.js";
-import { extractDecision } from "../src/core/decision.js";
-import type { Decision } from "../src/core/types.js";
+import { extractDecision, renderSummary } from "../src/core/decision.js";
+import { patchKey } from "../src/core/patch-key.js";
+import type { ChangedFile, Decision } from "../src/core/types.js";
 import {
   handlePullRequest,
   hasLlmReviewWithoutVerdict,
@@ -682,5 +683,144 @@ describe("decisions recorded before LLM verdicts existed", () => {
     const { policy } = loadPolicy(POLICY_YAML, {});
     expect(hasLlmReviewWithoutVerdict(recorded(), policy)).toBe(true);
     expect(hasLlmReviewWithoutVerdict(recorded("approve"), policy)).toBe(false);
+  });
+});
+
+const patch = (at: number) => `@@ -${at},2 +${at},3 @@ function old() {\n ctx\n-a\n+b\n+c`;
+
+/** Review PR 70 at head70, then move it to a new head the way a rebase does. */
+async function reviewThenRebase(
+  opts: { policy?: string; files?: Parameters<typeof file>[1] } = {},
+) {
+  const t = setup(opts.policy ?? withApproval(""), "low", "approve");
+  const pr = t.gh.addPr(70, [
+    file("src/components/Button.tsx", { patch: patch(10), blobSha: "blob-button" }),
+  ]);
+  const first = await t.run(70, { noLlm: true, botLogin: t.gh.botLogin });
+  pr.pull.headSha = "rebased70";
+  t.gh.earlierHeads.set(70, ["rebased70", "head70"]);
+  return { ...t, pr, first };
+}
+
+describe("reusing a review when a rebase leaves the patch unchanged", () => {
+  // Protects: a rebase that moves lines but not the change does not re-review; the steps,
+  // verdict and note carry over, nothing is posted, and the bot approves the new head.
+  it("carries completed steps to the new head without calling the reviewer", async () => {
+    const t = await reviewThenRebase();
+    t.pr.files = [file("src/components/Button.tsx", { patch: patch(42), blobSha: "blob-button" })];
+    const reviewCalls = t.review.calls.length;
+    const reviewsBefore = t.gh.commentReviews.length;
+
+    const second = await t.run(70, { noLlm: true, botLogin: t.gh.botLogin });
+
+    expect(second.decision.headSha).toBe("rebased70");
+    expect(second.decision.carriedFrom).toBe("head70");
+    expect(second.decision.steps[0]).toMatchObject({
+      state: "completed",
+      verdict: "approve",
+      findingsCount: 1,
+      maxSeverity: "low",
+    });
+    expect(second.decision.steps[0]?.note).toContain("unchanged since head70");
+    expect(second.decision.gate.conclusion).toBe("success");
+    expect(t.review.calls).toHaveLength(reviewCalls);
+    expect(t.gh.commentReviews).toHaveLength(reviewsBefore);
+    expect(t.gh.minimized).toEqual([]);
+    expect(t.gh.createdReviews.map((r) => r.commitId)).toEqual(["head70", "rebased70"]);
+    expect(t.gh.checkRuns.at(-1)?.headSha).toBe("rebased70");
+  });
+
+  // Protects: a patch that really changed is reviewed again.
+  it("reviews again when the patch changed", async () => {
+    const t = await reviewThenRebase();
+    t.pr.files = [
+      file("src/components/Button.tsx", { patch: `${patch(10)}\n+d`, blobSha: "blob-button-2" }),
+    ];
+    const second = await t.run(70, { noLlm: true, botLogin: t.gh.botLogin });
+    expect(second.decision.carriedFrom).toBeUndefined();
+    expect(t.review.calls).toHaveLength(2);
+  });
+
+  // Protects: a changed policy is never judged by a decision made under another one.
+  it("reviews again when the policy changed", async () => {
+    const t = await reviewThenRebase();
+    t.gh.files.set("base:.review-policy.yaml", `${withApproval("")}\n# edited`);
+    const second = await t.run(70, { noLlm: true, botLogin: t.gh.botLogin });
+    expect(second.decision.carriedFrom).toBeUndefined();
+    expect(t.review.calls).toHaveLength(2);
+  });
+
+  // Protects: a change that cannot be keyed completely (no patch) is never reused.
+  it("reviews again when a file has no patch", async () => {
+    const t = setup(withApproval(""), "low", "approve");
+    const pr = t.gh.addPr(71, [file("assets/logo.png", { patch: undefined as never })]);
+    delete (pr.files[0] as { patch?: string }).patch;
+    await t.run(71, { noLlm: true, botLogin: t.gh.botLogin });
+    pr.pull.headSha = "rebased71";
+    t.gh.earlierHeads.set(71, ["head71"]);
+    const second = await t.run(71, { noLlm: true, botLogin: t.gh.botLogin });
+    expect(second.decision.carriedFrom).toBeUndefined();
+    expect(second.decision.patchKey).toBeUndefined();
+  });
+
+  // Protects: only completed work is carried; a step that was unavailable runs again.
+  it("runs steps that had not completed", async () => {
+    const t = await reviewThenRebase();
+    const rec = extractDecision(t.gh.checkRuns[0]?.summary) as Decision;
+    const broken = {
+      ...rec,
+      steps: [{ ...(rec.steps[0] as Decision["steps"][number]), state: "unavailable" }],
+    };
+    t.gh.checkRuns[0] = {
+      ...(t.gh.checkRuns[0] as (typeof t.gh.checkRuns)[number]),
+      summary: renderSummary(broken as Decision),
+    };
+    t.pr.files = [file("src/components/Button.tsx", { patch: patch(10), blobSha: "blob-button" })];
+    const second = await t.run(70, { noLlm: true, botLogin: t.gh.botLogin });
+    expect(second.decision.carriedFrom).toBeUndefined();
+    expect(t.review.calls).toHaveLength(2);
+  });
+});
+
+const f = (diff: string | undefined, extra = {}) =>
+  ({
+    path: "a.ts",
+    status: "modified",
+    additions: 1,
+    deletions: 1,
+    changes: 2,
+    blobSha: "blob-a",
+    ...(diff === undefined ? {} : { patch: diff }),
+    ...extra,
+  }) as ChangedFile;
+
+describe("patchKey", () => {
+  // Protects: line shifts from a rebase keep the key; content, path or status changes alter it.
+  it("ignores hunk header numbers but nothing else", () => {
+    const a = patchKey([f("@@ -1,3 +1,4 @@ fn a\n x\n-y\n+z")], false);
+    expect(patchKey([f("@@ -90,3 +95,4 @@ fn b\n x\n-y\n+z")], false)).toBe(a);
+    expect(patchKey([f("@@ -1,3 +1,4 @@\n x\n-y\n+w")], false)).not.toBe(a);
+    expect(patchKey([f("@@ -1,3 +1,4 @@\n x\n-y\n+z", { path: "b.ts" })], false)).not.toBe(a);
+    expect(patchKey([f("@@ -1,3 +1,4 @@\n x\n-y\n+z", { status: "added" })], false)).not.toBe(a);
+  });
+
+  // Protects: the same hunk text applied in a different place (two functions with identical
+  // context) never reuses a review; the head blob tells them apart.
+  it("tells apart identical hunks applied to different code by the head blob", () => {
+    const hunk = "@@ -10,3 +10,2 @@\n ctx\n-  authorize(user)\n ctx";
+    const inPublic = patchKey([f(hunk, { blobSha: "blob-public-edited" })], false);
+    const inAdmin = patchKey([f(hunk, { blobSha: "blob-admin-edited" })], false);
+    expect(inPublic).not.toBe(inAdmin);
+    expect(patchKey([f(hunk, { blobSha: undefined })], false)).toBeUndefined();
+    expect(patchKey([f(hunk, { blobSha: undefined, status: "removed" })], false)).toBeDefined();
+  });
+
+  // Protects: file order from the API does not matter; a truncated list or missing patch disables reuse.
+  it("is order independent and undefined when incomplete", () => {
+    const x = f("@@ -1 +1 @@\n-a\n+b");
+    const y = f("@@ -1 +1 @@\n-c\n+d", { path: "b.ts" });
+    expect(patchKey([x, y], false)).toBe(patchKey([y, x], false));
+    expect(patchKey([x, y], true)).toBeUndefined();
+    expect(patchKey([x, f(undefined, { path: "bin" })], false)).toBeUndefined();
   });
 });

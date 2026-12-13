@@ -693,7 +693,9 @@ async function reviewThenRebase(
   opts: { policy?: string; files?: Parameters<typeof file>[1] } = {},
 ) {
   const t = setup(opts.policy ?? withApproval(""), "low", "approve");
-  const pr = t.gh.addPr(70, [file("src/components/Button.tsx", { patch: patch(10) })]);
+  const pr = t.gh.addPr(70, [
+    file("src/components/Button.tsx", { patch: patch(10), blobSha: "blob-button" }),
+  ]);
   const first = await t.run(70, { noLlm: true, botLogin: t.gh.botLogin });
   pr.pull.headSha = "rebased70";
   t.gh.earlierHeads.set(70, ["rebased70", "head70"]);
@@ -705,7 +707,7 @@ describe("reusing a review when a rebase leaves the patch unchanged", () => {
   // verdict and note carry over, nothing is posted, and the bot approves the new head.
   it("carries completed steps to the new head without calling the reviewer", async () => {
     const t = await reviewThenRebase();
-    t.pr.files = [file("src/components/Button.tsx", { patch: patch(42) })];
+    t.pr.files = [file("src/components/Button.tsx", { patch: patch(42), blobSha: "blob-button" })];
     const reviewCalls = t.review.calls.length;
     const reviewsBefore = t.gh.commentReviews.length;
 
@@ -731,7 +733,9 @@ describe("reusing a review when a rebase leaves the patch unchanged", () => {
   // Protects: a patch that really changed is reviewed again.
   it("reviews again when the patch changed", async () => {
     const t = await reviewThenRebase();
-    t.pr.files = [file("src/components/Button.tsx", { patch: `${patch(10)}\n+d` })];
+    t.pr.files = [
+      file("src/components/Button.tsx", { patch: `${patch(10)}\n+d`, blobSha: "blob-button-2" }),
+    ];
     const second = await t.run(70, { noLlm: true, botLogin: t.gh.botLogin });
     expect(second.decision.carriedFrom).toBeUndefined();
     expect(t.review.calls).toHaveLength(2);
@@ -771,7 +775,7 @@ describe("reusing a review when a rebase leaves the patch unchanged", () => {
       ...(t.gh.checkRuns[0] as (typeof t.gh.checkRuns)[number]),
       summary: renderSummary(broken as Decision),
     };
-    t.pr.files = [file("src/components/Button.tsx", { patch: patch(10) })];
+    t.pr.files = [file("src/components/Button.tsx", { patch: patch(10), blobSha: "blob-button" })];
     const second = await t.run(70, { noLlm: true, botLogin: t.gh.botLogin });
     expect(second.decision.carriedFrom).toBeUndefined();
     expect(t.review.calls).toHaveLength(2);
@@ -785,6 +789,7 @@ const f = (diff: string | undefined, extra = {}) =>
     additions: 1,
     deletions: 1,
     changes: 2,
+    blobSha: "blob-a",
     ...(diff === undefined ? {} : { patch: diff }),
     ...extra,
   }) as ChangedFile;
@@ -797,6 +802,17 @@ describe("patchKey", () => {
     expect(patchKey([f("@@ -1,3 +1,4 @@\n x\n-y\n+w")], false)).not.toBe(a);
     expect(patchKey([f("@@ -1,3 +1,4 @@\n x\n-y\n+z", { path: "b.ts" })], false)).not.toBe(a);
     expect(patchKey([f("@@ -1,3 +1,4 @@\n x\n-y\n+z", { status: "added" })], false)).not.toBe(a);
+  });
+
+  // Protects: the same hunk text applied in a different place (two functions with identical
+  // context) never reuses a review; the head blob tells them apart.
+  it("tells apart identical hunks applied to different code by the head blob", () => {
+    const hunk = "@@ -10,3 +10,2 @@\n ctx\n-  authorize(user)\n ctx";
+    const inPublic = patchKey([f(hunk, { blobSha: "blob-public-edited" })], false);
+    const inAdmin = patchKey([f(hunk, { blobSha: "blob-admin-edited" })], false);
+    expect(inPublic).not.toBe(inAdmin);
+    expect(patchKey([f(hunk, { blobSha: undefined })], false)).toBeUndefined();
+    expect(patchKey([f(hunk, { blobSha: undefined, status: "removed" })], false)).toBeDefined();
   });
 
   // Protects: file order from the API does not matter; a truncated list or missing patch disables reuse.

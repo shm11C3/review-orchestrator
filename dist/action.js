@@ -93767,21 +93767,26 @@ function renderSummary(d) {
 const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm;
 /**
 * A key for the content of a pull request's change, independent of the commits that carry
-* it (ADR 0005 結果). A rebase that only moves the hunks keeps the key; any change to a
-* file, a path, a status or a changed line alters it.
+* it (ADR 0005 結果). Each file contributes its path, status, normalized patch and its git
+* blob at the head: the blob pins the whole post-change file, so the same hunk text applied
+* at a different place (two functions with identical context) gives a different key, while
+* a rebase onto a base that did not touch the file keeps it.
 *
 * Undefined when the change cannot be keyed completely (a file without a patch, such as a
-* binary or a very large diff, or a truncated file list): the review is then never reused.
+* binary or a very large diff, a non-removed file without a blob, or a truncated file list):
+* the review is then never reused.
 */
 function patchKey(files, truncated) {
 	if (truncated || files.length === 0) return void 0;
 	const parts = [];
 	for (const f of files) {
 		if (f.patch === void 0) return void 0;
+		if (f.status !== "removed" && !f.blobSha) return void 0;
 		parts.push(JSON.stringify([
 			f.path,
 			f.previousPath ?? null,
 			f.status,
+			f.blobSha ?? null,
 			f.patch.replace(HUNK_HEADER, "@@")
 		]));
 	}

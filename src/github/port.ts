@@ -174,6 +174,8 @@ export interface GitHubPort {
   countReviewComments(r: RepoRef, number: number, reviewId: number): Promise<number>;
   listIssueComments(r: RepoRef, number: number, since?: string): Promise<CommentInfo[]>;
   createIssueComment(r: RepoRef, number: number, body: string): Promise<void>;
+  /** Replaces the body of an issue comment. */
+  updateIssueComment(r: RepoRef, commentId: number, body: string): Promise<void>;
   addLabels(r: RepoRef, number: number, labels: string[]): Promise<void>;
   removeLabel(r: RepoRef, number: number, label: string): Promise<void>;
   findCheckRun(r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null>;

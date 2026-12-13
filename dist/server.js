@@ -4174,6 +4174,13 @@ var OctokitPort = class {
 			body
 		});
 	}
+	async updateIssueComment(r, commentId, body) {
+		await this.octokit.issues.updateComment({
+			...r,
+			comment_id: commentId,
+			body
+		});
+	}
 	async addLabels(r, number, labels) {
 		if (labels.length === 0) return;
 		await this.octokit.issues.addLabels({
@@ -4778,6 +4785,52 @@ function isMissCandidate(downgradeReason, audit, steps) {
 	return false;
 }
 
+// src/engine/raised-risk.ts
+/** Marks the one comment per pull request that explains a raised risk level. */
+const RAISED_RISK_MARKER = "<!-- review-orchestrator:risk-raised -->";
+const MAX_REASONS = 6;
+const MAX_REASON_CHARS = 400;
+/** Model output must not notify people or break the comment's markup. */
+const neutralize = (s) => s.replace(/\s+/g, " ").trim().replace(/@/g, "@​").replace(/</g, "&lt;").slice(0, MAX_REASON_CHARS);
+/** Whether triage raised the level above the path rules, for this decision. */
+function triageRaised(d) {
+	return d.triage.ok && compareLevel(d.triage.proposedLevel, d.rule.level) > 0;
+}
+/**
+* The comment explaining why triage raised the risk level, or a short note that the
+* current head is no longer raised. Pure.
+*/
+function renderRaisedRisk(d) {
+	const sha = d.headSha.slice(0, 7);
+	if (!triageRaised(d)) return `${RAISED_RISK_MARKER}\nRisk level for \`${sha}\`: **${d.resolution.finalLevel}** from the path rules; triage no longer raises it.`;
+	const rules = d.rule.matched.length > 0 ? d.rule.matched.map((r) => `\`${r}\``).join(", ") : "none";
+	const reasons = d.triage.reasons.slice(0, MAX_REASONS).map((r) => `- ${neutralize(r)}`).filter((l) => l.length > 2);
+	return [
+		RAISED_RISK_MARKER,
+		`#### Risk raised to ${d.triage.proposedLevel} (from ${d.rule.level}) for \`${sha}\``,
+		"",
+		`The path rules gave **${d.rule.level}** (matched: ${rules}). Triage judged the change riskier and raised it to **${d.triage.proposedLevel}**, which decides the reviewers and the gate for this commit.`,
+		"",
+		...reasons.length > 0 ? ["Why (triage model output):", ...reasons] : ["Triage gave no reasons."]
+	].join("\n");
+}
+/**
+* Keeps one comment on the pull request that says why the risk level was raised: created
+* when triage first raises it, updated when the reasons or the head change, and turned into
+* a short "no longer raised" note when a later head is not raised. Best effort.
+*/
+async function syncRaisedRiskComment(gh, repo, number, d, botLogin, log = () => {}) {
+	try {
+		const existing = (await gh.listIssueComments(repo, number)).find((c) => c.body.startsWith("<!-- review-orchestrator:risk-raised -->") && (!botLogin || c.userLogin === botLogin));
+		if (!existing && !triageRaised(d)) return;
+		const body = renderRaisedRisk(d);
+		if (!existing) await gh.createIssueComment(repo, number, body);
+		else if (existing.body !== body && existing.id !== void 0) await gh.updateIssueComment(repo, existing.id, body);
+	} catch (e) {
+		log(`could not update the raised-risk comment: ${e.message}`);
+	}
+}
+
 // src/engine/publish.ts
 const CHECK_NAME = "review-gate";
 const MISS_CANDIDATE_LABEL = "review-miss:candidate";
@@ -4854,6 +4907,7 @@ async function publish(gh, repo, ctx, decision, opts) {
 	const already = new Set(ctx.labels);
 	const resolved = ctx.labels.includes("review-miss") || ctx.labels.includes("review-miss:rejected");
 	await gh.addLabels(repo, ctx.number, wanted.filter((l) => !already.has(l) && !(resolved && l === "review-miss:candidate")));
+	await syncRaisedRiskComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
 	const g = decision.gate;
 	const completed = g.conclusion !== "pending";
 	const buttons = opts.buttonsAvailable ?? false;

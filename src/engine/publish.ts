@@ -5,6 +5,7 @@ import { strategyFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { CheckRunAction, GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
+import { syncRaisedRiskComment } from "./raised-risk.js";
 
 export const CHECK_NAME = "review-gate";
 export const MISS_CANDIDATE_LABEL = "review-miss:candidate";
@@ -152,6 +153,9 @@ export async function publish(
     ctx.number,
     wanted.filter((l) => !already.has(l) && !(resolved && l === MISS_CANDIDATE_LABEL)),
   );
+
+  // When triage raised the level, say why on the pull request, not only in the check.
+  await syncRaisedRiskComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
 
   const g = decision.gate;
   const completed = g.conclusion !== "pending";

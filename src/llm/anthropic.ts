@@ -25,6 +25,37 @@ type AnthropicConfig = Extract<LlmConfig, { adapter: "anthropic" }>;
 
 type Effort = AnthropicConfig["effort"];
 
+/**
+ * Options shared by both helpers. `promptCache` sends the top-level
+ * `cache_control: { type: "ephemeral" }` (automatic prompt caching: the API places the
+ * breakpoint on the last cacheable block, so each turn of a tool loop reads the earlier
+ * turns' prefix from the cache). True for the Claude API; false for Bedrock, where the
+ * installed SDK does not document the parameter.
+ */
+interface MessagesOptions {
+  model: string;
+  effort: Effort;
+  provider: string;
+  promptCache: boolean;
+}
+
+const CACHE_CONTROL = { type: "ephemeral" } as const;
+
+/** One call's usage in the provider-neutral shape; null counters are 0. */
+function reportUsage(
+  usage: Anthropic.Messages.Usage | undefined,
+  onUsage: JsonRequest<unknown>["onUsage"],
+): void {
+  if (!usage || !onUsage) return;
+  onUsage({
+    inputTokens: usage.input_tokens ?? 0,
+    outputTokens: usage.output_tokens ?? 0,
+    cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+    cacheWriteTokens: usage.cache_creation_input_tokens ?? 0,
+    calls: 1,
+  });
+}
+
 function apiError(e: unknown, provider: string): LlmError {
   if (e instanceof BadRequestError) {
     return new LlmError(`${provider} rejected the request: ${e.message}`, "config");
@@ -44,7 +75,7 @@ function apiError(e: unknown, provider: string): LlmError {
  */
 export async function generateWithMessages<T>(
   messages: Anthropic["messages"],
-  opts: { model: string; effort: Effort; provider: string },
+  opts: MessagesOptions,
   req: JsonRequest<T>,
 ): Promise<T> {
   let response: Awaited<ReturnType<Anthropic["messages"]["parse"]>>;
@@ -54,6 +85,7 @@ export async function generateWithMessages<T>(
       max_tokens: req.maxTokens ?? 16000,
       system: req.system,
       messages: [{ role: "user", content: req.user }],
+      ...(opts.promptCache ? { cache_control: CACHE_CONTROL } : {}),
       output_config: {
         // The schema is only known at runtime, so the helper's static typing is bypassed;
         // the output is validated with valibot below.
@@ -66,6 +98,7 @@ export async function generateWithMessages<T>(
   } catch (e) {
     throw apiError(e, opts.provider);
   }
+  reportUsage(response.usage, req.onUsage);
   if (response.stop_reason === "refusal") {
     throw new LlmError("model declined the request", "refused");
   }
@@ -97,7 +130,7 @@ export async function generateWithMessages<T>(
  */
 export async function generateWithMessagesAndTools<T>(
   messages: Anthropic["messages"],
-  opts: { model: string; effort: Effort; provider: string },
+  opts: MessagesOptions,
   req: JsonRequest<T>,
   tools: readonly LlmTool[],
   handlers: ToolHandlers,
@@ -125,11 +158,13 @@ export async function generateWithMessagesAndTools<T>(
         messages: history,
         tools: toolParams,
         tool_choice: { type: "auto" },
+        ...(opts.promptCache ? { cache_control: CACHE_CONTROL } : {}),
         output_config: outputConfig,
       });
     } catch (e) {
       throw apiError(e, opts.provider);
     }
+    reportUsage(response.usage, req.onUsage);
     if (response.stop_reason === "refusal") {
       throw new LlmError("model declined the request", "refused");
     }
@@ -283,9 +318,12 @@ export class AnthropicClient implements LlmClient {
   }
 
   generateJson<T>(req: JsonRequest<T>): Promise<T> {
+    // A single call is not repeated, so caching would only add the cache-write surcharge
+    // (1.25x input) with no later read to pay for it. The tool loop below resends its
+    // prefix every turn, which is where caching saves.
     return generateWithMessages(
       this.client.messages,
-      { model: this.model, effort: this.effort, provider: "Anthropic" },
+      { model: this.model, effort: this.effort, provider: "Anthropic", promptCache: false },
       req,
     );
   }
@@ -298,7 +336,7 @@ export class AnthropicClient implements LlmClient {
   ): Promise<T> {
     return generateWithMessagesAndTools(
       this.client.messages,
-      { model: this.model, effort: this.effort, provider: "Anthropic" },
+      { model: this.model, effort: this.effort, provider: "Anthropic", promptCache: true },
       req,
       tools,
       handlers,

@@ -80,6 +80,17 @@ export interface RuleResult {
   unmatchedFiles: number;
 }
 
+/** Tokens used by the model calls of one triage or one review, summed over its calls. */
+export interface TokenUsage {
+  /** Input tokens billed at the full price (not read from or written to the cache). */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Number of API calls (turns of a tool loop count one each). */
+  calls: number;
+}
+
 export interface TriageResult {
   ok: boolean;
   proposedLevel: Level;
@@ -90,6 +101,8 @@ export interface TriageResult {
   error?: string;
   /** Files whose content was withheld from the model by `model_input.exclude`. */
   withheldFiles?: number;
+  /** Tokens the triage call used, when the provider reported them (also on a failed call). */
+  usage?: TokenUsage;
   /**
    * Triage judged that a maintainer must approve whatever the level. Only on ok results, and
    * only acted on when `triage.require_human` is on.
@@ -162,6 +175,8 @@ export interface ReviewStep {
   viaSample?: boolean;
   /** Observed only: the service runs on its own (shadow mode) and was not triggered. */
   passive?: boolean;
+  /** Tokens the LLM reviewer's calls used, when the provider reported them. */
+  usage?: TokenUsage;
   note?: string;
 }
 

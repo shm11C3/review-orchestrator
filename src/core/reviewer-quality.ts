@@ -1,8 +1,15 @@
 import { actedOn, labelOf, precision } from "./feedback.js";
 import { LEVELS, type Level } from "./levels.js";
 import { BLOCK_ON_MARKER } from "./strategy.js";
-import { SEVERITIES, type ReviewStep, severityAtLeast, type Severity } from "./types.js";
+import {
+  SEVERITIES,
+  type ReviewStep,
+  severityAtLeast,
+  type Severity,
+  type TokenUsage,
+} from "./types.js";
 import type { DecisionRecord } from "./report.js";
+import { addUsage, zeroUsage } from "./usage.js";
 
 /** A finding at or above this severity counts as "flagged" when comparing reviewers. */
 export const FLAG_SEVERITY: Severity = "high";
@@ -50,6 +57,10 @@ export interface ReviewerQuality {
   candidatesByLevel: Record<Level, number>;
   /** Inline findings by the level the reviewer ran at; empty without recorded feedback. */
   feedbackByLevel: Record<Level, FindingTally>;
+  /** Token usage summed over the steps that recorded it; `runs` counts those steps. */
+  usage: TokenUsage & { runs: number };
+  /** The same by the level the step ran at (audit steps: the rule level). */
+  usageByLevel: Record<Level, TokenUsage & { runs: number }>;
 }
 
 export type Agreement = "both_flagged" | "both_clean" | "disagree" | "other";
@@ -64,6 +75,8 @@ export interface PairAgreement {
 
 export interface QualityReport {
   reviewers: ReviewerQuality[];
+  /** Triage token usage over the decisions that recorded it; `runs` counts those decisions. */
+  triageUsage: TokenUsage & { runs: number };
   pairs: PairAgreement[];
 }
 
@@ -73,6 +86,19 @@ const zeroSeverities = (): Record<Severity, number> =>
   Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<Severity, number>;
 const zeroTallies = (): Record<Level, FindingTally> =>
   Object.fromEntries(LEVELS.map((l) => [l, zeroTally()])) as Record<Level, FindingTally>;
+const zeroRunUsage = (): TokenUsage & { runs: number } => ({ ...zeroUsage(), runs: 0 });
+const zeroUsageLevels = (): Record<Level, TokenUsage & { runs: number }> =>
+  Object.fromEntries(LEVELS.map((l) => [l, zeroRunUsage()])) as Record<
+    Level,
+    TokenUsage & { runs: number }
+  >;
+const addRun = (
+  a: TokenUsage & { runs: number },
+  u: TokenUsage,
+): TokenUsage & { runs: number } => ({
+  ...addUsage(a, u),
+  runs: a.runs + 1,
+});
 const zeroLevels = (): Record<Level, number> =>
   Object.fromEntries(LEVELS.map((l) => [l, 0])) as Record<Level, number>;
 
@@ -120,13 +146,17 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
         mergedAfterApproval: 0,
         candidatesByLevel: zeroLevels(),
         feedbackByLevel: zeroTallies(),
+        usage: zeroRunUsage(),
+        usageByLevel: zeroUsageLevels(),
       };
       byName.set(name, q);
     }
     return q;
   };
 
+  let triageUsage = zeroRunUsage();
   for (const { decision: d, labels, feedback } of records) {
+    if (d.triage.usage) triageUsage = addRun(triageUsage, d.triage.usage);
     const candidate = d.missCandidate || labels.includes("review-miss:candidate");
     // Reviewer -> level it reviewed at: audit steps run the pre-downgrade (rule-level) strategy.
     const ran = new Map<string, Level>();
@@ -138,9 +168,14 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
       if (s.state === "unavailable") q.unavailable++;
       else if (s.state === "failed") q.failed++;
       else if (s.state === "skipped") q.skipped++;
+      const level = s.role === "audit" ? d.rule.level : d.strategyLevel;
+      // A failed call can still have cost tokens, so usage is counted whatever the state.
+      if (s.usage) {
+        q.usage = addRun(q.usage, s.usage);
+        q.usageByLevel[level] = addRun(q.usageByLevel[level], s.usage);
+      }
       if (s.state !== "completed") continue;
       q.completed++;
-      const level = s.role === "audit" ? d.rule.level : d.strategyLevel;
       if (!ran.has(s.reviewer) || s.role === "audit") ran.set(s.reviewer, level);
       q.findings += s.findingsCount ?? 0;
       if (s.maxSeverity) q.maxSeverity[s.maxSeverity]++;
@@ -212,6 +247,7 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
   }
 
   return {
+    triageUsage,
     reviewers: [...byName.values()].toSorted((x, y) => x.name.localeCompare(y.name)),
     pairs: [...pairs.values()],
   };
@@ -251,8 +287,9 @@ export function renderQuality(q: QualityReport): string[] {
     );
   }
   out.push("");
+  out.push(...renderUsage(q));
   out.push(
-    "Cost is not estimated: decisions do not record token usage. Agreement is not accuracy; without a human verdict (review-miss labels) neither reviewer is ground truth.",
+    "Cost is not estimated: token usage is shown without prices (they change). Agreement is not accuracy; without a human verdict (review-miss labels) neither reviewer is ground truth.",
   );
   return out;
 }
@@ -279,4 +316,31 @@ export function renderPrecision(q: QualityReport): string[] {
     );
   }
   return out;
+}
+
+const fmt = (n: number) => String(Math.round(n));
+
+function usageLine(label: string, u: TokenUsage & { runs: number }): string {
+  const avg = (n: number) => fmt(n / u.runs);
+  return `  ${label}: ${u.runs} run(s), ${u.calls} call(s); total input ${u.inputTokens}, cache read ${u.cacheReadTokens}, cache write ${u.cacheWriteTokens}, output ${u.outputTokens}; per run input ${avg(u.inputTokens)}, cache read ${avg(u.cacheReadTokens)}, cache write ${avg(u.cacheWriteTokens)}, output ${avg(u.outputTokens)}`;
+}
+
+/** Token totals and per-run averages for triage and per reviewer and level. */
+export function renderUsage(q: QualityReport): string[] {
+  const out: string[] = [];
+  if (q.triageUsage.runs > 0) out.push(usageLine("triage", q.triageUsage));
+  for (const r of q.reviewers) {
+    if (r.usage.runs === 0) continue;
+    out.push(usageLine(r.name, r.usage));
+    for (const l of LEVELS) {
+      const u = r.usageByLevel[l];
+      if (u.runs > 0) out.push(usageLine(`  ${r.name} ${l}`, u));
+    }
+  }
+  if (out.length === 0) return [];
+  return [
+    "Token usage (steps that recorded it; input = uncached input tokens, cache read/write reported by the provider):",
+    ...out,
+    "",
+  ];
 }

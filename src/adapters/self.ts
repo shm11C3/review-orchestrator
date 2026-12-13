@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { commentableLines } from "../core/diff.js";
 import { matchesAny, pathsOf } from "../core/glob.js";
+import { UsageCollector } from "../core/usage.js";
 import {
   type ChangedFile,
   type Finding,
@@ -371,6 +372,11 @@ export class SelfReviewer implements ReviewerAdapter {
         ? [`${withheldPaths.length} file(s) withheld from model input`]
         : []),
     ];
+    const usage = new UsageCollector();
+    const usageInfo = (): StepUpdate => {
+      const total = usage.total();
+      return total ? { usage: total } : {};
+    };
     try {
       const repoTools = this.repositoryTools(run);
       const previous = await this.previousFindings(run);
@@ -385,6 +391,7 @@ export class SelfReviewer implements ReviewerAdapter {
         user,
         schema: reviewOutputSchema,
         schemaName: "review",
+        onUsage: usage.onUsage,
       };
       const out =
         repoTools && this.client.generateJsonWithTools
@@ -455,6 +462,7 @@ export class SelfReviewer implements ReviewerAdapter {
         ...(reason ? { verdictReason: reason } : {}),
         ...(sev ? { maxSeverity: sev } : {}),
         ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
+        ...usageInfo(),
       };
     } catch (e) {
       run.log(`self review ${this.id} failed: ${(e as Error).message}`);
@@ -462,6 +470,7 @@ export class SelfReviewer implements ReviewerAdapter {
         state: "unavailable",
         triggeredAt: startedAt,
         note: (e as Error).message.slice(0, 200),
+        ...usageInfo(),
       };
     }
   }

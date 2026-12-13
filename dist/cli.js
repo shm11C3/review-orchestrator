@@ -180,6 +180,11 @@ function renderSummary(d) {
 		lines.push("</details>");
 		lines.push("");
 	}
+	const usageRows = [];
+	const usageRow = (who, u) => usageRows.push(`| ${esc(who)} | ${u.calls} | ${u.inputTokens} | ${u.cacheReadTokens} | ${u.cacheWriteTokens} | ${u.outputTokens} |`);
+	if (d.triage.usage) usageRow("triage", d.triage.usage);
+	for (const s of d.steps) if (s.usage) usageRow(`${s.reviewer} (${s.role})`, s.usage);
+	if (usageRows.length > 0) lines.push("<details><summary>Token usage</summary>", "", "| Who | Calls | Input | Cache read | Cache write | Output |", "|---|---|---|---|---|---|", ...usageRows, "", "</details>", "");
 	if (d.policyDrift) {
 		const p = d.policyDrift;
 		lines.push(`> This PR was judged by the policy at its base commit (\`${d.baseSha.slice(0, 7)}\`, \`${shortHash(d.policyHash)}\`). \`${esc(p.branch)}\` now has a different policy (\`${p.sha.slice(0, 7)}\`, \`${shortHash(p.hash)}\`); update or rebase this branch to apply it.`, "");
@@ -532,6 +537,39 @@ function isMissCandidate(downgradeReason, audit, steps) {
 	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
 }
 
+// src/core/usage.ts
+const zeroUsage = () => ({
+	inputTokens: 0,
+	outputTokens: 0,
+	cacheReadTokens: 0,
+	cacheWriteTokens: 0,
+	calls: 0
+});
+/** Sum of two usages (a new object). */
+function addUsage(a, b) {
+	return {
+		inputTokens: a.inputTokens + b.inputTokens,
+		outputTokens: a.outputTokens + b.outputTokens,
+		cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+		cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+		calls: a.calls + b.calls
+	};
+}
+/**
+* Collects the usage of every API call of one triage or one review. `onUsage` is passed to
+* the client as `JsonRequest.onUsage`; `total()` is undefined when no call reported usage,
+* so a provider that reports none leaves the field out of the decision.
+*/
+var UsageCollector = class {
+	sum;
+	onUsage = (u) => {
+		this.sum = addUsage(this.sum ?? zeroUsage(), u);
+	};
+	total() {
+		return this.sum;
+	}
+};
+
 // src/core/reviewer-quality.ts
 /** A finding at or above this severity counts as "flagged" when comparing reviewers. */
 const FLAG_SEVERITY = "high";
@@ -544,6 +582,15 @@ const zeroTally = () => ({
 });
 const zeroSeverities = () => Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
 const zeroTallies = () => Object.fromEntries(LEVELS.map((l) => [l, zeroTally()]));
+const zeroRunUsage = () => ({
+	...zeroUsage(),
+	runs: 0
+});
+const zeroUsageLevels = () => Object.fromEntries(LEVELS.map((l) => [l, zeroRunUsage()]));
+const addRun = (a, u) => ({
+	...addUsage(a, u),
+	runs: a.runs + 1
+});
 const zeroLevels$1 = () => Object.fromEntries(LEVELS.map((l) => [l, 0]));
 /**
 * A reviewer that cannot report severity is "flagged" by any finding, since there is no
@@ -589,13 +636,17 @@ function buildQuality(records) {
 				mergedWhileRequestedChanges: 0,
 				mergedAfterApproval: 0,
 				candidatesByLevel: zeroLevels$1(),
-				feedbackByLevel: zeroTallies()
+				feedbackByLevel: zeroTallies(),
+				usage: zeroRunUsage(),
+				usageByLevel: zeroUsageLevels()
 			};
 			byName.set(name, q);
 		}
 		return q;
 	};
+	let triageUsage = zeroRunUsage();
 	for (const { decision: d, labels, feedback } of records) {
+		if (d.triage.usage) triageUsage = addRun(triageUsage, d.triage.usage);
 		const candidate = d.missCandidate || labels.includes("review-miss:candidate");
 		const ran = /* @__PURE__ */ new Map();
 		for (const s of d.steps) {
@@ -605,9 +656,13 @@ function buildQuality(records) {
 			if (s.state === "unavailable") q.unavailable++;
 			else if (s.state === "failed") q.failed++;
 			else if (s.state === "skipped") q.skipped++;
+			const level = s.role === "audit" ? d.rule.level : d.strategyLevel;
+			if (s.usage) {
+				q.usage = addRun(q.usage, s.usage);
+				q.usageByLevel[level] = addRun(q.usageByLevel[level], s.usage);
+			}
 			if (s.state !== "completed") continue;
 			q.completed++;
-			const level = s.role === "audit" ? d.rule.level : d.strategyLevel;
 			if (!ran.has(s.reviewer) || s.role === "audit") ran.set(s.reviewer, level);
 			q.findings += s.findingsCount ?? 0;
 			if (s.maxSeverity) q.maxSeverity[s.maxSeverity]++;
@@ -668,6 +723,7 @@ function buildQuality(records) {
 		}
 	}
 	return {
+		triageUsage,
 		reviewers: [...byName.values()].toSorted((x, y) => x.name.localeCompare(y.name)),
 		pairs: [...pairs.values()]
 	};
@@ -690,7 +746,8 @@ function renderQuality(q) {
 	if (q.pairs.length === 0) out.push("  no PR head has two completed reviewers");
 	for (const p of q.pairs) out.push(`  ${p.a} / ${p.b}: ${p.compared} compared, both flagged ${p.counts.both_flagged}, both clean ${p.counts.both_clean}, disagree ${p.counts.disagree}, other ${p.counts.other}`);
 	out.push("");
-	out.push("Cost is not estimated: decisions do not record token usage. Agreement is not accuracy; without a human verdict (review-miss labels) neither reviewer is ground truth.");
+	out.push(...renderUsage(q));
+	out.push("Cost is not estimated: token usage is shown without prices (they change). Agreement is not accuracy; without a human verdict (review-miss labels) neither reviewer is ground truth.");
 	return out;
 }
 /** Per reviewer and level: findings posted, labels from reactions, acted on, precision. */
@@ -708,6 +765,30 @@ function renderPrecision(q) {
 	}
 	if (out.length > 0) out.push("  Convention: 👍 on a finding = useful, 👎 = wrong or noise (the PR author's or a collaborator's; bots ignored; equal votes count as unlabelled). Precision = useful / (useful + wrong). Acted on = thread resolved or the commented line changed in a later commit. Only inline comments are read; findings in a review body cannot be labelled.", "");
 	return out;
+}
+const fmt = (n) => String(Math.round(n));
+function usageLine(label, u) {
+	const avg = (n) => fmt(n / u.runs);
+	return `  ${label}: ${u.runs} run(s), ${u.calls} call(s); total input ${u.inputTokens}, cache read ${u.cacheReadTokens}, cache write ${u.cacheWriteTokens}, output ${u.outputTokens}; per run input ${avg(u.inputTokens)}, cache read ${avg(u.cacheReadTokens)}, cache write ${avg(u.cacheWriteTokens)}, output ${avg(u.outputTokens)}`;
+}
+/** Token totals and per-run averages for triage and per reviewer and level. */
+function renderUsage(q) {
+	const out = [];
+	if (q.triageUsage.runs > 0) out.push(usageLine("triage", q.triageUsage));
+	for (const r of q.reviewers) {
+		if (r.usage.runs === 0) continue;
+		out.push(usageLine(r.name, r.usage));
+		for (const l of LEVELS) {
+			const u = r.usageByLevel[l];
+			if (u.runs > 0) out.push(usageLine(`  ${r.name} ${l}`, u));
+		}
+	}
+	if (out.length === 0) return [];
+	return [
+		"Token usage (steps that recorded it; input = uncached input tokens, cache read/write reported by the provider):",
+		...out,
+		""
+	];
 }
 
 // src/core/report.ts
@@ -4363,6 +4444,11 @@ async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclud
 	if (!client) return fallback("triage not configured");
 	const system = buildTriageSystemPrompt(guidance);
 	const { user, withheld } = buildTriagePrompt(ctx, rule, maxPatchChars, exclude);
+	const usage = new UsageCollector();
+	const usageInfo = () => {
+		const total = usage.total();
+		return total ? { usage: total } : {};
+	};
 	const withheldInfo = withheld > 0 ? { withheldFiles: withheld } : {};
 	const inputHash = `sha256:${createHash("sha256").update(system).update(user).digest("hex")}`;
 	try {
@@ -4371,13 +4457,15 @@ async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclud
 			user,
 			schema: triageOutputSchema,
 			schemaName: "triage",
-			maxTokens: 2048
+			maxTokens: 2048,
+			onUsage: usage.onUsage
 		});
 		const level = out.proposed_level.trim().toUpperCase();
 		if (!isLevel(level)) return fallback(`invalid level "${out.proposed_level}"`, {
 			model: client.model,
 			inputHash,
-			...withheldInfo
+			...withheldInfo,
+			...usageInfo()
 		});
 		return {
 			ok: true,
@@ -4387,13 +4475,15 @@ async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclud
 			...out.requires_maintainer === true ? { requiresMaintainer: true } : {},
 			model: client.model,
 			inputHash,
-			...withheldInfo
+			...withheldInfo,
+			...usageInfo()
 		};
 	} catch (e) {
 		return fallback(e.message.slice(0, 300), {
 			model: client.model,
 			inputHash,
-			...withheldInfo
+			...withheldInfo,
+			...usageInfo()
 		});
 	}
 }
@@ -4655,6 +4745,11 @@ var SelfReviewer = class {
 			...contextOmitted ? ["some full-file context omitted"] : [],
 			...withheldPaths.length > 0 ? [`${withheldPaths.length} file(s) withheld from model input`] : []
 		];
+		const usage = new UsageCollector();
+		const usageInfo = () => {
+			const total = usage.total();
+			return total ? { usage: total } : {};
+		};
 		try {
 			const repoTools = this.repositoryTools(run);
 			const previous = await this.previousFindings(run);
@@ -4666,7 +4761,8 @@ var SelfReviewer = class {
 				}),
 				user,
 				schema: reviewOutputSchema,
-				schemaName: "review"
+				schemaName: "review",
+				onUsage: usage.onUsage
 			};
 			const out = repoTools && this.client.generateJsonWithTools ? await this.client.generateJsonWithTools(request, repoTools.tools, repoTools.handlers, { maxTurns: repoTools.maxCalls + TURNS_TO_CONCLUDE }) : await this.client.generateJson(request);
 			const reported = out.findings.slice(0, 50).map((f) => ({
@@ -4706,14 +4802,16 @@ var SelfReviewer = class {
 				verdict,
 				...reason ? { verdictReason: reason } : {},
 				...sev ? { maxSeverity: sev } : {},
-				...notes.length > 0 ? { note: notes.join("; ") } : {}
+				...notes.length > 0 ? { note: notes.join("; ") } : {},
+				...usageInfo()
 			};
 		} catch (e) {
 			run.log(`self review ${this.id} failed: ${e.message}`);
 			return {
 				state: "unavailable",
 				triggeredAt: startedAt,
-				note: e.message.slice(0, 200)
+				note: e.message.slice(0, 200),
+				...usageInfo()
 			};
 		}
 	}
@@ -39107,6 +39205,18 @@ function outputJsonSchema(schema) {
 
 // src/llm/anthropic.ts
 init_sdk();
+const CACHE_CONTROL = { type: "ephemeral" };
+/** One call's usage in the provider-neutral shape; null counters are 0. */
+function reportUsage(usage, onUsage) {
+	if (!usage || !onUsage) return;
+	onUsage({
+		inputTokens: usage.input_tokens ?? 0,
+		outputTokens: usage.output_tokens ?? 0,
+		cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+		cacheWriteTokens: usage.cache_creation_input_tokens ?? 0,
+		calls: 1
+	});
+}
 function apiError(e, provider) {
 	if (e instanceof BadRequestError) return new LlmError(`${provider} rejected the request: ${e.message}`, "config");
 	if (e instanceof AuthenticationError || e instanceof PermissionDeniedError) return new LlmError(`${provider} authentication failed: ${e.message}`, "config");
@@ -39128,6 +39238,7 @@ async function generateWithMessages(messages, opts, req) {
 				role: "user",
 				content: req.user
 			}],
+			...opts.promptCache ? { cache_control: CACHE_CONTROL } : {},
 			output_config: {
 				format: jsonSchemaOutputFormat(outputJsonSchema(req.schema)),
 				...opts.effort ? { effort: opts.effort } : {}
@@ -39136,6 +39247,7 @@ async function generateWithMessages(messages, opts, req) {
 	} catch (e) {
 		throw apiError(e, opts.provider);
 	}
+	reportUsage(response.usage, req.onUsage);
 	if (response.stop_reason === "refusal") throw new LlmError("model declined the request", "refused");
 	if (response.stop_reason === "max_tokens") throw new LlmError("model output was cut off at max_tokens", "invalid_output");
 	const parsed = safeParse(req.schema, response.parsed_output);
@@ -39179,11 +39291,13 @@ async function generateWithMessagesAndTools(messages, opts, req, tools, handlers
 				messages: history,
 				tools: toolParams,
 				tool_choice: { type: "auto" },
+				...opts.promptCache ? { cache_control: CACHE_CONTROL } : {},
 				output_config: outputConfig
 			});
 		} catch (e) {
 			throw apiError(e, opts.provider);
 		}
+		reportUsage(response.usage, req.onUsage);
 		if (response.stop_reason === "refusal") throw new LlmError("model declined the request", "refused");
 		if (response.stop_reason === "max_tokens") throw new LlmError("model output was cut off at max_tokens", "invalid_output");
 		if (response.stop_reason === "tool_use" || response.stop_reason === "pause_turn") {
@@ -39315,14 +39429,16 @@ var AnthropicClient = class {
 		return generateWithMessages(this.client.messages, {
 			model: this.model,
 			effort: this.effort,
-			provider: "Anthropic"
+			provider: "Anthropic",
+			promptCache: false
 		}, req);
 	}
 	generateJsonWithTools(req, tools, handlers, budget) {
 		return generateWithMessagesAndTools(this.client.messages, {
 			model: this.model,
 			effort: this.effort,
-			provider: "Anthropic"
+			provider: "Anthropic",
+			promptCache: true
 		}, req, tools, handlers, budget);
 	}
 };
@@ -77489,23 +77605,32 @@ var BedrockClient = class {
 		return generateWithMessages(this.client.messages, {
 			model: this.model,
 			effort: this.effort,
-			provider: "Amazon Bedrock"
+			provider: "Amazon Bedrock",
+			promptCache: false
 		}, req);
 	}
 	generateJsonWithTools(req, tools, handlers, budget) {
 		return generateWithMessagesAndTools(this.client.messages, {
 			model: this.model,
 			effort: this.effort,
-			provider: "Amazon Bedrock"
+			provider: "Amazon Bedrock",
+			promptCache: false
 		}, req, tools, handlers, budget);
 	}
 };
 
 // src/llm/openai-compatible.ts
-const responseSchema = object({ choices: pipe(array(object({
-	message: object({ content: nullable(string()) }),
-	finish_reason: nullish(string())
-})), minLength(1)) });
+const responseSchema = object({
+	choices: pipe(array(object({
+		message: object({ content: nullable(string()) }),
+		finish_reason: nullish(string())
+	})), minLength(1)),
+	usage: nullish(object({
+		prompt_tokens: nullish(number()),
+		completion_tokens: nullish(number()),
+		prompt_tokens_details: nullish(object({ cached_tokens: nullish(number()) }))
+	}))
+});
 /**
 * Any endpoint that speaks the OpenAI chat completions format (Cloudflare Workers AI,
 * OpenAI, local servers). Used for non-Claude providers; Claude goes through the
@@ -77557,6 +77682,17 @@ var OpenAiCompatibleClient = class {
 		}
 		const body = safeParse(responseSchema, await res.json());
 		if (!body.success) throw new LlmError("unexpected response shape", "invalid_output");
+		const usage = body.output.usage;
+		if (usage) {
+			const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
+			req.onUsage?.({
+				inputTokens: Math.max((usage.prompt_tokens ?? 0) - cached, 0),
+				outputTokens: usage.completion_tokens ?? 0,
+				cacheReadTokens: cached,
+				cacheWriteTokens: 0,
+				calls: 1
+			});
+		}
 		const choice = body.output.choices[0];
 		if (choice?.finish_reason === "length") throw new LlmError("model output was cut off", "invalid_output");
 		const parsed = safeParse(req.schema, extractJson(choice?.message.content ?? ""));

@@ -4469,6 +4469,11 @@ function renderSummary(d) {
 		lines.push("</details>");
 		lines.push("");
 	}
+	const usageRows = [];
+	const usageRow = (who, u) => usageRows.push(`| ${esc(who)} | ${u.calls} | ${u.inputTokens} | ${u.cacheReadTokens} | ${u.cacheWriteTokens} | ${u.outputTokens} |`);
+	if (d.triage.usage) usageRow("triage", d.triage.usage);
+	for (const s of d.steps) if (s.usage) usageRow(`${s.reviewer} (${s.role})`, s.usage);
+	if (usageRows.length > 0) lines.push("<details><summary>Token usage</summary>", "", "| Who | Calls | Input | Cache read | Cache write | Output |", "|---|---|---|---|---|---|", ...usageRows, "", "</details>", "");
 	if (d.policyDrift) {
 		const p = d.policyDrift;
 		lines.push(`> This PR was judged by the policy at its base commit (\`${d.baseSha.slice(0, 7)}\`, \`${shortHash(d.policyHash)}\`). \`${esc(p.branch)}\` now has a different policy (\`${p.sha.slice(0, 7)}\`, \`${shortHash(p.hash)}\`); update or rebase this branch to apply it.`, "");
@@ -40086,6 +40091,18 @@ function outputJsonSchema(schema) {
 
 // src/llm/anthropic.ts
 init_sdk();
+const CACHE_CONTROL = { type: "ephemeral" };
+/** One call's usage in the provider-neutral shape; null counters are 0. */
+function reportUsage(usage, onUsage) {
+	if (!usage || !onUsage) return;
+	onUsage({
+		inputTokens: usage.input_tokens ?? 0,
+		outputTokens: usage.output_tokens ?? 0,
+		cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+		cacheWriteTokens: usage.cache_creation_input_tokens ?? 0,
+		calls: 1
+	});
+}
 function apiError(e, provider) {
 	if (e instanceof BadRequestError) return new LlmError(`${provider} rejected the request: ${e.message}`, "config");
 	if (e instanceof AuthenticationError || e instanceof PermissionDeniedError) return new LlmError(`${provider} authentication failed: ${e.message}`, "config");
@@ -40107,6 +40124,7 @@ async function generateWithMessages(messages, opts, req) {
 				role: "user",
 				content: req.user
 			}],
+			...opts.promptCache ? { cache_control: CACHE_CONTROL } : {},
 			output_config: {
 				format: jsonSchemaOutputFormat(outputJsonSchema(req.schema)),
 				...opts.effort ? { effort: opts.effort } : {}
@@ -40115,6 +40133,7 @@ async function generateWithMessages(messages, opts, req) {
 	} catch (e) {
 		throw apiError(e, opts.provider);
 	}
+	reportUsage(response.usage, req.onUsage);
 	if (response.stop_reason === "refusal") throw new LlmError("model declined the request", "refused");
 	if (response.stop_reason === "max_tokens") throw new LlmError("model output was cut off at max_tokens", "invalid_output");
 	const parsed = safeParse(req.schema, response.parsed_output);
@@ -40158,11 +40177,13 @@ async function generateWithMessagesAndTools(messages, opts, req, tools, handlers
 				messages: history,
 				tools: toolParams,
 				tool_choice: { type: "auto" },
+				...opts.promptCache ? { cache_control: CACHE_CONTROL } : {},
 				output_config: outputConfig
 			});
 		} catch (e) {
 			throw apiError(e, opts.provider);
 		}
+		reportUsage(response.usage, req.onUsage);
 		if (response.stop_reason === "refusal") throw new LlmError("model declined the request", "refused");
 		if (response.stop_reason === "max_tokens") throw new LlmError("model output was cut off at max_tokens", "invalid_output");
 		if (response.stop_reason === "tool_use" || response.stop_reason === "pause_turn") {
@@ -40294,14 +40315,16 @@ var AnthropicClient = class {
 		return generateWithMessages(this.client.messages, {
 			model: this.model,
 			effort: this.effort,
-			provider: "Anthropic"
+			provider: "Anthropic",
+			promptCache: false
 		}, req);
 	}
 	generateJsonWithTools(req, tools, handlers, budget) {
 		return generateWithMessagesAndTools(this.client.messages, {
 			model: this.model,
 			effort: this.effort,
-			provider: "Anthropic"
+			provider: "Anthropic",
+			promptCache: true
 		}, req, tools, handlers, budget);
 	}
 };
@@ -78468,23 +78491,32 @@ var BedrockClient = class {
 		return generateWithMessages(this.client.messages, {
 			model: this.model,
 			effort: this.effort,
-			provider: "Amazon Bedrock"
+			provider: "Amazon Bedrock",
+			promptCache: false
 		}, req);
 	}
 	generateJsonWithTools(req, tools, handlers, budget) {
 		return generateWithMessagesAndTools(this.client.messages, {
 			model: this.model,
 			effort: this.effort,
-			provider: "Amazon Bedrock"
+			provider: "Amazon Bedrock",
+			promptCache: false
 		}, req, tools, handlers, budget);
 	}
 };
 
 // src/llm/openai-compatible.ts
-const responseSchema = object({ choices: pipe(array(object({
-	message: object({ content: nullable(string()) }),
-	finish_reason: nullish(string())
-})), minLength(1)) });
+const responseSchema = object({
+	choices: pipe(array(object({
+		message: object({ content: nullable(string()) }),
+		finish_reason: nullish(string())
+	})), minLength(1)),
+	usage: nullish(object({
+		prompt_tokens: nullish(number()),
+		completion_tokens: nullish(number()),
+		prompt_tokens_details: nullish(object({ cached_tokens: nullish(number()) }))
+	}))
+});
 /**
 * Any endpoint that speaks the OpenAI chat completions format (Cloudflare Workers AI,
 * OpenAI, local servers). Used for non-Claude providers; Claude goes through the
@@ -78536,6 +78568,17 @@ var OpenAiCompatibleClient = class {
 		}
 		const body = safeParse(responseSchema, await res.json());
 		if (!body.success) throw new LlmError("unexpected response shape", "invalid_output");
+		const usage = body.output.usage;
+		if (usage) {
+			const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
+			req.onUsage?.({
+				inputTokens: Math.max((usage.prompt_tokens ?? 0) - cached, 0),
+				outputTokens: usage.completion_tokens ?? 0,
+				cacheReadTokens: cached,
+				cacheWriteTokens: 0,
+				calls: 1
+			});
+		}
 		const choice = body.output.choices[0];
 		if (choice?.finish_reason === "length") throw new LlmError("model output was cut off", "invalid_output");
 		const parsed = safeParse(req.schema, extractJson(choice?.message.content ?? ""));
@@ -80665,6 +80708,39 @@ function pathsOf(file) {
 	return file.previousPath && file.previousPath !== file.path ? [file.path, file.previousPath] : [file.path];
 }
 
+// src/core/usage.ts
+const zeroUsage = () => ({
+	inputTokens: 0,
+	outputTokens: 0,
+	cacheReadTokens: 0,
+	cacheWriteTokens: 0,
+	calls: 0
+});
+/** Sum of two usages (a new object). */
+function addUsage(a, b) {
+	return {
+		inputTokens: a.inputTokens + b.inputTokens,
+		outputTokens: a.outputTokens + b.outputTokens,
+		cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+		cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+		calls: a.calls + b.calls
+	};
+}
+/**
+* Collects the usage of every API call of one triage or one review. `onUsage` is passed to
+* the client as `JsonRequest.onUsage`; `total()` is undefined when no call reported usage,
+* so a provider that reports none leaves the field out of the decision.
+*/
+var UsageCollector = class {
+	sum;
+	onUsage = (u) => {
+		this.sum = addUsage(this.sum ?? zeroUsage(), u);
+	};
+	total() {
+		return this.sum;
+	}
+};
+
 // src/adapters/previous-findings.ts
 /**
 * What a re-review knows about its own earlier review: the findings, and what became of
@@ -81342,6 +81418,11 @@ async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclud
 	if (!client) return fallback("triage not configured");
 	const system = buildTriageSystemPrompt(guidance);
 	const { user, withheld } = buildTriagePrompt(ctx, rule, maxPatchChars, exclude);
+	const usage = new UsageCollector();
+	const usageInfo = () => {
+		const total = usage.total();
+		return total ? { usage: total } : {};
+	};
 	const withheldInfo = withheld > 0 ? { withheldFiles: withheld } : {};
 	const inputHash = `sha256:${createHash("sha256").update(system).update(user).digest("hex")}`;
 	try {
@@ -81350,13 +81431,15 @@ async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclud
 			user,
 			schema: triageOutputSchema,
 			schemaName: "triage",
-			maxTokens: 2048
+			maxTokens: 2048,
+			onUsage: usage.onUsage
 		});
 		const level = out.proposed_level.trim().toUpperCase();
 		if (!isLevel(level)) return fallback(`invalid level "${out.proposed_level}"`, {
 			model: client.model,
 			inputHash,
-			...withheldInfo
+			...withheldInfo,
+			...usageInfo()
 		});
 		return {
 			ok: true,
@@ -81366,13 +81449,15 @@ async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclud
 			...out.requires_maintainer === true ? { requiresMaintainer: true } : {},
 			model: client.model,
 			inputHash,
-			...withheldInfo
+			...withheldInfo,
+			...usageInfo()
 		};
 	} catch (e) {
 		return fallback(e.message.slice(0, 300), {
 			model: client.model,
 			inputHash,
-			...withheldInfo
+			...withheldInfo,
+			...usageInfo()
 		});
 	}
 }
@@ -81628,6 +81713,11 @@ var SelfReviewer = class {
 			...contextOmitted ? ["some full-file context omitted"] : [],
 			...withheldPaths.length > 0 ? [`${withheldPaths.length} file(s) withheld from model input`] : []
 		];
+		const usage = new UsageCollector();
+		const usageInfo = () => {
+			const total = usage.total();
+			return total ? { usage: total } : {};
+		};
 		try {
 			const repoTools = this.repositoryTools(run);
 			const previous = await this.previousFindings(run);
@@ -81639,7 +81729,8 @@ var SelfReviewer = class {
 				}),
 				user,
 				schema: reviewOutputSchema,
-				schemaName: "review"
+				schemaName: "review",
+				onUsage: usage.onUsage
 			};
 			const out = repoTools && this.client.generateJsonWithTools ? await this.client.generateJsonWithTools(request, repoTools.tools, repoTools.handlers, { maxTurns: repoTools.maxCalls + TURNS_TO_CONCLUDE }) : await this.client.generateJson(request);
 			const reported = out.findings.slice(0, 50).map((f) => ({
@@ -81679,14 +81770,16 @@ var SelfReviewer = class {
 				verdict,
 				...reason ? { verdictReason: reason } : {},
 				...sev ? { maxSeverity: sev } : {},
-				...notes.length > 0 ? { note: notes.join("; ") } : {}
+				...notes.length > 0 ? { note: notes.join("; ") } : {},
+				...usageInfo()
 			};
 		} catch (e) {
 			run.log(`self review ${this.id} failed: ${e.message}`);
 			return {
 				state: "unavailable",
 				triggeredAt: startedAt,
-				note: e.message.slice(0, 200)
+				note: e.message.slice(0, 200),
+				...usageInfo()
 			};
 		}
 	}

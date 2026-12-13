@@ -3,6 +3,7 @@ import * as v from "valibot";
 import { matchesAny, pathsOf } from "../core/glob.js";
 import { isLevel, LEVELS, type Level } from "../core/levels.js";
 import type { ChangedFile, PullRequestContext, RuleResult, TriageResult } from "../core/types.js";
+import { UsageCollector } from "../core/usage.js";
 import type { LlmClient } from "../llm/client.js";
 
 // Kept free of numeric bounds and enums so every provider's structured-output mode accepts
@@ -156,6 +157,12 @@ export async function runTriage(
 
   const system = buildTriageSystemPrompt(guidance);
   const { user, withheld } = buildTriagePrompt(ctx, rule, maxPatchChars, exclude);
+  const usage = new UsageCollector();
+  // Read lazily: the total exists only after the call, and only when the provider reported it.
+  const usageInfo = (): Partial<TriageResult> => {
+    const total = usage.total();
+    return total ? { usage: total } : {};
+  };
   const withheldInfo = withheld > 0 ? { withheldFiles: withheld } : {};
   const inputHash = `sha256:${createHash("sha256").update(system).update(user).digest("hex")}`;
   try {
@@ -165,6 +172,7 @@ export async function runTriage(
       schema: triageOutputSchema,
       schemaName: "triage",
       maxTokens: 2048,
+      onUsage: usage.onUsage,
     });
     const level = out.proposed_level.trim().toUpperCase();
     if (!isLevel(level)) {
@@ -172,6 +180,7 @@ export async function runTriage(
         model: client.model,
         inputHash,
         ...withheldInfo,
+        ...usageInfo(),
       });
     }
     return {
@@ -183,12 +192,14 @@ export async function runTriage(
       model: client.model,
       inputHash,
       ...withheldInfo,
+      ...usageInfo(),
     };
   } catch (e) {
     return fallback((e as Error).message.slice(0, 300), {
       model: client.model,
       inputHash,
       ...withheldInfo,
+      ...usageInfo(),
     });
   }
 }

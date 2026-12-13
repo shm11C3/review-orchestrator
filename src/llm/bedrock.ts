@@ -65,7 +65,10 @@ export class BedrockClient implements LlmClient {
   generateJson<T>(req: JsonRequest<T>): Promise<T> {
     return generateWithMessages(
       this.client.messages,
-      { model: this.model, effort: this.effort, provider: "Amazon Bedrock" },
+      // promptCache is off: nothing in the installed @anthropic-ai/bedrock-sdk (types, README,
+      // changelog) says the Mantle endpoint accepts the top-level `cache_control` parameter,
+      // and an unsupported field would fail every review. Enable it once confirmed.
+      { model: this.model, effort: this.effort, provider: "Amazon Bedrock", promptCache: false },
       req,
     );
   }
@@ -78,7 +81,10 @@ export class BedrockClient implements LlmClient {
   ): Promise<T> {
     return generateWithMessagesAndTools(
       this.client.messages,
-      { model: this.model, effort: this.effort, provider: "Amazon Bedrock" },
+      // promptCache is off: nothing in the installed @anthropic-ai/bedrock-sdk (types, README,
+      // changelog) says the Mantle endpoint accepts the top-level `cache_control` parameter,
+      // and an unsupported field would fail every review. Enable it once confirmed.
+      { model: this.model, effort: this.effort, provider: "Amazon Bedrock", promptCache: false },
       req,
       tools,
       handlers,

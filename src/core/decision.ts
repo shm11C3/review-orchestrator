@@ -1,5 +1,5 @@
 import { TRIAGE_MAINTAINER_NOTE } from "./maintainer.js";
-import type { Decision } from "./types.js";
+import type { Decision, TokenUsage } from "./types.js";
 
 const MARKER = "review-orchestrator:decision";
 const PATTERN = new RegExp(`<!-- ${MARKER}:([A-Za-z0-9+/=]+) -->`);
@@ -114,6 +114,25 @@ export function renderSummary(d: Decision): string {
     lines.push("");
     lines.push("</details>");
     lines.push("");
+  }
+  const usageRows: string[] = [];
+  const usageRow = (who: string, u: TokenUsage) =>
+    usageRows.push(
+      `| ${esc(who)} | ${u.calls} | ${u.inputTokens} | ${u.cacheReadTokens} | ${u.cacheWriteTokens} | ${u.outputTokens} |`,
+    );
+  if (d.triage.usage) usageRow("triage", d.triage.usage);
+  for (const s of d.steps) if (s.usage) usageRow(`${s.reviewer} (${s.role})`, s.usage);
+  if (usageRows.length > 0) {
+    lines.push(
+      "<details><summary>Token usage</summary>",
+      "",
+      "| Who | Calls | Input | Cache read | Cache write | Output |",
+      "|---|---|---|---|---|---|",
+      ...usageRows,
+      "",
+      "</details>",
+      "",
+    );
   }
   if (d.policyDrift) {
     const p = d.policyDrift;

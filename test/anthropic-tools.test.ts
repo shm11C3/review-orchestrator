@@ -8,7 +8,7 @@ type Params = Parameters<Anthropic["messages"]["create"]>[0];
 
 const schema = v.object({ answer: v.string() });
 const req = { system: "sys", user: "go", schema, schemaName: "x" };
-const opts = { model: "m", effort: "high" as const, provider: "Anthropic" };
+const opts = { model: "m", effort: "high" as const, provider: "Anthropic", promptCache: true };
 
 const toolUse = (id: string, name: string, input: unknown) => ({
   stop_reason: "tool_use",

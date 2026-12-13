@@ -438,15 +438,15 @@ describe("reviewer agreement with a sample step", () => {
   });
 });
 
-describe("review fixes for sampled cascade steps", () => {
-  const cascade = (sampled: string) =>
-    ({
-      type: "cascade",
-      reviewers: ["a", "b", "c"],
-      escalate_on: { min_severity: "high" },
-      sample: { reviewers: [sampled], rate: 1 },
-    }) as unknown as Parameters<typeof advance>[1];
+const cascadeWithSample = (sampled: string) =>
+  ({
+    type: "cascade",
+    reviewers: ["a", "b", "c"],
+    escalate_on: { min_severity: "high" },
+    sample: { reviewers: [sampled], rate: 1 },
+  }) as unknown as Parameters<typeof advance>[1];
 
+describe("review fixes for sampled cascade steps", () => {
   // Protects: copying a finished sample result into a cascade step keeps the chain moving, so
   // the next cascade reviewer starts in the same round instead of waiting for another event.
   it("starts the next cascade reviewer after copying a completed sample with a high finding", () => {
@@ -456,7 +456,7 @@ describe("review fixes for sampled cascade steps", () => {
       { reviewer: "c", role: "cascade", state: "planned" },
       { reviewer: "b", role: "sample", state: "completed", findingsCount: 1, maxSeverity: "high" },
     ];
-    const r = advance(steps, cascade("b"));
+    const r = advance(steps, cascadeWithSample("b"));
     expect(r.steps[1]).toMatchObject({ state: "completed", viaSample: true });
     expect(r.toTrigger).toEqual([2]);
   });

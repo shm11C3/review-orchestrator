@@ -107,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # An empty name means no environment: the same as the widely used form
-    # `environment: ${{ cond && 'name' || '' }}`. Not yet verified by a real run here.
+    # `environment: ${{ cond && 'name' || '' }}` (verified by this repository's smoke test).
     environment: ${{ inputs.environment }}
     concurrency:
       # One run per PR; a new push cancels the waiting run (this is also the debounce).
@@ -188,7 +188,10 @@ jobs:
       issues: write
     concurrency:
       group: review-orchestrator-reevaluate-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: true
+      # Queue, do not cancel: a cancelled run stays on the pull request as a failed check.
+      # Each run reads the current state, so a queued run still catches everything; GitHub
+      # keeps one waiting run per group, so only a third event in quick succession cancels.
+      cancel-in-progress: false
     steps:
       - name: Check out review-orchestrator itself (never the pull request)
         uses: actions/checkout@v7.0.1

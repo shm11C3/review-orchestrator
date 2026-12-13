@@ -78,6 +78,8 @@ sequenceDiagram
     EN->>GH: 既存のreview-gateの判断
     alt 同じheadとポリシーの判断がある
         EN->>EN: 判断を再利用
+    else 以前のheadに、変更が同じで同じポリシーの判断がある（rebase）
+        EN->>EN: 完了したレビューを引き継ぐ
     else ない
         EN->>EN: パスのルール → rule level
         EN->>LLM: トリアージ（提案レベル）

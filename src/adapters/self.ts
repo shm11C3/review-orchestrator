@@ -160,6 +160,10 @@ const MAX_LISTED_WITHHELD = 20;
 
 export const SELF_REVIEW_MARKER = "review-orchestrator:self-review";
 
+/** Footer of a self review with inline comments: the reaction convention `report` reads. */
+export const FEEDBACK_FOOTER =
+  "React 👍 if a finding was useful, 👎 if it was wrong — review-orchestrator measures reviewer precision from this.";
+
 function toSeverity(s: string): Severity {
   const normalised = s.trim().toLowerCase();
   return (SEVERITIES as readonly string[]).includes(normalised)
@@ -233,6 +237,7 @@ export function renderSelfReview(
       `_Not reviewed: ${withheldPaths.length} file(s) withheld from model input by policy: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}._`,
     );
   }
+  if (inlineCount > 0) lines.push("", FEEDBACK_FOOTER);
   return lines.join("\n");
 }
 
@@ -241,6 +246,14 @@ export function selfReviewSha(body: string, reviewer: string): string | null {
   const prefix = `<!-- ${SELF_REVIEW_MARKER}:${reviewer}:`;
   if (!body.startsWith(prefix)) return null;
   const m = /^([0-9a-f]{7,64}) -->/i.exec(body.slice(prefix.length));
+  return m?.[1] ?? null;
+}
+
+/** The reviewer a self review body (or its superseded stub) belongs to, or null. */
+export function selfReviewReviewer(body: string): string | null {
+  const prefix = `<!-- ${SELF_REVIEW_MARKER}:`;
+  if (!body.startsWith(prefix)) return null;
+  const m = /^(.+):[0-9a-f]{7,64} -->/i.exec(body.slice(prefix.length).split("\n")[0] ?? "");
   return m?.[1] ?? null;
 }
 

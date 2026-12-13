@@ -81,6 +81,27 @@ export interface ReviewLineComment {
   body: string;
 }
 
+/** One reaction on a pull request review comment. */
+export interface ReactionInfo {
+  userLogin: string;
+  /** "User", "Bot", ... as GitHub reports it. */
+  userType: string;
+  /** GitHub's reaction content: "+1", "-1", "heart", ... */
+  content: string;
+}
+
+/** A review thread, identified by the id of its first comment. */
+/** The resolved / outdated state of a thread, keyed by its first comment (for `report`). */
+export interface ReviewThreadState {
+  /** REST id of the thread's first comment (matches ReviewCommentRef.id). */
+  commentId: number;
+  isResolved: boolean;
+  /** The commented line changed in a later commit. */
+  isOutdated: boolean;
+  path: string;
+  line: number | null;
+}
+
 export interface CommentInfo {
   id?: number;
   /** GraphQL node id, needed to minimize the comment. */
@@ -146,12 +167,21 @@ export interface GitHubPort {
   updateReviewBody(r: RepoRef, number: number, reviewId: number, body: string): Promise<void>;
   /** Collapses a comment (issue comment or review comment) as outdated, by GraphQL node id. */
   minimizeOutdated(nodeId: string): Promise<void>;
+  /** Reactions on a pull request review comment (read-only; REST). */
+  listReviewCommentReactions(r: RepoRef, commentId: number): Promise<ReactionInfo[]>;
+  /** Resolved / outdated state of every review thread of a pull request (read-only; GraphQL). */
+  listReviewThreadStates(r: RepoRef, number: number): Promise<ReviewThreadState[]>;
   countReviewComments(r: RepoRef, number: number, reviewId: number): Promise<number>;
   listIssueComments(r: RepoRef, number: number, since?: string): Promise<CommentInfo[]>;
   createIssueComment(r: RepoRef, number: number, body: string): Promise<void>;
   addLabels(r: RepoRef, number: number, labels: string[]): Promise<void>;
   removeLabel(r: RepoRef, number: number, label: string): Promise<void>;
   findCheckRun(r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null>;
+  /**
+   * Head commits the pull request had before its current one, newest first: heads replaced
+   * by a force push (a rebase) and earlier commits of the branch. At most `limit`.
+   */
+  listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]>;
   writeCheckRun(r: RepoRef, run: CheckRunWrite): Promise<number>;
   /** Number of pull requests matching a search query. */
   countPulls(query: string): Promise<number>;

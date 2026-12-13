@@ -108,6 +108,11 @@ export interface GitHubPort {
   addLabels(r: RepoRef, number: number, labels: string[]): Promise<void>;
   removeLabel(r: RepoRef, number: number, label: string): Promise<void>;
   findCheckRun(r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null>;
+  /**
+   * Head commits the pull request had before its current one, newest first: heads replaced
+   * by a force push (a rebase) and earlier commits of the branch. At most `limit`.
+   */
+  listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]>;
   writeCheckRun(r: RepoRef, run: CheckRunWrite): Promise<number>;
   /** Number of pull requests matching a search query. */
   countPulls(query: string): Promise<number>;

@@ -178,6 +178,11 @@ export class FakeGitHub implements GitHubPort {
     const run = this.checkRuns.toReversed().find((c) => c.headSha === headSha && c.name === name);
     return run ? { id: run.id, summary: run.summary } : null;
   }
+  /** Earlier head commits per pull request, newest first (rebased away or older commits). */
+  earlierHeads = new Map<number, string[]>();
+  async listEarlierHeads(_r: RepoRef, number: number, limit: number) {
+    return (this.earlierHeads.get(number) ?? []).slice(0, limit + 1);
+  }
   async writeCheckRun(_r: RepoRef, run: CheckRunWrite) {
     if (run.id) {
       const i = this.checkRuns.findIndex((c) => c.id === run.id);

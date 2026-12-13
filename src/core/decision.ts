@@ -47,6 +47,12 @@ export function renderSummary(d: Decision): string {
     );
     lines.push("");
   }
+  if (d.carriedFrom) {
+    lines.push(
+      `> The change is unchanged since \`${d.carriedFrom.slice(0, 7)}\` (for example after a rebase), so its completed reviews carry over and were not run again.`,
+      "",
+    );
+  }
   lines.push("| | |");
   lines.push("|---|---|");
   lines.push(`| Base commit | \`${d.baseSha.slice(0, 7)}\` |`);

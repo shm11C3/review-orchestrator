@@ -196,6 +196,13 @@ export interface Decision {
   headSha: string;
   baseSha: string;
   policyHash: string;
+  /**
+   * Content key of the pull request's change (see `patchKey`); absent when it cannot be
+   * keyed. A new head with the same key and policy reuses this decision's completed reviews.
+   */
+  patchKey?: string;
+  /** Head commit whose completed reviews this decision carries over (same patch, rebased). */
+  carriedFrom?: string;
   /** "builtin" when the repository had no policy file. */
   policySource?: "file" | "builtin";
   /**

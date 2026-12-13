@@ -205,6 +205,46 @@ export class OctokitPort implements GitHubPort {
     return run ? { id: run.id, summary: run.output.summary ?? null } : null;
   }
 
+  async listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]> {
+    const { data } = await this.octokit.request("POST /graphql", {
+      query: `query($owner: String!, $name: String!, $number: Int!, $n: Int!) {
+        repository(owner: $owner, name: $name) {
+          pullRequest(number: $number) {
+            timelineItems(last: $n, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+              nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } }
+            }
+            commits(last: $n) { nodes { commit { oid } } }
+          }
+        }
+      }`,
+      variables: { owner: r.owner, name: r.repo, number, n: limit + 1 },
+    });
+    const body = data as {
+      errors?: { message: string }[];
+      data?: {
+        repository?: {
+          pullRequest?: {
+            timelineItems?: { nodes?: ({ beforeCommit?: { oid?: string } | null } | null)[] };
+            commits?: { nodes?: ({ commit?: { oid?: string } } | null)[] };
+          } | null;
+        } | null;
+      };
+    };
+    if (body.errors && body.errors.length > 0) {
+      throw new Error(body.errors.map((e) => e.message).join("; "));
+    }
+    const pr = body.data?.repository?.pullRequest;
+    const forced = (pr?.timelineItems?.nodes ?? []).map((n) => n?.beforeCommit?.oid);
+    const commits = (pr?.commits?.nodes ?? []).map((n) => n?.commit?.oid);
+    // Both lists are oldest first; the newest earlier head is the most likely match. The
+    // branch's own last commit is the current head, which the caller already has.
+    const out: string[] = [];
+    for (const oid of [...forced.toReversed(), ...commits.toReversed()]) {
+      if (oid && !out.includes(oid)) out.push(oid);
+    }
+    return out.slice(0, limit + 1);
+  }
+
   async writeCheckRun(r: RepoRef, run: CheckRunWrite): Promise<number> {
     const summary =
       run.summary.length > MAX_SUMMARY ? `${run.summary.slice(0, MAX_SUMMARY)}\n…` : run.summary;

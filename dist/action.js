@@ -93390,6 +93390,8 @@ ${extra.join("\n\n")}
 const MAX_CONTEXT_FILES = 50;
 const MAX_LISTED_WITHHELD = 20;
 const SELF_REVIEW_MARKER = "review-orchestrator:self-review";
+/** Footer of a self review with inline comments: the reaction convention `report` reads. */
+const FEEDBACK_FOOTER = "React 👍 if a finding was useful, 👎 if it was wrong — review-orchestrator measures reviewer precision from this.";
 function toSeverity(s) {
 	const normalised = s.trim().toLowerCase();
 	return SEVERITIES.includes(normalised) ? normalised : "medium";
@@ -93427,6 +93429,7 @@ function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = 
 		const more = withheldPaths.length - shown.length;
 		lines.push("", `_Not reviewed: ${withheldPaths.length} file(s) withheld from model input by policy: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}._`);
 	}
+	if (inlineCount > 0) lines.push("", FEEDBACK_FOOTER);
 	return lines.join("\n");
 }
 /** The sha an earlier self review of `reviewer` was made for, or null when `body` is not one. */
@@ -105039,6 +105042,64 @@ var OctokitPort = class {
 		});
 		const errors = data.errors;
 		if (errors && errors.length > 0) throw new Error(errors.map((e) => e.message).join("; "));
+	}
+	async listReviewCommentReactions(r, commentId) {
+		return (await this.octokit.paginate(this.octokit.reactions.listForPullRequestReviewComment, {
+			...r,
+			comment_id: commentId,
+			per_page: 100
+		})).map((x) => ({
+			userLogin: x.user?.login ?? "ghost",
+			userType: x.user?.type ?? "User",
+			content: x.content
+		}));
+	}
+	async listReviewThreads(r, number) {
+		const out = [];
+		let after = null;
+		for (;;) {
+			const res = await this.octokit.request("POST /graphql", {
+				query: `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              reviewThreads(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  isResolved
+                  isOutdated
+                  path
+                  line
+                  comments(first: 1) { nodes { databaseId } }
+                }
+              }
+            }
+          }
+        }`,
+				variables: {
+					owner: r.owner,
+					repo: r.repo,
+					number,
+					after
+				}
+			});
+			const errors = res.data.errors;
+			if (errors && errors.length > 0) throw new Error(errors.map((e) => e.message).join("; "));
+			const threads = res.data.data?.repository?.pullRequest?.reviewThreads;
+			if (!threads) return out;
+			for (const t of threads.nodes) {
+				const id = t.comments.nodes[0]?.databaseId;
+				if (id === void 0 || id === null) continue;
+				out.push({
+					commentId: id,
+					isResolved: t.isResolved,
+					isOutdated: t.isOutdated,
+					path: t.path,
+					line: t.line
+				});
+			}
+			if (!threads.pageInfo.hasNextPage) return out;
+			after = threads.pageInfo.endCursor;
+		}
 	}
 	async countReviewComments(r, number, reviewId) {
 		return (await this.octokit.paginate(this.octokit.pulls.listCommentsForReview, {

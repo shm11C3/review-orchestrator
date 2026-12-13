@@ -1,4 +1,5 @@
 import type { Policy } from "../policy/schema.js";
+import type { FindingFeedback } from "./feedback.js";
 import { LEVELS, type Level } from "./levels.js";
 import { buildQuality, type QualityReport, renderQuality } from "./reviewer-quality.js";
 import type { Decision, Stage } from "./types.js";
@@ -8,6 +9,8 @@ export interface DecisionRecord {
   decision: Decision;
   labels: string[];
   merged?: boolean;
+  /** Inline findings of the self reviewers with their labels; absent in older files. */
+  feedback?: FindingFeedback[];
   source: "check_run" | "replay";
 }
 

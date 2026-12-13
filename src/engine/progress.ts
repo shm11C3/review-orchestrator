@@ -1,5 +1,6 @@
 import { evaluateHumanApproval } from "../adapters/human.js";
 import type { ReviewerAdapter, RunContext } from "../adapters/types.js";
+import { maintainerRequirement, TRIAGE_MAINTAINER_REASON } from "../core/maintainer.js";
 import {
   advance,
   blockingFinding,
@@ -95,10 +96,8 @@ export async function progress(
   const methods = run.policy.approval.human;
   const atMerge = methods.includes("merge");
   const blockReason = blockingFinding(strategy, steps, atMerge);
-  const humanRequired =
-    decision.rule.requireHuman ||
-    Boolean("require_human" in strategy && strategy.require_human) ||
-    blockReason !== undefined;
+  const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage);
+  const humanRequired = requirement.required || blockReason !== undefined;
   // `merge` alone has nothing to look up; combined with other methods an explicit approval
   // still counts (and then no longer waits for the merge).
   const lookUp = humanRequired && methods.some((m) => m !== "merge");
@@ -129,6 +128,11 @@ export async function progress(
   });
   if (run.ctx.draft) {
     gate.reasons.unshift("draft pull request: reviewers are not started until it is ready");
+  }
+  // Say why a maintainer is needed when only triage asked for it; rules and strategies are
+  // already visible in the policy.
+  if (requirement.byTriage && blockReason === undefined && !human.approved) {
+    gate.reasons.push(TRIAGE_MAINTAINER_REASON);
   }
 
   return {

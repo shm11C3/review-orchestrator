@@ -1,3 +1,4 @@
+import { TRIAGE_MAINTAINER_NOTE } from "./maintainer.js";
 import type { Decision } from "./types.js";
 
 const MARKER = "review-orchestrator:decision";
@@ -62,7 +63,7 @@ export function renderSummary(d: Decision): string {
   lines.push(
     `| Triage | ${
       d.triage.ok
-        ? d.triage.proposedLevel
+        ? `${d.triage.proposedLevel}${d.triage.requiresMaintainer ? " (asks for a maintainer)" : ""}`
         : `unavailable (${esc(d.triage.error ?? "not configured")})`
     } |`,
   );
@@ -91,6 +92,9 @@ export function renderSummary(d: Decision): string {
       );
     }
     lines.push("");
+  }
+  if (d.triage.ok && d.triage.requiresMaintainer) {
+    lines.push(`${TRIAGE_MAINTAINER_NOTE} The reasons below are the model's.`, "");
   }
   if (d.triage.ok && d.triage.reasons.length) {
     lines.push("<details><summary>Triage reasons (model output)</summary>");

@@ -15,6 +15,7 @@ describe("runTriage", () => {
         proposed_level: "l1",
         reasons: ["lockfile"],
         confidence: 1.7,
+        requires_maintainer: false,
       },
     });
     const t = await runTriage(llm, ctx, rule, 10_000);
@@ -27,7 +28,7 @@ describe("runTriage", () => {
 
   it("falls back to the rule level on an invalid level", async () => {
     const llm = new FakeLlm({
-      triage: { proposed_level: "L9", reasons: [], confidence: 0 },
+      triage: { proposed_level: "L9", reasons: [], confidence: 0, requires_maintainer: false },
     });
     const t = await runTriage(llm, ctx, rule, 10_000);
     expect(t).toMatchObject({ ok: false, proposedLevel: "L2" });

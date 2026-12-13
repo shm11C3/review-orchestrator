@@ -1,6 +1,7 @@
 import { NO_COMMENT_APPROVAL_RULES } from "../adapters/human.js";
 import { checkTitle, renderSummary } from "../core/decision.js";
 import { LEVELS } from "../core/levels.js";
+import { maintainerRequirement } from "../core/maintainer.js";
 import { strategyFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { CheckRunAction, GitHubPort, RepoRef } from "../github/port.js";
@@ -50,7 +51,7 @@ export function botApprovalExclusion(decision: Decision, policy: Policy): string
   // then only carries that approval to branch protection, as before.
   const needsHuman =
     decision.gate.humanAtMerge === true ||
-    ((decision.rule.requireHuman || ("require_human" in strategy && strategy.require_human)) &&
+    (maintainerRequirement(policy, decision.rule, strategy, decision.triage).required &&
       !decision.gate.humanApproved);
   if (needsHuman && !policy.approval.bot_approves_require_human) return "needs a maintainer";
   return null;

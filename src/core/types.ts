@@ -90,6 +90,11 @@ export interface TriageResult {
   error?: string;
   /** Files whose content was withheld from the model by `model_input.exclude`. */
   withheldFiles?: number;
+  /**
+   * Triage judged that a maintainer must approve whatever the level. Only on ok results, and
+   * only acted on when `triage.require_human` is on.
+   */
+  requiresMaintainer?: boolean;
 }
 
 export type DowngradeReason =

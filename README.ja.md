@@ -92,6 +92,26 @@ triage:
 だけで、下げる判断を適用させることはできません。指示ファイルはベースブランチから読み、ポリシーの
 ハッシュに含めます。このファイルを変更するPRはL4として扱います。
 
+### 承認が必要な人はレベルとは別に決める
+
+レベルは、その変更にどれだけレビューが要るかを表します。レベルはリスクで決めても、設計判断の
+重さで決めても構いません。メンテナの承認が要るかどうかは別の設定で、ルール・戦略の
+`require_human`、またはトリアージで決めます。
+
+`triage.require_human: true` にすると、トリアージがメンテナを求められるようになります。LLMは、
+レベルにかかわらずメンテナの判断が要る変更（たとえば、パスのルールに当たらないファイルの
+unsafeコードやFFI）に `requires_maintainer` を返します。このフラグでメンテナを増やすことは
+できますが、ルールや戦略が求めるメンテナを外すことはありません。トリアージが失敗したときも
+立ちません。ほかの `require_human` と同じく、`adapter: human` のレビュアーが必要です。Check runには
+トリアージの理由と一緒に「Maintainer required by triage」と表示します。
+
+```yaml
+triage:
+  adapter: openai-compatible
+  # ...
+  require_human: true
+```
+
 ### `self` レビュアーに指針と文脈を与える
 
 LLMのレビュアーにも同じ `prompt`（`instructions`、`instructions_path`。`levels` はなし）を指定でき、

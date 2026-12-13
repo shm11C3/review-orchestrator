@@ -86,7 +86,7 @@ function engine(extra: string, llm: FakeLlm) {
 }
 const both = () =>
   new FakeLlm({
-    triage: { proposed_level: "L2", reasons: [], confidence: 0.5 },
+    triage: { proposed_level: "L2", reasons: [], confidence: 0.5, requires_maintainer: false },
     review: { summary: "ok", verdict: "approve", verdict_reason: "looks fine", findings: [] },
   });
 

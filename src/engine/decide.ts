@@ -82,12 +82,15 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
         policy.triage?.max_patch_chars ?? 60_000,
         {
           ...(policy.triage?.prompt?.levels ? { levels: policy.triage.prompt.levels } : {}),
+          requireHuman: policy.triage?.require_human === true,
           instructions: [policy.triage?.prompt?.instructions, opts.triageInstructions].filter(
             (t): t is string => Boolean(t),
           ),
         },
         policy.model_input.exclude,
       );
+  // The flag is the policy's to grant: without `triage.require_human` a stray answer is dropped.
+  if (!policy.triage?.require_human) delete triage.requiresMaintainer;
   if (opts.noLlm && policy.triage) triage.error = "triage skipped (--no-llm)";
 
   const checkers = runCheckers(ctx, policy);

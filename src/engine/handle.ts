@@ -2,7 +2,8 @@ import type { ButtonClick } from "../adapters/human.js";
 import { buildAdapters } from "../adapters/index.js";
 import type { ReviewerAdapter, RunContext } from "../adapters/types.js";
 import { extractDecision } from "../core/decision.js";
-import type { Decision } from "../core/types.js";
+import { patchKey } from "../core/patch-key.js";
+import type { Decision, ReviewStep } from "../core/types.js";
 import { collectContext } from "../github/context.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
@@ -84,6 +85,79 @@ export function hasLlmReviewWithoutVerdict(d: Decision, policy: LoadedPolicy["po
   );
 }
 
+/** Earlier heads looked at for a decision to reuse; each costs one check run lookup. */
+const MAX_EARLIER_HEADS = 5;
+
+/**
+ * A new head whose change is identical to an earlier head's (a rebase) takes over that
+ * decision's completed reviews. Steps that did not complete run normally. The gate is
+ * evaluated again for the new head, so approvals and the bot's review follow it.
+ */
+export function carryOver(
+  previous: Decision,
+  head: { headSha: string; baseSha: string },
+  at: string,
+): Decision {
+  const note = `unchanged since ${previous.headSha.slice(0, 7)}`;
+  const steps: ReviewStep[] = previous.steps.map((s) =>
+    s.state === "completed"
+      ? { ...s, note: [s.note, note].filter(Boolean).join("; ") }
+      : { reviewer: s.reviewer, role: s.role, state: "planned" },
+  );
+  const { merge: _merge, policyDrift: _drift, ...rest } = previous;
+  return {
+    ...rest,
+    headSha: head.headSha,
+    baseSha: head.baseSha,
+    carriedFrom: previous.headSha,
+    steps,
+    gate: {
+      conclusion: "pending",
+      enforcedConclusion: "pending",
+      reasons: ["not evaluated yet"],
+      humanRequired: false,
+      humanApproved: false,
+    },
+    missCandidate: false,
+    updatedAt: at,
+  };
+}
+
+/** The newest earlier head's decision that reviewed the same change under the same policy. */
+async function findCarryable(
+  gh: GitHubPort,
+  repo: RepoRef,
+  number: number,
+  headSha: string,
+  key: string,
+  loaded: LoadedPolicy,
+  log: (m: string) => void,
+): Promise<Decision | null> {
+  try {
+    const heads = (await gh.listEarlierHeads(repo, number, MAX_EARLIER_HEADS + 1))
+      .filter((h) => h !== headSha)
+      .slice(0, MAX_EARLIER_HEADS);
+    for (const h of heads) {
+      const d = extractDecision((await gh.findCheckRun(repo, h, CHECK_NAME))?.summary);
+      if (
+        d !== null &&
+        d.pr === number &&
+        d.headSha === h &&
+        d.patchKey === key &&
+        d.policyHash === loaded.hash &&
+        d.steps.some((s) => s.state === "completed") &&
+        !hasLlmReviewWithoutVerdict(d, loaded.policy)
+      ) {
+        return d;
+      }
+    }
+  } catch (e) {
+    // Reusing is an optimisation: when it fails the change is reviewed again.
+    log(`could not look for an earlier review of the same change: ${(e as Error).message}`);
+  }
+  return null;
+}
+
 /**
  * Handle a pull request event end to end. The policy always comes from the base commit,
  * so a pull request cannot change the rules it is judged by.
@@ -135,9 +209,17 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
     previous.policyHash === loaded.hash &&
     !hasLlmReviewWithoutVerdict(previous, loaded.policy);
 
+  const key = patchKey(ctx.files, ctx.filesTruncated);
+  const earlier =
+    !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== undefined
+      ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log)
+      : null;
+  const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
+
   const decision = reuse
     ? (previous as Decision)
-    : await decide({
+    : (carried ??
+      (await decide({
         gh,
         repo,
         ctx,
@@ -148,7 +230,7 @@ export async function handlePullRequest(opts: HandleOptions): Promise<HandleResu
         ...(opts.llmFactory ? { llmFactory: opts.llmFactory } : {}),
         now,
         log,
-      });
+      })));
 
   const run: RunContext = {
     gh,

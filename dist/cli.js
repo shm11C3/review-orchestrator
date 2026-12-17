@@ -86101,6 +86101,43 @@ async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
 	}
 	return null;
 }
+const MAX_ERROR_LENGTH = 500;
+async function startPlaceholder(gh, repo, headSha, log) {
+	try {
+		return await gh.writeCheckRun(repo, {
+			headSha,
+			name: CHECK_NAME,
+			status: "in_progress",
+			title: "Reviewing",
+			summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.`
+		});
+	} catch (e) {
+		log(`could not create the in-progress check: ${e.message}`);
+		return;
+	}
+}
+/**
+* Complete the placeholder as a failure (never neutral or success: those satisfy a required
+* check). Skipped when a decision was already published to it. Best effort.
+*/
+async function failPlaceholder(gh, repo, headSha, id, error, log) {
+	try {
+		const current = await gh.findCheckRun(repo, headSha, CHECK_NAME);
+		if (current?.id === id && extractDecision(current.summary) !== null) return;
+		const message = (error instanceof Error ? error.message : String(error)).slice(0, MAX_ERROR_LENGTH);
+		await gh.writeCheckRun(repo, {
+			id,
+			headSha,
+			name: CHECK_NAME,
+			status: "completed",
+			conclusion: "failure",
+			title: "Failed",
+			summary: `review-orchestrator failed before it could decide.\n\n\`\`\`\n${message}\n\`\`\`\n\nRe-run the workflow to review this commit again.`
+		});
+	} catch (e) {
+		log(`could not mark the in-progress check as failed: ${e.message}`);
+	}
+}
 async function handlePullRequest(opts) {
 	const log = opts.log ?? (() => {});
 	const now = opts.now ?? (() => /* @__PURE__ */ new Date());
@@ -86140,70 +86177,80 @@ async function handlePullRequest(opts) {
 		log(`skipped: ${skipped}`);
 		return { skipped };
 	}
-	const key = patchKey(ctx.files, ctx.filesTruncated);
-	const earlier = !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== void 0 ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log) : null;
-	const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
-	const decision = reuse ? previous : carried ?? await decide({
-		gh,
-		repo,
-		ctx,
-		loaded,
-		env: opts.env,
-		noLlm: opts.noLlm ?? false,
-		...triageInstructions !== void 0 ? { triageInstructions } : {},
-		...opts.llmFactory ? { llmFactory: opts.llmFactory } : {},
-		now,
-		log
-	});
-	const run = {
-		gh,
-		repo,
-		ctx,
-		policy: loaded.policy,
-		env: opts.env,
-		dryRun: opts.dryRun ?? false,
-		now,
-		debounce: opts.debounce ?? (async (seconds) => {
-			await (opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(seconds * 1e3);
-			return (await gh.getPull(repo, ctx.number)).headSha === ctx.headSha ? "ready" : "superseded";
-		}),
-		log,
-		...opts.botLogin ? { botLogin: opts.botLogin } : {},
-		clicks: opts.clicks ?? [],
-		buttonsAvailable: opts.buttonsAvailable ?? false
-	};
-	const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log, reviewerInstructions);
-	const needsCredentials = opts.existingOnly ? new Set(Object.entries(loaded.policy.reviewers).filter(([name, cfg]) => LLM_ADAPTERS.has(cfg.adapter) && !adapters.has(name)).map(([name]) => name)) : void 0;
-	const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters, needsCredentials);
-	const drift = opts.policyText === void 0 ? await newerDefaultBranchPolicy({
-		gh,
-		repo,
-		baseSha: ctx.baseSha,
-		policyPath,
-		usedHash: loaded.hash,
-		env: opts.env,
-		log
-	}) : void 0;
-	const updated = {
-		...rest,
-		policySource,
-		...drift ? { policyDrift: drift } : {}
-	};
-	if (opts.dryRun) return {
-		decision: updated,
-		reused: reuse
-	};
-	return {
-		decision: updated,
-		reused: reuse,
-		checkRunId: await publish(gh, repo, ctx, updated, {
-			...existing ? { existingCheckId: existing.id } : {},
+	const placeholderId = opts.dryRun || opts.existingOnly || reuse || existing ? void 0 : await startPlaceholder(gh, repo, ctx.headSha, log);
+	try {
+		return await decideAndPublish();
+	} catch (e) {
+		if (placeholderId !== void 0) await failPlaceholder(gh, repo, ctx.headSha, placeholderId, e, log);
+		throw e;
+	}
+	async function decideAndPublish() {
+		const key = patchKey(ctx.files, ctx.filesTruncated);
+		const earlier = !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== void 0 ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log) : null;
+		const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
+		const decision = reuse ? previous : carried ?? await decide({
+			gh,
+			repo,
+			ctx,
+			loaded,
+			env: opts.env,
+			noLlm: opts.noLlm ?? false,
+			...triageInstructions !== void 0 ? { triageInstructions } : {},
+			...opts.llmFactory ? { llmFactory: opts.llmFactory } : {},
+			now,
+			log
+		});
+		const run = {
+			gh,
+			repo,
+			ctx,
+			policy: loaded.policy,
+			env: opts.env,
+			dryRun: opts.dryRun ?? false,
+			now,
+			debounce: opts.debounce ?? (async (seconds) => {
+				await (opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(seconds * 1e3);
+				return (await gh.getPull(repo, ctx.number)).headSha === ctx.headSha ? "ready" : "superseded";
+			}),
+			log,
+			...opts.botLogin ? { botLogin: opts.botLogin } : {},
+			clicks: opts.clicks ?? [],
+			buttonsAvailable: opts.buttonsAvailable ?? false
+		};
+		const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log, reviewerInstructions);
+		const needsCredentials = opts.existingOnly ? new Set(Object.entries(loaded.policy.reviewers).filter(([name, cfg]) => LLM_ADAPTERS.has(cfg.adapter) && !adapters.has(name)).map(([name]) => name)) : void 0;
+		const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters, needsCredentials);
+		const drift = opts.policyText === void 0 ? await newerDefaultBranchPolicy({
+			gh,
+			repo,
+			baseSha: ctx.baseSha,
+			policyPath,
+			usedHash: loaded.hash,
+			env: opts.env,
+			log
+		}) : void 0;
+		const updated = {
+			...rest,
+			policySource,
+			...drift ? { policyDrift: drift } : {}
+		};
+		if (opts.dryRun) return {
+			decision: updated,
+			reused: reuse
+		};
+		const checkRunId = await publish(gh, repo, ctx, updated, {
+			...existing || placeholderId !== void 0 ? { existingCheckId: existing?.id ?? placeholderId } : {},
 			policy: loaded.policy,
 			...opts.botLogin ? { botLogin: opts.botLogin } : {},
 			buttonsAvailable: opts.buttonsAvailable ?? false,
 			log
-		})
-	};
+		});
+		return {
+			decision: updated,
+			reused: reuse,
+			checkRunId
+		};
+	}
 }
 
 // node_modules/universal-user-agent/index.js

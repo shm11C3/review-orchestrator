@@ -168,6 +168,62 @@ async function findCarryable(
   return null;
 }
 
+const MAX_ERROR_LENGTH = 500;
+
+async function startPlaceholder(
+  gh: GitHubPort,
+  repo: RepoRef,
+  headSha: string,
+  log: (m: string) => void,
+): Promise<number | undefined> {
+  try {
+    return await gh.writeCheckRun(repo, {
+      headSha,
+      name: CHECK_NAME,
+      status: "in_progress",
+      title: "Reviewing",
+      summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.`,
+    });
+  } catch (e) {
+    // The placeholder is informational: without it the check appears at the end, as before.
+    log(`could not create the in-progress check: ${(e as Error).message}`);
+    return undefined;
+  }
+}
+
+/**
+ * Complete the placeholder as a failure (never neutral or success: those satisfy a required
+ * check). Skipped when a decision was already published to it. Best effort.
+ */
+async function failPlaceholder(
+  gh: GitHubPort,
+  repo: RepoRef,
+  headSha: string,
+  id: number,
+  error: unknown,
+  log: (m: string) => void,
+): Promise<void> {
+  try {
+    const current = await gh.findCheckRun(repo, headSha, CHECK_NAME);
+    if (current?.id === id && extractDecision(current.summary) !== null) return;
+    const message = (error instanceof Error ? error.message : String(error)).slice(
+      0,
+      MAX_ERROR_LENGTH,
+    );
+    await gh.writeCheckRun(repo, {
+      id,
+      headSha,
+      name: CHECK_NAME,
+      status: "completed",
+      conclusion: "failure",
+      title: "Failed",
+      summary: `review-orchestrator failed before it could decide.\n\n\`\`\`\n${message}\n\`\`\`\n\nRe-run the workflow to review this commit again.`,
+    });
+  } catch (e) {
+    log(`could not mark the in-progress check as failed: ${(e as Error).message}`);
+  }
+}
+
 /**
  * Handle a pull request event end to end. The policy always comes from the base commit,
  * so a pull request cannot change the rules it is judged by.
@@ -235,88 +291,115 @@ export async function handlePullRequest(
     return { skipped };
   }
 
-  const key = patchKey(ctx.files, ctx.filesTruncated);
-  const earlier =
-    !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== undefined
-      ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log)
-      : null;
-  const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
+  // The required check would otherwise stay "Expected" until the end of a run that can
+  // take minutes. A placeholder has no embedded decision, so re-evaluation runs still skip.
+  // A check run that already exists (an earlier decision or another run's placeholder)
+  // is updated, never duplicated. A killed job (timeout) cannot complete it.
+  const placeholderId =
+    opts.dryRun || opts.existingOnly || reuse || existing
+      ? undefined
+      : await startPlaceholder(gh, repo, ctx.headSha, log);
+  try {
+    return await decideAndPublish();
+  } catch (e) {
+    if (placeholderId !== undefined) {
+      await failPlaceholder(gh, repo, ctx.headSha, placeholderId, e, log);
+    }
+    throw e;
+  }
 
-  const decision = reuse
-    ? (previous as Decision)
-    : (carried ??
-      (await decide({
-        gh,
-        repo,
-        ctx,
-        loaded,
-        env: opts.env,
-        noLlm: opts.noLlm ?? false,
-        ...(triageInstructions !== undefined ? { triageInstructions } : {}),
-        ...(opts.llmFactory ? { llmFactory: opts.llmFactory } : {}),
-        now,
-        log,
-      })));
+  async function decideAndPublish(): Promise<HandleResult> {
+    const key = patchKey(ctx.files, ctx.filesTruncated);
+    const earlier =
+      !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== undefined
+        ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log)
+        : null;
+    const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
 
-  const run: RunContext = {
-    gh,
-    repo,
-    ctx,
-    policy: loaded.policy,
-    env: opts.env,
-    dryRun: opts.dryRun ?? false,
-    now,
-    debounce:
-      opts.debounce ??
-      (async (seconds) => {
-        // In a GitHub Action: wait, then check whether a newer commit arrived. The
-        // workflow's concurrency group also cancels this run when one does.
-        const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-        await sleep(seconds * 1000);
-        const latest = await gh.getPull(repo, ctx.number);
-        return latest.headSha === ctx.headSha ? "ready" : "superseded";
-      }),
-    log,
-    ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
-    clicks: opts.clicks ?? [],
-    buttonsAvailable: opts.buttonsAvailable ?? false,
-  };
-  const adapters =
-    opts.adapters ??
-    buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? undefined, log, reviewerInstructions);
-  // A run without the credentials an LLM reviewer needs does not start it, and does not
-  // call it unavailable either: the run with credentials starts it.
-  const needsCredentials = opts.existingOnly
-    ? new Set(
-        Object.entries(loaded.policy.reviewers)
-          .filter(([name, cfg]) => LLM_ADAPTERS.has(cfg.adapter) && !adapters.has(name))
-          .map(([name]) => name),
-      )
-    : undefined;
-  const progressed = await progress(decision, run, adapters, needsCredentials);
-  // Recomputed on every run, never carried over from an earlier decision.
-  const { policyDrift: _stale, ...rest } = progressed;
-  const drift =
-    opts.policyText === undefined
-      ? await newerDefaultBranchPolicy({
+    const decision = reuse
+      ? (previous as Decision)
+      : (carried ??
+        (await decide({
           gh,
           repo,
-          baseSha: ctx.baseSha,
-          policyPath,
-          usedHash: loaded.hash,
+          ctx,
+          loaded,
           env: opts.env,
+          noLlm: opts.noLlm ?? false,
+          ...(triageInstructions !== undefined ? { triageInstructions } : {}),
+          ...(opts.llmFactory ? { llmFactory: opts.llmFactory } : {}),
+          now,
           log,
-        })
-      : undefined;
-  const updated = { ...rest, policySource, ...(drift ? { policyDrift: drift } : {}) } as Decision;
+        })));
 
-  if (opts.dryRun) return { decision: updated, reused: reuse };
-  const checkRunId = await publish(gh, repo, ctx, updated, {
-    ...(existing ? { existingCheckId: existing.id } : {}),
-    policy: loaded.policy,
-    ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
-    buttonsAvailable: opts.buttonsAvailable ?? false,
-    log,
-  });
-  return { decision: updated, reused: reuse, checkRunId };
+    const run: RunContext = {
+      gh,
+      repo,
+      ctx,
+      policy: loaded.policy,
+      env: opts.env,
+      dryRun: opts.dryRun ?? false,
+      now,
+      debounce:
+        opts.debounce ??
+        (async (seconds) => {
+          // In a GitHub Action: wait, then check whether a newer commit arrived. The
+          // workflow's concurrency group also cancels this run when one does.
+          const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+          await sleep(seconds * 1000);
+          const latest = await gh.getPull(repo, ctx.number);
+          return latest.headSha === ctx.headSha ? "ready" : "superseded";
+        }),
+      log,
+      ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
+      clicks: opts.clicks ?? [],
+      buttonsAvailable: opts.buttonsAvailable ?? false,
+    };
+    const adapters =
+      opts.adapters ??
+      buildAdapters(
+        loaded.policy,
+        opts.env,
+        opts.llmFactory ?? undefined,
+        log,
+        reviewerInstructions,
+      );
+    // A run without the credentials an LLM reviewer needs does not start it, and does not
+    // call it unavailable either: the run with credentials starts it.
+    const needsCredentials = opts.existingOnly
+      ? new Set(
+          Object.entries(loaded.policy.reviewers)
+            .filter(([name, cfg]) => LLM_ADAPTERS.has(cfg.adapter) && !adapters.has(name))
+            .map(([name]) => name),
+        )
+      : undefined;
+    const progressed = await progress(decision, run, adapters, needsCredentials);
+    // Recomputed on every run, never carried over from an earlier decision.
+    const { policyDrift: _stale, ...rest } = progressed;
+    const drift =
+      opts.policyText === undefined
+        ? await newerDefaultBranchPolicy({
+            gh,
+            repo,
+            baseSha: ctx.baseSha,
+            policyPath,
+            usedHash: loaded.hash,
+            env: opts.env,
+            log,
+          })
+        : undefined;
+    const updated = { ...rest, policySource, ...(drift ? { policyDrift: drift } : {}) } as Decision;
+
+    if (opts.dryRun) return { decision: updated, reused: reuse };
+    const checkRunId = await publish(gh, repo, ctx, updated, {
+      ...(existing || placeholderId !== undefined
+        ? { existingCheckId: existing?.id ?? (placeholderId as number) }
+        : {}),
+      policy: loaded.policy,
+      ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
+      buttonsAvailable: opts.buttonsAvailable ?? false,
+      log,
+    });
+    return { decision: updated, reused: reuse, checkRunId };
+  }
 }

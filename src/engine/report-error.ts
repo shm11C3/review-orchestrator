@@ -1,7 +1,7 @@
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import { PolicyError } from "../policy/load.js";
 import { NoPolicyError } from "./handle.js";
-import { CHECK_NAME } from "./publish.js";
+import { CHECK_NAME, POLICY_ERROR_STATUS, writeGate } from "./gate-write.js";
 
 export function isPolicyProblem(e: unknown): e is Error {
   return e instanceof NoPolicyError || e instanceof PolicyError;
@@ -13,14 +13,21 @@ export async function reportPolicyError(
   repo: RepoRef,
   number: number,
   e: Error,
+  log: (m: string) => void = () => {},
 ): Promise<void> {
   const pull = await gh.getPull(repo, number);
-  await gh.writeCheckRun(repo, {
-    headSha: pull.headSha,
-    name: CHECK_NAME,
-    status: "completed",
-    conclusion: "action_required",
-    title: "Policy error",
-    summary: `The review orchestrator could not load its policy.\n\n\`\`\`\n${e.message}\n\`\`\``,
-  });
+  await writeGate(
+    gh,
+    repo,
+    {
+      headSha: pull.headSha,
+      name: CHECK_NAME,
+      status: "completed",
+      conclusion: "action_required",
+      title: "Policy error",
+      summary: `The review orchestrator could not load its policy.\n\n\`\`\`\n${e.message}\n\`\`\`\``,
+    },
+    POLICY_ERROR_STATUS,
+    log,
+  );
 }

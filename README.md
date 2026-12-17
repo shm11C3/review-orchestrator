@@ -285,6 +285,7 @@ jobs:
       pull-requests: write
       checks: write
       issues: write
+      statuses: write
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -308,9 +309,9 @@ action directly (below).
 | `timeout-minutes`             | `15`                  | Timeout of each job.                                                                                                                                                                                                                                                            |
 
 **What the caller grants.** `permissions` on the `review` job: at least `contents: read`,
-`pull-requests: write`, `checks: write` and `issues: write`, plus `id-token: write` with
-`environment`. A called workflow cannot raise them. Reviews and comments run in a second
-job that declares exactly those four permissions, so it never gets an OIDC token, and it
+`pull-requests: write`, `checks: write`, `issues: write` and `statuses: write`, plus
+`id-token: write` with `environment`. A called workflow cannot raise them. Reviews and
+comments run in a second job that declares exactly those five permissions, so it never gets an OIDC token, and it
 has no environment and no LLM credential.
 
 **Secrets and variables passed to the action.** Pass only the secrets your policy needs,
@@ -423,6 +424,16 @@ requirement is met (`approval.bot`). See [docs/self-hosting.md](docs/self-hostin
 In `mode: shadow` the check is always neutral and CodeRabbit keeps its own auto review;
 the orchestrator only observes it. Switch to `mode: enforce`, disable CodeRabbit's auto
 review, and make `review-gate` a required check once `report` supports it.
+
+The gate is published twice: as the `review-gate` check run (with the decision log) and as
+a commit status with the same context name, written together on every update. Require
+`review-gate` in your branch rule or ruleset: a rule matches a required check by name, and
+a check run made with the workflow token can land in a check suite the rule does not look
+at (a cancelled run's, or another workflow's), so the merge box says `Required status
+check "review-gate" is expected` although the check passed. A commit status belongs to no
+suite, so the rule always sees it. The workflow needs `statuses: write` for this; without
+it the run logs a warning and continues, and the check run is still written. A dry run
+writes neither.
 Before each request the orchestrator leaves a short comment (no mention) for the commit; it
 counts them to enforce `max_per_head` and to keep concurrent runs from requesting the same
 review twice. With `trigger: comment` the `@coderabbitai review` comment follows it.

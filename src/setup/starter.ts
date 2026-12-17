@@ -318,7 +318,13 @@ export function requiredEnv(o: Pick<StarterOptions, "triage" | "self" | "anthrop
   };
 }
 
-const PERMISSIONS = ["contents: read", "pull-requests: write", "checks: write", "issues: write"];
+const PERMISSIONS = [
+  "contents: read",
+  "pull-requests: write",
+  "checks: write",
+  "issues: write",
+  "statuses: write",
+];
 
 /** The full two-job workflow (`init --workflow standalone`), for setups that call the action directly. */
 export function renderWorkflow(

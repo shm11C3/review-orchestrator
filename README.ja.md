@@ -261,6 +261,7 @@ jobs:
       pull-requests: write
       checks: write
       issues: write
+      statuses: write
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -284,8 +285,8 @@ GitHub.com が必要です（GitHub Enterprise Server にはまだありませ�
 | `timeout-minutes`             | `15`                  | 各ジョブのタイムアウト。                                                                                                                                                                                                                                                 |
 
 **呼び出し側が付与するもの。** `review` ジョブの `permissions` に、少なくとも `contents: read`、
-`pull-requests: write`、`checks: write`、`issues: write`、`environment` を使うなら `id-token: write` も。
-呼び出されたワークフローは権限を増やせません。レビューとコメントは、この4つだけを宣言した別のジョブで動くため
+`pull-requests: write`、`checks: write`、`issues: write`、`statuses: write`、`environment` を使うなら `id-token: write` も。
+呼び出されたワークフローは権限を増やせません。レビューとコメントは、この5つだけを宣言した別のジョブで動くため
 OIDCトークンを受け取らず、環境もLLMの認証情報もありません。
 
 **Actionに渡るSecretsとVariables。** ポリシーが必要とするSecretsだけを、`secrets:` の下に名前で渡します
@@ -392,6 +393,8 @@ PRを承認することもできます（`approval.bot`）。手順は [docs/sel
 `mode: shadow` の間はチェックが常に neutral で、CodeRabbitは自身の自動レビューを続けます。
 オーケストレーターはそれを観測するだけです。`report` の結果で裏付けが取れたら、`mode: enforce`
 に切り替え、CodeRabbitの自動レビューを無効にし、`review-gate` を必須チェックにします。
+
+ゲートは2つの形で公開されます。判断ログ付きの `review-gate` チェックランと、同じコンテキスト名のコミットステータスです。更新のたびに同時に書きます。ブランチルールやルールセットでは `review-gate` を必須にしてください。ルールは名前で必須チェックを探しますが、ワークフローのトークンで作ったチェックランは、ルールが見ないチェックスイート（キャンセルされた実行のものや別のワークフローのもの）に入ることがあり、チェックが成功していても `Required status check "review-gate" is expected` と表示されます。コミットステータスはどのスイートにも属さないため、ルールから常に見えます。このためワークフローには `statuses: write` が必要です。ない場合は警告をログに出して続行し、チェックランは書かれます。dry-run はどちらも書きません。
 依頼の前に、そのコミット用の短いコメント（メンションなし）を残します。`max_per_head` を数え、並行して動く実行が同じレビューを二重に依頼しないようにするためです。`trigger: comment` では、その後に `@coderabbitai review` のコメントを続けます。
 
 ワークフローは `pull_request_target` を使うので、フォークからのPRでも動きます。これが安全なのは、

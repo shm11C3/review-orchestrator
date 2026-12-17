@@ -5110,6 +5110,64 @@ async function evaluateHumanApproval(i) {
 	};
 }
 
+// src/engine/gate-write.ts
+/** Name of the gate, shared by the check run and the commit status. */
+const CHECK_NAME = "review-gate";
+const MAX_DESCRIPTION = 140;
+/** The status that says the same as a gate state. */
+function statusForGate(gate) {
+	switch (gate.conclusion) {
+		case "pending": return {
+			state: "pending",
+			description: "Waiting for reviewers"
+		};
+		case "success": return {
+			state: "success",
+			description: "Review gate passed"
+		};
+		case "neutral": return {
+			state: "success",
+			description: "shadow mode: not enforced"
+		};
+		case "action_required": return {
+			state: "failure",
+			description: gate.reasons[0] ?? "Review gate: action required"
+		};
+	}
+}
+const REVIEWING_STATUS = {
+	state: "pending",
+	description: "Reviewing"
+};
+const FAILED_STATUS = {
+	state: "error",
+	description: "review-orchestrator failed before it could decide"
+};
+const warned$1 = /* @__PURE__ */ new WeakSet();
+/**
+* Write the `review-gate` check run and, with it, a commit status of the same name on the
+* same commit. Branch rules match a required check by name across the check suites of a
+* commit, and a check run made with the workflow token can land in a suite they do not
+* look at; a commit status belongs to no suite. Every gate write goes through here so the
+* two cannot disagree. The status is best effort: it never fails the run.
+*/
+async function writeGate(gh, repo, run, status, log = () => {}) {
+	const id = await gh.writeCheckRun(repo, run);
+	try {
+		await gh.setCommitStatus(repo, run.headSha, {
+			context: CHECK_NAME,
+			state: status.state,
+			description: status.description.slice(0, MAX_DESCRIPTION)
+		});
+	} catch (e) {
+		if (!warned$1.has(gh)) {
+			warned$1.add(gh);
+			log(`could not set the ${CHECK_NAME} commit status: ${e.message}; grant statuses: write so branch rules can see the gate`);
+		}
+	}
+	return id;
+}
+
 // src/engine/approval-guidance.ts
 /** Marks the one comment per pull request that says how to approve. */
 const APPROVAL_GUIDANCE_MARKER = "<!-- review-orchestrator:approval-needed -->";
@@ -5251,7 +5309,6 @@ async function syncLevelRaisedComment(gh, repo, number, d, botLogin, log = () =>
 }
 
 // src/engine/publish.ts
-const CHECK_NAME = "review-gate";
 const MISS_CANDIDATE_LABEL = "review-miss:candidate";
 const APPROVE_ACTION = {
 	label: "Approve",
@@ -5331,7 +5388,7 @@ async function publish(gh, repo, ctx, decision, opts) {
 	const g = decision.gate;
 	const completed = g.conclusion !== "pending";
 	const buttons = opts.buttonsAvailable ?? false;
-	const id = await gh.writeCheckRun(repo, {
+	const id = await writeGate(gh, repo, {
 		...opts.existingCheckId ? { id: opts.existingCheckId } : {},
 		headSha: decision.headSha,
 		name: CHECK_NAME,
@@ -5340,7 +5397,7 @@ async function publish(gh, repo, ctx, decision, opts) {
 		title: checkTitle(decision),
 		summary: renderSummary(decision),
 		...buttons ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] } : {}
-	});
+	}, statusForGate(g), opts.log);
 	if (opts.botLogin) await syncBotApproval(gh, repo, decision, opts.policy, opts.botLogin, opts.log);
 	return id;
 }
@@ -85343,7 +85400,8 @@ const PERMISSIONS = [
 	"contents: read",
 	"pull-requests: write",
 	"checks: write",
-	"issues: write"
+	"issues: write",
+	"statuses: write"
 ];
 /** The full two-job workflow (`init --workflow standalone`), for setups that call the action directly. */
 function renderWorkflow(actionRef, o) {
@@ -86104,13 +86162,13 @@ async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
 const MAX_ERROR_LENGTH = 500;
 async function startPlaceholder(gh, repo, headSha, log) {
 	try {
-		return await gh.writeCheckRun(repo, {
+		return await writeGate(gh, repo, {
 			headSha,
 			name: CHECK_NAME,
 			status: "in_progress",
 			title: "Reviewing",
 			summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.`
-		});
+		}, REVIEWING_STATUS, log);
 	} catch (e) {
 		log(`could not create the in-progress check: ${e.message}`);
 		return;
@@ -86125,7 +86183,7 @@ async function failPlaceholder(gh, repo, headSha, id, error, log) {
 		const current = await gh.findCheckRun(repo, headSha, CHECK_NAME);
 		if (current?.id === id && extractDecision(current.summary) !== null) return;
 		const message = (error instanceof Error ? error.message : String(error)).slice(0, MAX_ERROR_LENGTH);
-		await gh.writeCheckRun(repo, {
+		await writeGate(gh, repo, {
 			id,
 			headSha,
 			name: CHECK_NAME,
@@ -86133,7 +86191,7 @@ async function failPlaceholder(gh, repo, headSha, id, error, log) {
 			conclusion: "failure",
 			title: "Failed",
 			summary: `review-orchestrator failed before it could decide.\n\n\`\`\`\n${message}\n\`\`\`\n\nRe-run the workflow to review this commit again.`
-		});
+		}, FAILED_STATUS, log);
 	} catch (e) {
 		log(`could not mark the in-progress check as failed: ${e.message}`);
 	}
@@ -89432,6 +89490,16 @@ var OctokitPort = class {
 		});
 		return data.id;
 	}
+	async setCommitStatus(r, sha, status) {
+		await this.octokit.repos.createCommitStatus({
+			...r,
+			sha,
+			context: status.context,
+			state: status.state,
+			description: status.description.slice(0, 140),
+			...status.targetUrl ? { target_url: status.targetUrl } : {}
+		});
+	}
 	async getPermission(r, login) {
 		try {
 			const { data } = await this.octokit.repos.getCollaboratorPermissionLevel({
@@ -90084,6 +90152,7 @@ async function collectMergedPulls(gh, repo, limit, log = () => void 0) {
 /** Permissions and events the App needs (spec §18.3). */
 const APP_PERMISSIONS = {
 	checks: "write",
+	statuses: "write",
 	pull_requests: "write",
 	issues: "write",
 	contents: "read",

@@ -298,6 +298,7 @@ describe("App manifest and credentials", () => {
       hook_attributes: { url: "https://h/webhook", active: true },
       default_permissions: {
         checks: "write",
+        statuses: "write",
         pull_requests: "write",
         issues: "write",
         contents: "read",

@@ -37,6 +37,7 @@ jobs:
       pull-requests: write
       checks: write
       issues: write
+      statuses: write
       id-token: write
     with:
       # The Claude Console federation rule trusts only this environment (sub:

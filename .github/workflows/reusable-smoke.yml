@@ -24,5 +24,6 @@ jobs:
       pull-requests: write
       checks: write
       issues: write
+      statuses: write
     with:
       dry-run: true

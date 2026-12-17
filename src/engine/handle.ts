@@ -19,7 +19,8 @@ import { BUILTIN_POLICY } from "../setup/starter.js";
 import { decide } from "./decide.js";
 import { newerDefaultBranchPolicy } from "./policy-drift.js";
 import { progress } from "./progress.js";
-import { CHECK_NAME, publish } from "./publish.js";
+import { CHECK_NAME, FAILED_STATUS, REVIEWING_STATUS, writeGate } from "./gate-write.js";
+import { publish } from "./publish.js";
 
 export const DEFAULT_POLICY_PATH = ".review-policy.yaml";
 
@@ -177,13 +178,19 @@ async function startPlaceholder(
   log: (m: string) => void,
 ): Promise<number | undefined> {
   try {
-    return await gh.writeCheckRun(repo, {
-      headSha,
-      name: CHECK_NAME,
-      status: "in_progress",
-      title: "Reviewing",
-      summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.`,
-    });
+    return await writeGate(
+      gh,
+      repo,
+      {
+        headSha,
+        name: CHECK_NAME,
+        status: "in_progress",
+        title: "Reviewing",
+        summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.`,
+      },
+      REVIEWING_STATUS,
+      log,
+    );
   } catch (e) {
     // The placeholder is informational: without it the check appears at the end, as before.
     log(`could not create the in-progress check: ${(e as Error).message}`);
@@ -210,15 +217,21 @@ async function failPlaceholder(
       0,
       MAX_ERROR_LENGTH,
     );
-    await gh.writeCheckRun(repo, {
-      id,
-      headSha,
-      name: CHECK_NAME,
-      status: "completed",
-      conclusion: "failure",
-      title: "Failed",
-      summary: `review-orchestrator failed before it could decide.\n\n\`\`\`\n${message}\n\`\`\`\n\nRe-run the workflow to review this commit again.`,
-    });
+    await writeGate(
+      gh,
+      repo,
+      {
+        id,
+        headSha,
+        name: CHECK_NAME,
+        status: "completed",
+        conclusion: "failure",
+        title: "Failed",
+        summary: `review-orchestrator failed before it could decide.\n\n\`\`\`\n${message}\n\`\`\`\n\nRe-run the workflow to review this commit again.`,
+      },
+      FAILED_STATUS,
+      log,
+    );
   } catch (e) {
     log(`could not mark the in-progress check as failed: ${(e as Error).message}`);
   }

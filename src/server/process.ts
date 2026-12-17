@@ -56,7 +56,7 @@ export async function processPullRequest(state: PrState, deps: ProcessDeps): Pro
     };
   } catch (e) {
     if (isPolicyProblem(e)) {
-      await reportPolicyError(gh, repo, state.number, e);
+      await reportPolicyError(gh, repo, state.number, e, log);
       log(`policy error on ${repo.owner}/${repo.repo}#${state.number}: ${e.message}`);
       return state;
     }

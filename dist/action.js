@@ -62559,7 +62559,7 @@ var init_JsonShapeDeserializer2 = __esmMin((() => {
 }));
 
 // node_modules/@smithy/core/dist-es/submodules/protocols/json/codec-v2/JsonBytesStringAdapter.js
-var JsonBytesStringAdapter, warned;
+var JsonBytesStringAdapter, warned$1;
 var init_JsonBytesStringAdapter = __esmMin((() => {
 	init_serde();
 	JsonBytesStringAdapter = class JsonBytesStringAdapter extends Uint8Array {
@@ -62645,16 +62645,16 @@ var init_JsonBytesStringAdapter = __esmMin((() => {
 		s() {
 			if (this.string == null) {
 				const n = Date.now();
-				if (n > warned + 6e4) {
+				if (n > warned$1 + 6e4) {
 					console.warn("@aws-sdk/core/protocols - WARN - JsonCodec2: you have called a string method on a Uint8Array request body. It has been automatically converted to string. In a future version this will throw an error.");
-					warned = n;
+					warned$1 = n;
 				}
 				this.string = toUtf8$2(this);
 			}
 			return this.string;
 		}
 	};
-	warned = 0;
+	warned$1 = 0;
 }));
 
 // node_modules/@smithy/core/dist-es/submodules/protocols/json/codec-v2/JsonShapeSerializer2.js
@@ -103072,6 +103072,68 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	};
 }
 
+// src/engine/gate-write.ts
+/** Name of the gate, shared by the check run and the commit status. */
+const CHECK_NAME = "review-gate";
+const MAX_DESCRIPTION = 140;
+/** The status that says the same as a gate state. */
+function statusForGate(gate) {
+	switch (gate.conclusion) {
+		case "pending": return {
+			state: "pending",
+			description: "Waiting for reviewers"
+		};
+		case "success": return {
+			state: "success",
+			description: "Review gate passed"
+		};
+		case "neutral": return {
+			state: "success",
+			description: "shadow mode: not enforced"
+		};
+		case "action_required": return {
+			state: "failure",
+			description: gate.reasons[0] ?? "Review gate: action required"
+		};
+	}
+}
+const REVIEWING_STATUS = {
+	state: "pending",
+	description: "Reviewing"
+};
+const FAILED_STATUS = {
+	state: "error",
+	description: "review-orchestrator failed before it could decide"
+};
+const POLICY_ERROR_STATUS = {
+	state: "error",
+	description: "Policy error: the review policy could not be loaded"
+};
+const warned = /* @__PURE__ */ new WeakSet();
+/**
+* Write the `review-gate` check run and, with it, a commit status of the same name on the
+* same commit. Branch rules match a required check by name across the check suites of a
+* commit, and a check run made with the workflow token can land in a suite they do not
+* look at; a commit status belongs to no suite. Every gate write goes through here so the
+* two cannot disagree. The status is best effort: it never fails the run.
+*/
+async function writeGate(gh, repo, run, status, log = () => {}) {
+	const id = await gh.writeCheckRun(repo, run);
+	try {
+		await gh.setCommitStatus(repo, run.headSha, {
+			context: CHECK_NAME,
+			state: status.state,
+			description: status.description.slice(0, MAX_DESCRIPTION)
+		});
+	} catch (e) {
+		if (!warned.has(gh)) {
+			warned.add(gh);
+			log(`could not set the ${CHECK_NAME} commit status: ${e.message}; grant statuses: write so branch rules can see the gate`);
+		}
+	}
+	return id;
+}
+
 // src/engine/approval-guidance.ts
 /** Marks the one comment per pull request that says how to approve. */
 const APPROVAL_GUIDANCE_MARKER = "<!-- review-orchestrator:approval-needed -->";
@@ -103213,7 +103275,6 @@ async function syncLevelRaisedComment(gh, repo, number, d, botLogin, log = () =>
 }
 
 // src/engine/publish.ts
-const CHECK_NAME = "review-gate";
 const MISS_CANDIDATE_LABEL = "review-miss:candidate";
 const APPROVE_ACTION = {
 	label: "Approve",
@@ -103293,7 +103354,7 @@ async function publish(gh, repo, ctx, decision, opts) {
 	const g = decision.gate;
 	const completed = g.conclusion !== "pending";
 	const buttons = opts.buttonsAvailable ?? false;
-	const id = await gh.writeCheckRun(repo, {
+	const id = await writeGate(gh, repo, {
 		...opts.existingCheckId ? { id: opts.existingCheckId } : {},
 		headSha: decision.headSha,
 		name: CHECK_NAME,
@@ -103302,7 +103363,7 @@ async function publish(gh, repo, ctx, decision, opts) {
 		title: checkTitle(decision),
 		summary: renderSummary(decision),
 		...buttons ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] } : {}
-	});
+	}, statusForGate(g), opts.log);
 	if (opts.botLogin) await syncBotApproval(gh, repo, decision, opts.policy, opts.botLogin, opts.log);
 	return id;
 }
@@ -103378,13 +103439,13 @@ async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
 const MAX_ERROR_LENGTH = 500;
 async function startPlaceholder(gh, repo, headSha, log) {
 	try {
-		return await gh.writeCheckRun(repo, {
+		return await writeGate(gh, repo, {
 			headSha,
 			name: CHECK_NAME,
 			status: "in_progress",
 			title: "Reviewing",
 			summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.`
-		});
+		}, REVIEWING_STATUS, log);
 	} catch (e) {
 		log(`could not create the in-progress check: ${e.message}`);
 		return;
@@ -103399,7 +103460,7 @@ async function failPlaceholder(gh, repo, headSha, id, error, log) {
 		const current = await gh.findCheckRun(repo, headSha, CHECK_NAME);
 		if (current?.id === id && extractDecision(current.summary) !== null) return;
 		const message = (error instanceof Error ? error.message : String(error)).slice(0, MAX_ERROR_LENGTH);
-		await gh.writeCheckRun(repo, {
+		await writeGate(gh, repo, {
 			id,
 			headSha,
 			name: CHECK_NAME,
@@ -103407,7 +103468,7 @@ async function failPlaceholder(gh, repo, headSha, id, error, log) {
 			conclusion: "failure",
 			title: "Failed",
 			summary: `review-orchestrator failed before it could decide.\n\n\`\`\`\n${message}\n\`\`\`\n\nRe-run the workflow to review this commit again.`
-		});
+		}, FAILED_STATUS, log);
 	} catch (e) {
 		log(`could not mark the in-progress check as failed: ${e.message}`);
 	}
@@ -103596,16 +103657,16 @@ function isPolicyProblem(e) {
 	return e instanceof NoPolicyError || e instanceof PolicyError;
 }
 /** A broken or missing policy must be visible on the PR, not only in a log. */
-async function reportPolicyError(gh, repo, number, e) {
+async function reportPolicyError(gh, repo, number, e, log = () => {}) {
 	const pull = await gh.getPull(repo, number);
-	await gh.writeCheckRun(repo, {
+	await writeGate(gh, repo, {
 		headSha: pull.headSha,
 		name: CHECK_NAME,
 		status: "completed",
 		conclusion: "action_required",
 		title: "Policy error",
-		summary: `The review orchestrator could not load its policy.\n\n\`\`\`\n${e.message}\n\`\`\``
-	});
+		summary: `The review orchestrator could not load its policy.\n\n\`\`\`\n${e.message}\n\`\`\`\``
+	}, POLICY_ERROR_STATUS, log);
 }
 
 // node_modules/universal-user-agent/index.js
@@ -106787,6 +106848,16 @@ var OctokitPort = class {
 		});
 		return data.id;
 	}
+	async setCommitStatus(r, sha, status) {
+		await this.octokit.repos.createCommitStatus({
+			...r,
+			sha,
+			context: status.context,
+			state: status.state,
+			description: status.description.slice(0, 140),
+			...status.targetUrl ? { target_url: status.targetUrl } : {}
+		});
+	}
 	async getPermission(r, login) {
 		try {
 			const { data } = await this.octokit.repos.getCollaboratorPermissionLevel({
@@ -107151,7 +107222,7 @@ async function handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner
 		setOutput("downgrade", d.resolution.downgrade.reason);
 		info(`PR #${number}: ${d.rule.level} -> ${d.resolution.finalLevel} (${d.resolution.downgrade.reason}), gate ${d.gate.enforcedConclusion}${result.reused ? " [reused decision]" : ""}`);
 	} catch (e) {
-		if (isPolicyProblem(e)) await reportPolicyError(gh, repo, number, e);
+		if (isPolicyProblem(e)) await reportPolicyError(gh, repo, number, e, warning$1);
 		throw e;
 	}
 }

@@ -3,6 +3,7 @@ import type { AuthorAssociation, ChangedFile, FileStatus } from "../core/types.j
 import type {
   CheckRunInfo,
   CheckRunWrite,
+  CommitStatusWrite,
   CommentInfo,
   GitHubPort,
   PullInfo,
@@ -485,6 +486,17 @@ export class OctokitPort implements GitHubPort {
       ...actions,
     });
     return data.id;
+  }
+
+  async setCommitStatus(r: RepoRef, sha: string, status: CommitStatusWrite): Promise<void> {
+    await this.octokit.repos.createCommitStatus({
+      ...r,
+      sha,
+      context: status.context,
+      state: status.state,
+      description: status.description.slice(0, 140),
+      ...(status.targetUrl ? { target_url: status.targetUrl } : {}),
+    });
   }
 
   async getPermission(r: RepoRef, login: string): Promise<string> {

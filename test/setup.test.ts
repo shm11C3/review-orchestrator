@@ -309,7 +309,8 @@ describe("renderReusableWorkflow", () => {
   });
 
   // Protects: the caller hands the reusable workflow only the secrets the policy needs, not
-  // every secret of the repository (`secrets: inherit`), and none at all for OIDC setups.
+  // every secret of the repository (`secrets: inherit`), and none at all for OIDC setups; and
+  // it grants `statuses: write` so the `review-gate` commit status can be set.
   it("calls the reusable workflow with the events, minimal permissions and an explicit secret mapping", () => {
     const wf = renderReusableWorkflow(ref, { triage: "none", self: "anthropic" });
     expect(wf).toContain(target);
@@ -323,6 +324,8 @@ describe("renderReusableWorkflow", () => {
     expect(two).not.toContain("REVIEW_API_KEY");
     expect(wf).toContain("issue_comment:");
     expect(wf).toContain("types: [opened, synchronize, reopened, ready_for_review, closed]");
+    // The gate is also published as a commit status, which needs this permission.
+    expect(wf).toContain("      statuses: write\n");
     expect(wf).not.toContain("id-token");
     expect(wf).not.toContain("with:");
     expect(wf).not.toContain("actions/checkout");

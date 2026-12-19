@@ -1074,3 +1074,78 @@ describe("closing the gate of superseded heads", () => {
     expect(gh.checkRuns.find((c) => c.id === 502)?.status).toBe("in_progress");
   });
 });
+
+const coderabbitApprove = (login: string) => ({
+  userLogin: login,
+  body: "@coderabbitai approve",
+  createdAt: "2026-11-29T00:03:00Z",
+});
+const coderabbitRequests = (pr: { comments: { body: string }[] }) =>
+  pr.comments.filter((c) => c.body.startsWith("@coderabbitai review"));
+
+describe("CodeRabbit after a maintainer's `@coderabbitai approve`", () => {
+  // Protects: once a maintainer has approved CodeRabbit, a follow-up push does not spend
+  // another CodeRabbit review; the step completes and the gate can pass.
+  it("does not ask CodeRabbit again on a later head", async () => {
+    const { gh, run } = setup();
+    const pr = gh.addPr(7, [file("apps/api/src/server.ts")]);
+    await run(7);
+    expect(coderabbitRequests(pr)).toHaveLength(1);
+    pr.comments.push(coderabbitApprove("boss"));
+
+    pr.pull.headSha = "head7b";
+    const second = await run(7);
+    expect(coderabbitRequests(pr)).toHaveLength(1);
+    const step = second.decision.steps.find((s) => s.reviewer === "coderabbit");
+    expect(step).toMatchObject({ state: "completed" });
+    expect(step?.note).toContain("approved by @boss");
+    expect(second.decision.gate.conclusion).toBe("success");
+  });
+
+  // Protects: a change request CodeRabbit already posted on the head is not dropped when
+  // the step completes through the approval (block_on reads it).
+  it("keeps a CodeRabbit change request already on the head", async () => {
+    const { gh, run } = setup();
+    const pr = gh.addPr(7, [file("apps/api/src/server.ts")]);
+    await run(7);
+    pr.comments.push(coderabbitApprove("boss"));
+    pr.pull.headSha = "head7b";
+    pr.reviews.push({
+      id: 77,
+      userLogin: "coderabbitai[bot]",
+      state: "CHANGES_REQUESTED",
+      commitId: "head7b",
+      submittedAt: "2026-11-29T00:04:00Z",
+    });
+    pr.reviewComments[77] = 2;
+    const second = await run(7);
+    expect(second.decision.steps.find((s) => s.reviewer === "coderabbit")).toMatchObject({
+      state: "completed",
+      changesRequested: true,
+      findingsCount: 2,
+    });
+  });
+
+  // Protects: an approval while the request on this head is still open ends the wait.
+  it("completes a step already waiting on this head", async () => {
+    const { gh, run } = setup();
+    const pr = gh.addPr(7, [file("apps/api/src/server.ts")]);
+    await run(7);
+    pr.comments.push(coderabbitApprove("boss"));
+    const second = await run(7, { existingOnly: true });
+    expect(second).toMatchObject({ decision: { gate: { conclusion: "success" } } });
+  });
+
+  // Protects: only a maintainer with write access can stop CodeRabbit for the pull request.
+  it("ignores the command from someone who is not a maintainer, or has no write access", async () => {
+    const { gh, run } = setup();
+    const pr = gh.addPr(7, [file("apps/api/src/server.ts")]);
+    await run(7);
+    pr.comments.push(coderabbitApprove("alice"), coderabbitApprove("boss"));
+    gh.permissions.set("boss", "read");
+    pr.pull.headSha = "head7b";
+    const second = await run(7);
+    expect(coderabbitRequests(pr)).toHaveLength(2);
+    expect(second.decision.gate.conclusion).toBe("pending");
+  });
+});

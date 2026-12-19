@@ -91230,6 +91230,151 @@ function createLlmClient(config, env = process.env) {
 	}
 }
 
+// src/adapters/human.ts
+function maintainersOf(policy) {
+	return Object.values(policy.reviewers).flatMap((r) => r.adapter === "human" ? r.maintainers : []).map((m) => m.replace(/^@/, "").toLowerCase());
+}
+/**
+* Rules whose changes must be approved by review or button, never by comment (§17.4). The bot
+* never approves them either (ADR 0016).
+*/
+const NO_COMMENT_APPROVAL_RULES = /* @__PURE__ */ new Set([
+	"policy-self",
+	"triage-instructions",
+	"reviewer-instructions"
+]);
+const excludedFromComments = (matchedRules) => matchedRules.some((r) => NO_COMMENT_APPROVAL_RULES.has(r));
+/**
+* Whether the author's own approval by comment counts for a pull request that matched these
+* rules (`approval.self`). The single source of truth for the check, the guidance comment
+* and the gate reason.
+*/
+function selfApprovalAllowed(policy, matchedRules) {
+	const mode = policy.approval.self;
+	if (mode === "never") return false;
+	if (mode === "always") return true;
+	return !excludedFromComments(matchedRules);
+}
+/** Whether the author's own approval by review or button may count at all. */
+function selfApprovalEnabled(policy) {
+	return policy.approval.self !== "never";
+}
+/**
+* Whether `login`'s approval comment counts for a pull request by `authorLogin` that matched
+* these rules. Others' comments never count on policy and instruction changes; the author's
+* follow `approval.self`.
+*/
+function commentApprovalAllowedFor(policy, matchedRules, login, authorLogin) {
+	if (!policy.approval.human.includes("comment")) return false;
+	if (login.toLowerCase() === authorLogin.toLowerCase()) return selfApprovalAllowed(policy, matchedRules);
+	return !excludedFromComments(matchedRules);
+}
+/** Whether some maintainer's comment would count here, so the command is worth showing. */
+function commentApprovalOffered(policy, matchedRules, authorLogin) {
+	return maintainersOf(policy).some((m) => commentApprovalAllowedFor(policy, matchedRules, m, authorLogin));
+}
+/**
+* The author is a maintainer and the only one, so GitHub's rule against approving your own
+* pull request leaves them without a review approval.
+*/
+function authorIsOnlyMaintainer(policy, authorLogin) {
+	const maintainers = maintainersOf(policy);
+	const author = authorLogin.toLowerCase();
+	return maintainers.includes(author) && maintainers.every((m) => m === author);
+}
+const COMMENT_PATTERN = /^\/review-orchestrator approve ([0-9a-f]{7,40})\s*$/im;
+const WRITE_ROLES = /* @__PURE__ */ new Set([
+	"admin",
+	"maintain",
+	"write"
+]);
+async function hasWriteAccess(gh, repo, login) {
+	try {
+		return WRITE_ROLES.has(await gh.getPermission(repo, login));
+	} catch {
+		return false;
+	}
+}
+/**
+* Collect the approvals that count for the current head commit (spec §17.3). Every
+* method requires a configured maintainer, and every approval is bound to the head SHA.
+*/
+async function evaluateHumanApproval(i) {
+	const { gh, repo, ctx, policy } = i;
+	const maintainers = maintainersOf(policy);
+	const methods = new Set(policy.approval.human);
+	const buttons = methods.has("button") && i.buttonsAvailable;
+	const isMaintainer = (login) => maintainers.includes(login.toLowerCase());
+	const author = ctx.author.login.toLowerCase();
+	const selfOk = (login) => login.toLowerCase() !== author || selfApprovalEnabled(policy);
+	const counts = (a) => a.headSha === ctx.headSha && isMaintainer(a.by) && selfOk(a.by) && (a.method !== "button" || buttons) && (a.method !== "comment" || commentApprovalAllowedFor(policy, i.matchedRules, a.by, ctx.author.login));
+	const approvals = i.recorded.filter(counts);
+	if (methods.has("review")) {
+		const reviews = await gh.listReviews(repo, ctx.number);
+		const latest = /* @__PURE__ */ new Map();
+		for (const r of reviews) {
+			const login = r.userLogin.toLowerCase();
+			if (!isMaintainer(login) || !selfOk(login)) continue;
+			if (![
+				"APPROVED",
+				"CHANGES_REQUESTED",
+				"DISMISSED"
+			].includes(r.state)) continue;
+			const prev = latest.get(login);
+			if (!prev || (r.submittedAt ?? "") >= (prev.submittedAt ?? "")) latest.set(login, r);
+		}
+		for (const [login, r] of latest) if (r.state === "APPROVED" && r.commitId === ctx.headSha) approvals.push({
+			by: login,
+			method: "review",
+			at: r.submittedAt ?? "",
+			headSha: ctx.headSha
+		});
+	}
+	if (buttons) for (const click of i.clicks) {
+		if (click.headSha !== ctx.headSha || !isMaintainer(click.by) || !selfOk(click.by)) continue;
+		if (!await hasWriteAccess(gh, repo, click.by)) continue;
+		approvals.push({
+			by: click.by.toLowerCase(),
+			method: "button",
+			at: click.at,
+			headSha: ctx.headSha
+		});
+	}
+	if (methods.has("comment")) for (const c of await gh.listIssueComments(repo, ctx.number)) {
+		if (!isMaintainer(c.userLogin)) continue;
+		if (!commentApprovalAllowedFor(policy, i.matchedRules, c.userLogin, ctx.author.login)) continue;
+		const sha = COMMENT_PATTERN.exec(c.body)?.[1];
+		if (!sha || !ctx.headSha.startsWith(sha.toLowerCase())) continue;
+		if (!await hasWriteAccess(gh, repo, c.userLogin)) continue;
+		approvals.push({
+			by: c.userLogin.toLowerCase(),
+			method: "comment",
+			at: c.createdAt,
+			headSha: ctx.headSha
+		});
+	}
+	const unique = [...new Map(approvals.map((a) => [`${a.by}:${a.method}`, a])).values()];
+	if (unique.length > 0) return {
+		approved: true,
+		approvals: unique
+	};
+	const authorIsMaintainer = isMaintainer(ctx.author.login);
+	const others = maintainers.filter((m) => m !== author);
+	let reason = "maintainer approval required";
+	if (maintainers.length === 0) reason = "maintainer approval required, but no maintainers are configured";
+	else if (authorIsMaintainer && others.length === 0) {
+		const limit = "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request";
+		const commentAllowed = commentApprovalAllowedFor(policy, i.matchedRules, ctx.author.login, ctx.author.login);
+		const command = `comment \`/review-orchestrator approve ${ctx.headSha.slice(0, 7)}\``;
+		reason = !selfApprovalEnabled(policy) ? "maintainer approval required: the author is the only maintainer and approval.self is never, so their own approval does not count; another maintainer must approve (or an admin can bypass the rule)" : commentAllowed ? buttons ? `${limit}; ${command} or use the Approve button on this check (see the pull request comment)` : `${limit}; ${command} (see the pull request comment)` : buttons ? `${limit}, so use the Approve button on this check` : `${limit}. Let coding agents open pull requests under their own identity, or use the GitHub App's Approve button (see the docs)`;
+	} else if (buttons) reason = "maintainer approval required: approve the pull request or use the Approve button on this check";
+	return {
+		approved: false,
+		approvals: [],
+		reason
+	};
+}
+
 // src/adapters/coderabbit.ts
 const CODERABBIT_TRIGGER_MARKER = "review-orchestrator:coderabbit-trigger";
 /**
@@ -91238,6 +91383,12 @@ const CODERABBIT_TRIGGER_MARKER = "review-orchestrator:coderabbit-trigger";
 * change).
 */
 const CODERABBIT_RATE_LIMIT_MARKER = "rate limited by coderabbit.ai";
+/**
+* CodeRabbit's own command: resolve its comments and approve the pull request. Posting it
+* also wakes the orchestrator (see jobFromEvent and the workflow's reevaluate job), so a
+* step waiting for CodeRabbit completes.
+*/
+const CODERABBIT_APPROVE_COMMAND = /^@coderabbitai\s+approve\s*$/im;
 /**
 * CodeRabbit, started with an `@coderabbitai review` comment or a label, and observed
 * through the reviews it posts. Auto review should be disabled in .coderabbit.yaml once
@@ -91264,6 +91415,43 @@ var CodeRabbitReviewer = class {
 		const marker = this.marker(run.ctx.headSha);
 		return (await run.gh.listIssueComments(run.repo, run.ctx.number)).filter((c) => c.body.includes(marker)).flatMap((c) => c.id === void 0 ? [] : [{ id: c.id }]).toSorted((a, b) => a.id - b.id);
 	}
+	/**
+	* The latest `@coderabbitai approve` a maintainer with write access posted on the pull
+	* request, on any of its heads. The author's own counts unless `approval.self` is never.
+	*/
+	async maintainerApproval(run) {
+		const { gh, repo, ctx, policy } = run;
+		const maintainers = maintainersOf(policy);
+		if (maintainers.length === 0) return null;
+		const author = ctx.author.login.toLowerCase();
+		const candidates = (await gh.listIssueComments(repo, ctx.number)).filter((c) => CODERABBIT_APPROVE_COMMAND.test(c.body)).filter((c) => maintainers.includes(c.userLogin.toLowerCase())).filter((c) => c.userLogin.toLowerCase() !== author || selfApprovalEnabled(policy)).toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+		for (const c of candidates) if (await hasWriteAccess(gh, repo, c.userLogin)) return {
+			by: c.userLogin.toLowerCase(),
+			at: c.createdAt
+		};
+		return null;
+	}
+	/**
+	* A maintainer who approved CodeRabbit with `@coderabbitai approve` is done with it for this
+	* pull request: later heads complete the step instead of asking CodeRabbit again. A review
+	* CodeRabbit still posts on the head is followed (refresh), so `block_on` keeps working.
+	*/
+	async approvedByMaintainer(run) {
+		const approval = await this.maintainerApproval(run);
+		if (!approval) return null;
+		const { gh, repo, ctx } = run;
+		const onHead = (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login && r.commitId === ctx.headSha).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+		return {
+			state: "completed",
+			completedAt: run.now().toISOString(),
+			severityUnknown: true,
+			...onHead ? {
+				findingsCount: await gh.countReviewComments(repo, ctx.number, onHead.id),
+				...onHead.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
+			} : {},
+			note: `approved by @${approval.by} with \`@coderabbitai approve\`; not requested again for this pull request`
+		};
+	}
 	async trigger(run, _step) {
 		const { gh, repo, ctx } = run;
 		const now = run.now().toISOString();
@@ -91271,6 +91459,11 @@ var CodeRabbitReviewer = class {
 			state: "skipped",
 			triggeredAt: now,
 			note: "dry run: not triggered"
+		};
+		const approved = await this.approvedByMaintainer(run);
+		if (approved) return {
+			...approved,
+			triggeredAt: now
 		};
 		if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
 			state: "triggered",
@@ -91356,6 +91549,8 @@ var CodeRabbitReviewer = class {
 				...review.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
 			};
 		}
+		const approved = await this.approvedByMaintainer(run);
+		if (approved) return approved;
 		if ((await gh.listIssueComments(repo, ctx.number, step.passive ? void 0 : since)).some((c) => c.userLogin === this.config.bot_login && c.body.includes("rate limited by coderabbit.ai"))) return {
 			state: "unavailable",
 			note: "CodeRabbit skipped the review (rate limited)"
@@ -102794,151 +102989,6 @@ async function newerDefaultBranchPolicy(args) {
 		log(`could not compare with the default branch policy: ${e.message}`);
 		return;
 	}
-}
-
-// src/adapters/human.ts
-function maintainersOf(policy) {
-	return Object.values(policy.reviewers).flatMap((r) => r.adapter === "human" ? r.maintainers : []).map((m) => m.replace(/^@/, "").toLowerCase());
-}
-/**
-* Rules whose changes must be approved by review or button, never by comment (§17.4). The bot
-* never approves them either (ADR 0016).
-*/
-const NO_COMMENT_APPROVAL_RULES = /* @__PURE__ */ new Set([
-	"policy-self",
-	"triage-instructions",
-	"reviewer-instructions"
-]);
-const excludedFromComments = (matchedRules) => matchedRules.some((r) => NO_COMMENT_APPROVAL_RULES.has(r));
-/**
-* Whether the author's own approval by comment counts for a pull request that matched these
-* rules (`approval.self`). The single source of truth for the check, the guidance comment
-* and the gate reason.
-*/
-function selfApprovalAllowed(policy, matchedRules) {
-	const mode = policy.approval.self;
-	if (mode === "never") return false;
-	if (mode === "always") return true;
-	return !excludedFromComments(matchedRules);
-}
-/** Whether the author's own approval by review or button may count at all. */
-function selfApprovalEnabled(policy) {
-	return policy.approval.self !== "never";
-}
-/**
-* Whether `login`'s approval comment counts for a pull request by `authorLogin` that matched
-* these rules. Others' comments never count on policy and instruction changes; the author's
-* follow `approval.self`.
-*/
-function commentApprovalAllowedFor(policy, matchedRules, login, authorLogin) {
-	if (!policy.approval.human.includes("comment")) return false;
-	if (login.toLowerCase() === authorLogin.toLowerCase()) return selfApprovalAllowed(policy, matchedRules);
-	return !excludedFromComments(matchedRules);
-}
-/** Whether some maintainer's comment would count here, so the command is worth showing. */
-function commentApprovalOffered(policy, matchedRules, authorLogin) {
-	return maintainersOf(policy).some((m) => commentApprovalAllowedFor(policy, matchedRules, m, authorLogin));
-}
-/**
-* The author is a maintainer and the only one, so GitHub's rule against approving your own
-* pull request leaves them without a review approval.
-*/
-function authorIsOnlyMaintainer(policy, authorLogin) {
-	const maintainers = maintainersOf(policy);
-	const author = authorLogin.toLowerCase();
-	return maintainers.includes(author) && maintainers.every((m) => m === author);
-}
-const COMMENT_PATTERN = /^\/review-orchestrator approve ([0-9a-f]{7,40})\s*$/im;
-const WRITE_ROLES = /* @__PURE__ */ new Set([
-	"admin",
-	"maintain",
-	"write"
-]);
-async function hasWriteAccess(gh, repo, login) {
-	try {
-		return WRITE_ROLES.has(await gh.getPermission(repo, login));
-	} catch {
-		return false;
-	}
-}
-/**
-* Collect the approvals that count for the current head commit (spec §17.3). Every
-* method requires a configured maintainer, and every approval is bound to the head SHA.
-*/
-async function evaluateHumanApproval(i) {
-	const { gh, repo, ctx, policy } = i;
-	const maintainers = maintainersOf(policy);
-	const methods = new Set(policy.approval.human);
-	const buttons = methods.has("button") && i.buttonsAvailable;
-	const isMaintainer = (login) => maintainers.includes(login.toLowerCase());
-	const author = ctx.author.login.toLowerCase();
-	const selfOk = (login) => login.toLowerCase() !== author || selfApprovalEnabled(policy);
-	const counts = (a) => a.headSha === ctx.headSha && isMaintainer(a.by) && selfOk(a.by) && (a.method !== "button" || buttons) && (a.method !== "comment" || commentApprovalAllowedFor(policy, i.matchedRules, a.by, ctx.author.login));
-	const approvals = i.recorded.filter(counts);
-	if (methods.has("review")) {
-		const reviews = await gh.listReviews(repo, ctx.number);
-		const latest = /* @__PURE__ */ new Map();
-		for (const r of reviews) {
-			const login = r.userLogin.toLowerCase();
-			if (!isMaintainer(login) || !selfOk(login)) continue;
-			if (![
-				"APPROVED",
-				"CHANGES_REQUESTED",
-				"DISMISSED"
-			].includes(r.state)) continue;
-			const prev = latest.get(login);
-			if (!prev || (r.submittedAt ?? "") >= (prev.submittedAt ?? "")) latest.set(login, r);
-		}
-		for (const [login, r] of latest) if (r.state === "APPROVED" && r.commitId === ctx.headSha) approvals.push({
-			by: login,
-			method: "review",
-			at: r.submittedAt ?? "",
-			headSha: ctx.headSha
-		});
-	}
-	if (buttons) for (const click of i.clicks) {
-		if (click.headSha !== ctx.headSha || !isMaintainer(click.by) || !selfOk(click.by)) continue;
-		if (!await hasWriteAccess(gh, repo, click.by)) continue;
-		approvals.push({
-			by: click.by.toLowerCase(),
-			method: "button",
-			at: click.at,
-			headSha: ctx.headSha
-		});
-	}
-	if (methods.has("comment")) for (const c of await gh.listIssueComments(repo, ctx.number)) {
-		if (!isMaintainer(c.userLogin)) continue;
-		if (!commentApprovalAllowedFor(policy, i.matchedRules, c.userLogin, ctx.author.login)) continue;
-		const sha = COMMENT_PATTERN.exec(c.body)?.[1];
-		if (!sha || !ctx.headSha.startsWith(sha.toLowerCase())) continue;
-		if (!await hasWriteAccess(gh, repo, c.userLogin)) continue;
-		approvals.push({
-			by: c.userLogin.toLowerCase(),
-			method: "comment",
-			at: c.createdAt,
-			headSha: ctx.headSha
-		});
-	}
-	const unique = [...new Map(approvals.map((a) => [`${a.by}:${a.method}`, a])).values()];
-	if (unique.length > 0) return {
-		approved: true,
-		approvals: unique
-	};
-	const authorIsMaintainer = isMaintainer(ctx.author.login);
-	const others = maintainers.filter((m) => m !== author);
-	let reason = "maintainer approval required";
-	if (maintainers.length === 0) reason = "maintainer approval required, but no maintainers are configured";
-	else if (authorIsMaintainer && others.length === 0) {
-		const limit = "maintainer approval required: the author is the only maintainer and GitHub does not allow approving your own pull request";
-		const commentAllowed = commentApprovalAllowedFor(policy, i.matchedRules, ctx.author.login, ctx.author.login);
-		const command = `comment \`/review-orchestrator approve ${ctx.headSha.slice(0, 7)}\``;
-		reason = !selfApprovalEnabled(policy) ? "maintainer approval required: the author is the only maintainer and approval.self is never, so their own approval does not count; another maintainer must approve (or an admin can bypass the rule)" : commentAllowed ? buttons ? `${limit}; ${command} or use the Approve button on this check (see the pull request comment)` : `${limit}; ${command} (see the pull request comment)` : buttons ? `${limit}, so use the Approve button on this check` : `${limit}. Let coding agents open pull requests under their own identity, or use the GitHub App's Approve button (see the docs)`;
-	} else if (buttons) reason = "maintainer approval required: approve the pull request or use the Approve button on this check";
-	return {
-		approved: false,
-		approvals: [],
-		reason
-	};
 }
 
 // src/engine/progress.ts

@@ -77814,6 +77814,12 @@ const CODERABBIT_TRIGGER_MARKER = "review-orchestrator:coderabbit-trigger";
 */
 const CODERABBIT_RATE_LIMIT_MARKER = "rate limited by coderabbit.ai";
 /**
+* CodeRabbit's own command: resolve its comments and approve the pull request. Posting it
+* also wakes the orchestrator (see jobFromEvent and the workflow's reevaluate job), so a
+* step waiting for CodeRabbit completes.
+*/
+const CODERABBIT_APPROVE_COMMAND = /^@coderabbitai\s+approve\s*$/im;
+/**
 * CodeRabbit, started with an `@coderabbitai review` comment or a label, and observed
 * through the reviews it posts. Auto review should be disabled in .coderabbit.yaml once
 * the orchestrator runs in enforce mode.
@@ -77839,6 +77845,43 @@ var CodeRabbitReviewer = class {
 		const marker = this.marker(run.ctx.headSha);
 		return (await run.gh.listIssueComments(run.repo, run.ctx.number)).filter((c) => c.body.includes(marker)).flatMap((c) => c.id === void 0 ? [] : [{ id: c.id }]).toSorted((a, b) => a.id - b.id);
 	}
+	/**
+	* The latest `@coderabbitai approve` a maintainer with write access posted on the pull
+	* request, on any of its heads. The author's own counts unless `approval.self` is never.
+	*/
+	async maintainerApproval(run) {
+		const { gh, repo, ctx, policy } = run;
+		const maintainers = maintainersOf(policy);
+		if (maintainers.length === 0) return null;
+		const author = ctx.author.login.toLowerCase();
+		const candidates = (await gh.listIssueComments(repo, ctx.number)).filter((c) => CODERABBIT_APPROVE_COMMAND.test(c.body)).filter((c) => maintainers.includes(c.userLogin.toLowerCase())).filter((c) => c.userLogin.toLowerCase() !== author || selfApprovalEnabled(policy)).toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+		for (const c of candidates) if (await hasWriteAccess(gh, repo, c.userLogin)) return {
+			by: c.userLogin.toLowerCase(),
+			at: c.createdAt
+		};
+		return null;
+	}
+	/**
+	* A maintainer who approved CodeRabbit with `@coderabbitai approve` is done with it for this
+	* pull request: later heads complete the step instead of asking CodeRabbit again. A review
+	* CodeRabbit still posts on the head is followed (refresh), so `block_on` keeps working.
+	*/
+	async approvedByMaintainer(run) {
+		const approval = await this.maintainerApproval(run);
+		if (!approval) return null;
+		const { gh, repo, ctx } = run;
+		const onHead = (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login && r.commitId === ctx.headSha).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+		return {
+			state: "completed",
+			completedAt: run.now().toISOString(),
+			severityUnknown: true,
+			...onHead ? {
+				findingsCount: await gh.countReviewComments(repo, ctx.number, onHead.id),
+				...onHead.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
+			} : {},
+			note: `approved by @${approval.by} with \`@coderabbitai approve\`; not requested again for this pull request`
+		};
+	}
 	async trigger(run, _step) {
 		const { gh, repo, ctx } = run;
 		const now = run.now().toISOString();
@@ -77846,6 +77889,11 @@ var CodeRabbitReviewer = class {
 			state: "skipped",
 			triggeredAt: now,
 			note: "dry run: not triggered"
+		};
+		const approved = await this.approvedByMaintainer(run);
+		if (approved) return {
+			...approved,
+			triggeredAt: now
 		};
 		if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
 			state: "triggered",
@@ -77931,6 +77979,8 @@ var CodeRabbitReviewer = class {
 				...review.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
 			};
 		}
+		const approved = await this.approvedByMaintainer(run);
+		if (approved) return approved;
 		if ((await gh.listIssueComments(repo, ctx.number, step.passive ? void 0 : since)).some((c) => c.userLogin === this.config.bot_login && c.body.includes("rate limited by coderabbit.ai"))) return {
 			state: "unavailable",
 			note: "CodeRabbit skipped the review (rate limited)"

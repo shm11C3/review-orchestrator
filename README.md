@@ -437,6 +437,11 @@ writes neither.
 Before each request the orchestrator leaves a short comment (no mention) for the commit; it
 counts them to enforce `max_per_head` and to keep concurrent runs from requesting the same
 review twice. With `trigger: comment` the `@coderabbitai review` comment follows it.
+Once a maintainer with write access approves CodeRabbit with `@coderabbitai approve` (the
+author too, unless `approval.self` is `never`), later commits of the pull request do not
+ask CodeRabbit again: its step completes with that approval. Posting the command re-evaluates
+the pull request, so a step already waiting completes too. A review CodeRabbit still posts on
+the head is followed as before.
 
 When a new commit arrives, the `review-gate` left open on earlier commits (a pending gate,
 or the placeholder of a run the push cancelled) is completed as `cancelled`, titled

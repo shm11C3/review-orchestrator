@@ -109,7 +109,11 @@ describe("jobFromEvent", () => {
     expect(
       jobFromEvent("issue_comment", comment("/review-orchestrator approve abc1234"), opts),
     ).toMatchObject({ number: 3 });
+    expect(jobFromEvent("issue_comment", comment("@coderabbitai approve"), opts)).toMatchObject({
+      number: 3,
+    });
     expect(jobFromEvent("issue_comment", comment("nice"), opts)).toBeNull();
+    expect(jobFromEvent("issue_comment", comment("@coderabbitai review"), opts)).toBeNull();
     expect(
       jobFromEvent("issue_comment", comment("/review-orchestrator approve x", null), opts),
     ).toBeNull();

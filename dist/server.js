@@ -4375,131 +4375,6 @@ function installationPorts(config) {
 	};
 }
 
-// src/core/maintainer.ts
-/** Gate reason when only triage asked for a maintainer. */
-const TRIAGE_MAINTAINER_REASON = "maintainer required by triage";
-/** Line in the check run summary next to the triage reasons. */
-const TRIAGE_MAINTAINER_NOTE = "Maintainer required by triage.";
-/**
-* Whether triage asked for a maintainer and the policy lets it. A failed triage never does
-* (failures fall back toward the rules), and the flag can only add a maintainer.
-*/
-function triageAsksForMaintainer(policy, triage) {
-	return policy.triage?.require_human === true && triage.ok && triage.requiresMaintainer === true;
-}
-/**
-* The one place that decides whether a maintainer must approve: a rule's `require_human`,
-* the strategy's `require_human`, or triage with `triage.require_human` on. Each source can
-* only add the requirement.
-*/
-function maintainerRequirement(policy, rule, strategy, triage) {
-	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human;
-	const fromTriage = triageAsksForMaintainer(policy, triage);
-	return {
-		required: fromConfig || fromTriage,
-		byTriage: fromTriage && !fromConfig
-	};
-}
-
-// src/core/decision.ts
-const MARKER = "review-orchestrator:decision";
-const PATTERN = new RegExp(`<!-- ${MARKER}:([A-Za-z0-9+/=]+) -->`);
-/**
-* The decision log is embedded in the check run summary (spec §11). It is base64
-* encoded so that text from the PR or the LLM can never close the HTML comment.
-*/
-function embedDecision(decision) {
-	const b64 = Buffer.from(JSON.stringify(decision), "utf8").toString("base64");
-	return `<!-- ${MARKER}:${b64} -->`;
-}
-function extractDecision(summary) {
-	if (!summary) return null;
-	const m = PATTERN.exec(summary);
-	if (!m?.[1]) return null;
-	try {
-		const parsed = JSON.parse(Buffer.from(m[1], "base64").toString("utf8"));
-		return parsed.schema === 1 ? parsed : null;
-	} catch {
-		return null;
-	}
-}
-const shortHash = (h) => h.replace(/^sha256:/, "").slice(0, 12);
-const esc = (s) => s.replace(/[<>|]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\n/g, " ");
-function checkTitle(d) {
-	const g = d.gate;
-	const shadow = d.mode === "shadow" ? " [shadow]" : "";
-	return `${d.resolution.finalLevel}: ${g.enforcedConclusion}${shadow}`;
-}
-/** Human-readable check run summary, followed by the embedded decision. */
-function renderSummary(d) {
-	const r = d.resolution;
-	const dg = r.downgrade;
-	const lines = [];
-	lines.push(`### Review level ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
-	lines.push("");
-	if (d.levelMeaning) {
-		lines.push(`> ${esc(d.levelMeaning)}`);
-		lines.push("");
-	}
-	if (d.policySource === "builtin") {
-		lines.push("> No `.review-policy.yaml` on the base branch, so the built-in policy was used: review level labels only, nothing is gated. Run `review-orchestrator init` to create one.");
-		lines.push("");
-	}
-	if (d.carriedFrom) lines.push(`> The change is unchanged since \`${d.carriedFrom.slice(0, 7)}\` (for example after a rebase), so its completed reviews carry over and were not run again.`, "");
-	lines.push("| | |");
-	lines.push("|---|---|");
-	lines.push(`| Base commit | \`${d.baseSha.slice(0, 7)}\` |`);
-	lines.push(`| Policy | \`${shortHash(d.policyHash)}\` (read from the base commit) |`);
-	lines.push(`| Rule level | ${d.rule.level} (floor ${d.rule.floor}) |`);
-	lines.push(`| Matched rules | ${d.rule.matched.join(", ") || "none"} |`);
-	lines.push(`| Triage | ${d.triage.ok ? `${d.triage.proposedLevel}${d.triage.requiresMaintainer ? " (asks for a maintainer)" : ""}` : `unavailable (${esc(d.triage.error ?? "not configured")})`} |`);
-	const verified = Object.entries(d.checkers).filter(([, v]) => v).map(([k]) => k);
-	lines.push(`| Checkers passed | ${verified.join(", ") || "none"} |`);
-	lines.push(`| Downgrade | ${dg.reason}${dg.className ? ` (class ${dg.className}, stage ${dg.effectiveStage}${dg.effectiveStage !== dg.stage ? `, configured ${dg.stage}` : ""})` : ""}${dg.targetLevel && dg.reason === "shadow" ? ` would be ${dg.targetLevel}` : ""} |`);
-	lines.push(`| Audit | ${r.audit ? "yes" : "no"} |`);
-	lines.push(`| Maintainer approval | ${d.gate.humanRequired ? d.gate.humanApproved ? "approved" : d.gate.humanAtMerge ? "decided at merge" : "required" : "not required"} |`);
-	lines.push("");
-	if (d.steps.length) {
-		lines.push("| Reviewer | Role | State | Findings | Verdict |");
-		lines.push("|---|---|---|---|---|");
-		for (const s of d.steps) {
-			const f = s.findingsCount === void 0 ? "-" : `${s.findingsCount}${s.maxSeverity ? ` (max ${s.maxSeverity})` : ""}`;
-			lines.push(`| ${s.reviewer} | ${s.role} | ${s.state}${s.note ? ` – ${esc(s.note)}` : ""} | ${f} | ${s.verdict ? `${s.verdict}${s.verdictReason ? ` – ${esc(s.verdictReason)}` : ""}` : "-"} |`);
-		}
-		lines.push("");
-	}
-	if (d.sampled) {
-		const names = d.sampled.reviewers.map(esc).join(", ");
-		lines.push(`Sampled for a second review by ${names} (${Math.round(d.sampled.rate * 1e3) / 10}% of ${d.strategyLevel} pull requests).`, "");
-	}
-	if (d.triage.ok && d.triage.requiresMaintainer) lines.push(`${TRIAGE_MAINTAINER_NOTE} The reasons below are the model's.`, "");
-	if (d.triage.ok && d.triage.reasons.length) {
-		lines.push("<details><summary>Triage reasons (model output)</summary>");
-		lines.push("");
-		for (const reason of d.triage.reasons) lines.push(`- ${esc(reason)}`);
-		lines.push("");
-		lines.push("</details>");
-		lines.push("");
-	}
-	const usageRows = [];
-	const usageRow = (who, u) => usageRows.push(`| ${esc(who)} | ${u.calls} | ${u.inputTokens} | ${u.cacheReadTokens} | ${u.cacheWriteTokens} | ${u.outputTokens} |`);
-	if (d.triage.usage) usageRow("triage", d.triage.usage);
-	for (const s of d.steps) if (s.usage) usageRow(`${s.reviewer} (${s.role})`, s.usage);
-	if (usageRows.length > 0) lines.push("<details><summary>Token usage</summary>", "", "| Who | Calls | Input | Cache read | Cache write | Output |", "|---|---|---|---|---|---|", ...usageRows, "", "</details>", "");
-	if (d.policyDrift) {
-		const p = d.policyDrift;
-		lines.push(`> This PR was judged by the policy at its base commit (\`${d.baseSha.slice(0, 7)}\`, \`${shortHash(d.policyHash)}\`). \`${esc(p.branch)}\` now has a different policy (\`${p.sha.slice(0, 7)}\`, \`${shortHash(p.hash)}\`); update or rebase this branch to apply it.`, "");
-	}
-	lines.push(`**Gate:** ${d.gate.enforcedConclusion} – ${d.gate.reasons.map(esc).join("; ")}`);
-	if (d.missCandidate) lines.push("", "⚠️ Flagged `review-miss:candidate` for maintainer review.");
-	if (d.merge) {
-		const verdicts = Object.entries(d.merge.verdicts).map(([name, v]) => `${esc(name)}: ${v}`).join(", ");
-		lines.push("", `**Merged** by @${esc(d.merge.by)} at ${esc(d.merge.at)} with the gate ${d.merge.gateConclusion}${verdicts ? ` (${verdicts})` : ""}.`);
-	}
-	lines.push("", embedDecision(d));
-	return lines.join("\n");
-}
-
 // src/adapters/human.ts
 function maintainersOf(policy) {
 	return Object.values(policy.reviewers).flatMap((r) => r.adapter === "human" ? r.maintainers : []).map((m) => m.replace(/^@/, "").toLowerCase());
@@ -4643,6 +4518,315 @@ async function evaluateHumanApproval(i) {
 		approvals: [],
 		reason
 	};
+}
+
+// src/adapters/coderabbit.ts
+const CODERABBIT_TRIGGER_MARKER = "review-orchestrator:coderabbit-trigger";
+/**
+* CodeRabbit marks a comment with this when it skipped a review because of plan limits
+* (observed on real pull requests in 2026-11; the format is not documented, so it may
+* change).
+*/
+const CODERABBIT_RATE_LIMIT_MARKER = "rate limited by coderabbit.ai";
+/**
+* CodeRabbit's own command: resolve its comments and approve the pull request. Posting it
+* also wakes the orchestrator (see jobFromEvent and the workflow's reevaluate job), so a
+* step waiting for CodeRabbit completes.
+*/
+const CODERABBIT_APPROVE_COMMAND = /^@coderabbitai\s+approve\s*$/im;
+/**
+* CodeRabbit, started with an `@coderabbitai review` comment or a label, and observed
+* through the reviews it posts. Auto review should be disabled in .coderabbit.yaml once
+* the orchestrator runs in enforce mode.
+*/
+var CodeRabbitReviewer = class {
+	id;
+	config;
+	capabilities = {
+		trigger: "comment",
+		resultSource: "github_reviews",
+		reportsSeverity: false,
+		costHint: "quota"
+	};
+	constructor(id, config) {
+		this.id = id;
+		this.config = config;
+	}
+	marker(headSha) {
+		return `<!-- ${CODERABBIT_TRIGGER_MARKER}:${headSha} -->`;
+	}
+	/** Our trigger-marker comments for the head commit, oldest (lowest id) first. */
+	async markerComments(run) {
+		const marker = this.marker(run.ctx.headSha);
+		return (await run.gh.listIssueComments(run.repo, run.ctx.number)).filter((c) => c.body.includes(marker)).flatMap((c) => c.id === void 0 ? [] : [{ id: c.id }]).toSorted((a, b) => a.id - b.id);
+	}
+	/**
+	* The latest `@coderabbitai approve` a maintainer with write access posted on the pull
+	* request, on any of its heads. The author's own counts unless `approval.self` is never.
+	*/
+	async maintainerApproval(run) {
+		const { gh, repo, ctx, policy } = run;
+		const maintainers = maintainersOf(policy);
+		if (maintainers.length === 0) return null;
+		const author = ctx.author.login.toLowerCase();
+		const candidates = (await gh.listIssueComments(repo, ctx.number)).filter((c) => CODERABBIT_APPROVE_COMMAND.test(c.body)).filter((c) => maintainers.includes(c.userLogin.toLowerCase())).filter((c) => c.userLogin.toLowerCase() !== author || selfApprovalEnabled(policy)).toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+		for (const c of candidates) if (await hasWriteAccess(gh, repo, c.userLogin)) return {
+			by: c.userLogin.toLowerCase(),
+			at: c.createdAt
+		};
+		return null;
+	}
+	/**
+	* A maintainer who approved CodeRabbit with `@coderabbitai approve` is done with it for this
+	* pull request: later heads complete the step instead of asking CodeRabbit again. A review
+	* CodeRabbit still posts on the head is followed (refresh), so `block_on` keeps working.
+	*/
+	async approvedByMaintainer(run) {
+		const approval = await this.maintainerApproval(run);
+		if (!approval) return null;
+		const { gh, repo, ctx } = run;
+		const onHead = (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login && r.commitId === ctx.headSha).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+		return {
+			state: "completed",
+			completedAt: run.now().toISOString(),
+			severityUnknown: true,
+			...onHead ? {
+				findingsCount: await gh.countReviewComments(repo, ctx.number, onHead.id),
+				...onHead.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
+			} : {},
+			note: `approved by @${approval.by} with \`@coderabbitai approve\`; not requested again for this pull request`
+		};
+	}
+	async trigger(run, _step) {
+		const { gh, repo, ctx } = run;
+		const now = run.now().toISOString();
+		if (run.dryRun) return {
+			state: "skipped",
+			triggeredAt: now,
+			note: "dry run: not triggered"
+		};
+		const approved = await this.approvedByMaintainer(run);
+		if (approved) return {
+			...approved,
+			triggeredAt: now
+		};
+		if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
+			state: "triggered",
+			triggeredAt: now,
+			note: "already triggered for this commit"
+		};
+		if (this.config.budget.debounce_seconds > 0) {
+			const state = await run.debounce(this.config.budget.debounce_seconds);
+			if (state === "superseded") return {
+				state: "skipped",
+				note: "superseded by a newer commit before triggering"
+			};
+			if (state === "wait") return { note: "waiting for more commits before triggering" };
+			if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
+				state: "triggered",
+				triggeredAt: now,
+				note: "already triggered for this commit"
+			};
+		}
+		const marker = this.marker(ctx.headSha);
+		const claimBody = `Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
+		const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
+		if (!(await this.markerComments(run)).slice(0, this.config.budget.max_per_head).map((c) => c.id).includes(claimId)) {
+			try {
+				await gh.deleteIssueComment(repo, claimId);
+			} catch (e) {
+				run.log(`coderabbit ${this.id}: could not delete a duplicate trigger comment: ${e.message}`);
+			}
+			return {
+				state: "triggered",
+				triggeredAt: now,
+				note: "already triggered for this commit"
+			};
+		}
+		try {
+			if (this.config.trigger === "label") {
+				await gh.removeLabel(repo, ctx.number, this.config.label);
+				await gh.addLabels(repo, ctx.number, [this.config.label]);
+			} else await gh.createIssueComment(repo, ctx.number, "@coderabbitai review");
+		} catch (e) {
+			await gh.deleteIssueComment(repo, claimId).catch((err) => {
+				run.log(`coderabbit ${this.id}: could not release the trigger claim: ${err.message}`);
+			});
+			throw e;
+		}
+		return {
+			state: "triggered",
+			triggeredAt: run.now().toISOString()
+		};
+	}
+	/** CodeRabbit's latest review that counts for this step, if any. */
+	async latestReview(run, step) {
+		const { gh, repo, ctx } = run;
+		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
+		return (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
+	}
+	/**
+	* A completed step follows CodeRabbit's latest review on the head, so a change request
+	* submitted after an earlier comment-only review still reaches `block_on` (and a later
+	* approving or comment review clears it).
+	*/
+	async refresh(run, step) {
+		if (step.state !== "completed") return {};
+		const review = await this.latestReview(run, step);
+		if (!review) return {};
+		return {
+			findingsCount: await run.gh.countReviewComments(run.repo, run.ctx.number, review.id),
+			changesRequested: review.state === "CHANGES_REQUESTED"
+		};
+	}
+	async observe(run, step) {
+		const { gh, repo, ctx } = run;
+		if (step.state !== "triggered") return {};
+		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
+		const review = await this.latestReview(run, step);
+		if (review) {
+			const count = await gh.countReviewComments(repo, ctx.number, review.id);
+			return {
+				state: "completed",
+				completedAt: review.submittedAt ?? run.now().toISOString(),
+				findingsCount: count,
+				severityUnknown: true,
+				...review.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
+			};
+		}
+		const approved = await this.approvedByMaintainer(run);
+		if (approved) return approved;
+		if ((await gh.listIssueComments(repo, ctx.number, step.passive ? void 0 : since)).some((c) => c.userLogin === this.config.bot_login && c.body.includes("rate limited by coderabbit.ai"))) return {
+			state: "unavailable",
+			note: "CodeRabbit skipped the review (rate limited)"
+		};
+		return {};
+	}
+};
+
+// src/core/maintainer.ts
+/** Gate reason when only triage asked for a maintainer. */
+const TRIAGE_MAINTAINER_REASON = "maintainer required by triage";
+/** Line in the check run summary next to the triage reasons. */
+const TRIAGE_MAINTAINER_NOTE = "Maintainer required by triage.";
+/**
+* Whether triage asked for a maintainer and the policy lets it. A failed triage never does
+* (failures fall back toward the rules), and the flag can only add a maintainer.
+*/
+function triageAsksForMaintainer(policy, triage) {
+	return policy.triage?.require_human === true && triage.ok && triage.requiresMaintainer === true;
+}
+/**
+* The one place that decides whether a maintainer must approve: a rule's `require_human`,
+* the strategy's `require_human`, or triage with `triage.require_human` on. Each source can
+* only add the requirement.
+*/
+function maintainerRequirement(policy, rule, strategy, triage) {
+	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human;
+	const fromTriage = triageAsksForMaintainer(policy, triage);
+	return {
+		required: fromConfig || fromTriage,
+		byTriage: fromTriage && !fromConfig
+	};
+}
+
+// src/core/decision.ts
+const MARKER = "review-orchestrator:decision";
+const PATTERN = new RegExp(`<!-- ${MARKER}:([A-Za-z0-9+/=]+) -->`);
+/**
+* The decision log is embedded in the check run summary (spec §11). It is base64
+* encoded so that text from the PR or the LLM can never close the HTML comment.
+*/
+function embedDecision(decision) {
+	const b64 = Buffer.from(JSON.stringify(decision), "utf8").toString("base64");
+	return `<!-- ${MARKER}:${b64} -->`;
+}
+function extractDecision(summary) {
+	if (!summary) return null;
+	const m = PATTERN.exec(summary);
+	if (!m?.[1]) return null;
+	try {
+		const parsed = JSON.parse(Buffer.from(m[1], "base64").toString("utf8"));
+		return parsed.schema === 1 ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+const shortHash = (h) => h.replace(/^sha256:/, "").slice(0, 12);
+const esc = (s) => s.replace(/[<>|]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\n/g, " ");
+function checkTitle(d) {
+	const g = d.gate;
+	const shadow = d.mode === "shadow" ? " [shadow]" : "";
+	return `${d.resolution.finalLevel}: ${g.enforcedConclusion}${shadow}`;
+}
+/** Human-readable check run summary, followed by the embedded decision. */
+function renderSummary(d) {
+	const r = d.resolution;
+	const dg = r.downgrade;
+	const lines = [];
+	lines.push(`### Review level ${r.finalLevel}${d.mode === "shadow" ? " (shadow mode)" : ""}`);
+	lines.push("");
+	if (d.levelMeaning) {
+		lines.push(`> ${esc(d.levelMeaning)}`);
+		lines.push("");
+	}
+	if (d.policySource === "builtin") {
+		lines.push("> No `.review-policy.yaml` on the base branch, so the built-in policy was used: review level labels only, nothing is gated. Run `review-orchestrator init` to create one.");
+		lines.push("");
+	}
+	if (d.carriedFrom) lines.push(`> The change is unchanged since \`${d.carriedFrom.slice(0, 7)}\` (for example after a rebase), so its completed reviews carry over and were not run again.`, "");
+	lines.push("| | |");
+	lines.push("|---|---|");
+	lines.push(`| Base commit | \`${d.baseSha.slice(0, 7)}\` |`);
+	lines.push(`| Policy | \`${shortHash(d.policyHash)}\` (read from the base commit) |`);
+	lines.push(`| Rule level | ${d.rule.level} (floor ${d.rule.floor}) |`);
+	lines.push(`| Matched rules | ${d.rule.matched.join(", ") || "none"} |`);
+	lines.push(`| Triage | ${d.triage.ok ? `${d.triage.proposedLevel}${d.triage.requiresMaintainer ? " (asks for a maintainer)" : ""}` : `unavailable (${esc(d.triage.error ?? "not configured")})`} |`);
+	const verified = Object.entries(d.checkers).filter(([, v]) => v).map(([k]) => k);
+	lines.push(`| Checkers passed | ${verified.join(", ") || "none"} |`);
+	lines.push(`| Downgrade | ${dg.reason}${dg.className ? ` (class ${dg.className}, stage ${dg.effectiveStage}${dg.effectiveStage !== dg.stage ? `, configured ${dg.stage}` : ""})` : ""}${dg.targetLevel && dg.reason === "shadow" ? ` would be ${dg.targetLevel}` : ""} |`);
+	lines.push(`| Audit | ${r.audit ? "yes" : "no"} |`);
+	lines.push(`| Maintainer approval | ${d.gate.humanRequired ? d.gate.humanApproved ? "approved" : d.gate.humanAtMerge ? "decided at merge" : "required" : "not required"} |`);
+	lines.push("");
+	if (d.steps.length) {
+		lines.push("| Reviewer | Role | State | Findings | Verdict |");
+		lines.push("|---|---|---|---|---|");
+		for (const s of d.steps) {
+			const f = s.findingsCount === void 0 ? "-" : `${s.findingsCount}${s.maxSeverity ? ` (max ${s.maxSeverity})` : ""}`;
+			lines.push(`| ${s.reviewer} | ${s.role} | ${s.state}${s.note ? ` – ${esc(s.note)}` : ""} | ${f} | ${s.verdict ? `${s.verdict}${s.verdictReason ? ` – ${esc(s.verdictReason)}` : ""}` : "-"} |`);
+		}
+		lines.push("");
+	}
+	if (d.sampled) {
+		const names = d.sampled.reviewers.map(esc).join(", ");
+		lines.push(`Sampled for a second review by ${names} (${Math.round(d.sampled.rate * 1e3) / 10}% of ${d.strategyLevel} pull requests).`, "");
+	}
+	if (d.triage.ok && d.triage.requiresMaintainer) lines.push(`${TRIAGE_MAINTAINER_NOTE} The reasons below are the model's.`, "");
+	if (d.triage.ok && d.triage.reasons.length) {
+		lines.push("<details><summary>Triage reasons (model output)</summary>");
+		lines.push("");
+		for (const reason of d.triage.reasons) lines.push(`- ${esc(reason)}`);
+		lines.push("");
+		lines.push("</details>");
+		lines.push("");
+	}
+	const usageRows = [];
+	const usageRow = (who, u) => usageRows.push(`| ${esc(who)} | ${u.calls} | ${u.inputTokens} | ${u.cacheReadTokens} | ${u.cacheWriteTokens} | ${u.outputTokens} |`);
+	if (d.triage.usage) usageRow("triage", d.triage.usage);
+	for (const s of d.steps) if (s.usage) usageRow(`${s.reviewer} (${s.role})`, s.usage);
+	if (usageRows.length > 0) lines.push("<details><summary>Token usage</summary>", "", "| Who | Calls | Input | Cache read | Cache write | Output |", "|---|---|---|---|---|---|", ...usageRows, "", "</details>", "");
+	if (d.policyDrift) {
+		const p = d.policyDrift;
+		lines.push(`> This PR was judged by the policy at its base commit (\`${d.baseSha.slice(0, 7)}\`, \`${shortHash(d.policyHash)}\`). \`${esc(p.branch)}\` now has a different policy (\`${p.sha.slice(0, 7)}\`, \`${shortHash(p.hash)}\`); update or rebase this branch to apply it.`, "");
+	}
+	lines.push(`**Gate:** ${d.gate.enforcedConclusion} – ${d.gate.reasons.map(esc).join("; ")}`);
+	if (d.missCandidate) lines.push("", "⚠️ Flagged `review-miss:candidate` for maintainer review.");
+	if (d.merge) {
+		const verdicts = Object.entries(d.merge.verdicts).map(([name, v]) => `${esc(name)}: ${v}`).join(", ");
+		lines.push("", `**Merged** by @${esc(d.merge.by)} at ${esc(d.merge.at)} with the gate ${d.merge.gateConclusion}${verdicts ? ` (${verdicts})` : ""}.`);
+	}
+	lines.push("", embedDecision(d));
+	return lines.join("\n");
 }
 
 // src/core/levels.ts
@@ -5330,7 +5514,8 @@ function jobFromEvent(event, p, opts) {
 		if (p.sender?.type === "Bot" || p.sender?.login?.endsWith("[bot]")) return null;
 		const issue = p.issue;
 		const body = p.comment?.body ?? "";
-		if (!issue?.number || !issue.pull_request || !body.includes("/review-orchestrator approve")) return null;
+		const approval = body.includes("/review-orchestrator approve") || CODERABBIT_APPROVE_COMMAND.test(body);
+		if (!issue?.number || !issue.pull_request || !approval) return null;
 		return {
 			repo,
 			installationId,
@@ -78706,140 +78891,6 @@ function createLlmClient(config, env = process.env) {
 		case "bedrock": return new BedrockClient(config, env);
 	}
 }
-
-// src/adapters/coderabbit.ts
-const CODERABBIT_TRIGGER_MARKER = "review-orchestrator:coderabbit-trigger";
-/**
-* CodeRabbit marks a comment with this when it skipped a review because of plan limits
-* (observed on real pull requests in 2026-11; the format is not documented, so it may
-* change).
-*/
-const CODERABBIT_RATE_LIMIT_MARKER = "rate limited by coderabbit.ai";
-/**
-* CodeRabbit, started with an `@coderabbitai review` comment or a label, and observed
-* through the reviews it posts. Auto review should be disabled in .coderabbit.yaml once
-* the orchestrator runs in enforce mode.
-*/
-var CodeRabbitReviewer = class {
-	id;
-	config;
-	capabilities = {
-		trigger: "comment",
-		resultSource: "github_reviews",
-		reportsSeverity: false,
-		costHint: "quota"
-	};
-	constructor(id, config) {
-		this.id = id;
-		this.config = config;
-	}
-	marker(headSha) {
-		return `<!-- ${CODERABBIT_TRIGGER_MARKER}:${headSha} -->`;
-	}
-	/** Our trigger-marker comments for the head commit, oldest (lowest id) first. */
-	async markerComments(run) {
-		const marker = this.marker(run.ctx.headSha);
-		return (await run.gh.listIssueComments(run.repo, run.ctx.number)).filter((c) => c.body.includes(marker)).flatMap((c) => c.id === void 0 ? [] : [{ id: c.id }]).toSorted((a, b) => a.id - b.id);
-	}
-	async trigger(run, _step) {
-		const { gh, repo, ctx } = run;
-		const now = run.now().toISOString();
-		if (run.dryRun) return {
-			state: "skipped",
-			triggeredAt: now,
-			note: "dry run: not triggered"
-		};
-		if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
-			state: "triggered",
-			triggeredAt: now,
-			note: "already triggered for this commit"
-		};
-		if (this.config.budget.debounce_seconds > 0) {
-			const state = await run.debounce(this.config.budget.debounce_seconds);
-			if (state === "superseded") return {
-				state: "skipped",
-				note: "superseded by a newer commit before triggering"
-			};
-			if (state === "wait") return { note: "waiting for more commits before triggering" };
-			if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
-				state: "triggered",
-				triggeredAt: now,
-				note: "already triggered for this commit"
-			};
-		}
-		const marker = this.marker(ctx.headSha);
-		const claimBody = `Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
-		const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
-		if (!(await this.markerComments(run)).slice(0, this.config.budget.max_per_head).map((c) => c.id).includes(claimId)) {
-			try {
-				await gh.deleteIssueComment(repo, claimId);
-			} catch (e) {
-				run.log(`coderabbit ${this.id}: could not delete a duplicate trigger comment: ${e.message}`);
-			}
-			return {
-				state: "triggered",
-				triggeredAt: now,
-				note: "already triggered for this commit"
-			};
-		}
-		try {
-			if (this.config.trigger === "label") {
-				await gh.removeLabel(repo, ctx.number, this.config.label);
-				await gh.addLabels(repo, ctx.number, [this.config.label]);
-			} else await gh.createIssueComment(repo, ctx.number, "@coderabbitai review");
-		} catch (e) {
-			await gh.deleteIssueComment(repo, claimId).catch((err) => {
-				run.log(`coderabbit ${this.id}: could not release the trigger claim: ${err.message}`);
-			});
-			throw e;
-		}
-		return {
-			state: "triggered",
-			triggeredAt: run.now().toISOString()
-		};
-	}
-	/** CodeRabbit's latest review that counts for this step, if any. */
-	async latestReview(run, step) {
-		const { gh, repo, ctx } = run;
-		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
-		return (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).filter((r) => r.commitId === ctx.headSha || !step.passive && r.submittedAt !== null && r.submittedAt >= since).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""))[0];
-	}
-	/**
-	* A completed step follows CodeRabbit's latest review on the head, so a change request
-	* submitted after an earlier comment-only review still reaches `block_on` (and a later
-	* approving or comment review clears it).
-	*/
-	async refresh(run, step) {
-		if (step.state !== "completed") return {};
-		const review = await this.latestReview(run, step);
-		if (!review) return {};
-		return {
-			findingsCount: await run.gh.countReviewComments(run.repo, run.ctx.number, review.id),
-			changesRequested: review.state === "CHANGES_REQUESTED"
-		};
-	}
-	async observe(run, step) {
-		const { gh, repo, ctx } = run;
-		if (step.state !== "triggered") return {};
-		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
-		const review = await this.latestReview(run, step);
-		if (review) {
-			const count = await gh.countReviewComments(repo, ctx.number, review.id);
-			return {
-				state: "completed",
-				completedAt: review.submittedAt ?? run.now().toISOString(),
-				findingsCount: count,
-				severityUnknown: true,
-				...review.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
-			};
-		}
-		if ((await gh.listIssueComments(repo, ctx.number, step.passive ? void 0 : since)).some((c) => c.userLogin === this.config.bot_login && c.body.includes("rate limited by coderabbit.ai"))) return {
-			state: "unavailable",
-			note: "CodeRabbit skipped the review (rate limited)"
-		};
-		return {};
-	}
-};
 
 // src/core/diff.ts
 /**

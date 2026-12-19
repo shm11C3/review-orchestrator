@@ -175,6 +175,7 @@ jobs:
   # commit (branch protection dismisses stale approvals on every push) counts for no head,
   # and CodeRabbit edits its summary comment on every push but only a rate-limit notice
   # matters (the text the coderabbit adapter looks for; `contains` ignores case).
+  # A maintainer's `@coderabbitai approve` completes a CodeRabbit step that is waiting.
   reevaluate:
     if: >-
       (github.event_name == 'pull_request_review'
@@ -185,7 +186,8 @@ jobs:
         && github.event.issue.pull_request
         && ((github.event.comment.user.login == 'coderabbitai[bot]'
             && contains(github.event.comment.body, 'rate limited by coderabbit.ai'))
-          || startsWith(github.event.comment.body, '/review-orchestrator approve ')))
+          || startsWith(github.event.comment.body, '/review-orchestrator approve ')
+          || contains(github.event.comment.body, '@coderabbitai approve')))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # Explicit permissions: without a block this job would inherit whatever the caller

@@ -985,7 +985,7 @@ describe("closing the gate of superseded heads", () => {
 
     const old = gh.checkRuns.find((c) => c.headSha === "head7");
     expect(old).toMatchObject({ status: "completed", conclusion: "cancelled" });
-    expect(old?.title).toBe("Superseded by head7b (was: L3: pending)");
+    expect(old?.title).toBe("Superseded by head7b (was: L3: Waiting for coderabbit, self)");
     // Kept, so a later head with the same change can still take over its reviews.
     expect(extractDecision(old?.summary)?.headSha).toBe("head7");
     expect(gh.statusWrites.filter((s) => s.sha === "head7").at(-1)?.state).toBe("error");

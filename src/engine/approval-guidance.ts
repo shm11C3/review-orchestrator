@@ -4,7 +4,7 @@ import {
   maintainersOf,
   NO_COMMENT_APPROVAL_RULES,
 } from "../adapters/human.js";
-import { triageAsksForMaintainer } from "../core/maintainer.js";
+import { maintainerSources } from "../core/maintainer.js";
 import type { Decision } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
@@ -31,19 +31,16 @@ const mention = (login: string): string => `@​${login}`;
 
 /** Why a maintainer is needed, from the decision and the policy only (no model text). */
 function whyNeeded(d: Decision, policy: Policy): string {
-  const ruleNames = new Set(d.rule.matched);
-  const rules = policy.rules.filter((r) => r.require_human && ruleNames.has(r.name));
-  const strategy = policy.strategies[d.strategyLevel];
-  const byStrategy =
-    strategy !== undefined && "require_human" in strategy && strategy.require_human;
+  const src = maintainerSources(policy, d);
   const parts: string[] = [];
-  if (rules.length > 0) {
+  if (src.rules.length > 0) {
+    const one = src.rules.length === 1;
     parts.push(
-      `${rules.length === 1 ? "rule" : "rules"} ${rules.map((r) => code(r.name)).join(", ")} require${rules.length === 1 ? "s" : ""} a maintainer`,
+      `${one ? "rule" : "rules"} ${src.rules.map(code).join(", ")} require${one ? "s" : ""} a maintainer`,
     );
   }
-  if (byStrategy) parts.push(`the ${d.strategyLevel} strategy requires a maintainer`);
-  if (triageAsksForMaintainer(policy, d.triage)) parts.push("triage asked for a maintainer");
+  if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
+  if (src.triage) parts.push("triage asked for a maintainer");
   if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
   return `${parts.join("; ")}.`;
 }

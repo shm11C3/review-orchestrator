@@ -78,7 +78,13 @@ describe("review-gate commit status", () => {
       ["head1", "review-gate", "failure"],
     ]);
     expect(gh.statusWrites[0]?.description).toBe("Reviewing");
-    expect(gh.statusOf("head1", "review-gate")?.description).toBe(r.decision.gate.reasons[0]);
+    // Says what a maintainer must clear and why, the same line as the check run's title.
+    expect(gh.statusOf("head1", "review-gate")?.description).toBe(
+      "Needs maintainer approval (rule release; L4 strategy)",
+    );
+    expect(gh.checkRuns.at(-1)?.title).toBe(
+      "L4: Needs maintainer approval (rule release; L4 strategy)",
+    );
   });
 
   // Protects: a passing gate is `success`, matching the successful check run.
@@ -101,7 +107,8 @@ describe("review-gate commit status", () => {
     expect(gh.checkRuns.at(-1)).toMatchObject({ conclusion: "neutral" });
     expect(gh.statusOf("head1", "review-gate")).toMatchObject({
       state: "success",
-      description: "shadow mode: not enforced",
+      description:
+        "Not enforced (shadow mode): Waiting for coderabbit, self, then maintainer approval (rule release; L4 strategy)",
     });
   });
 

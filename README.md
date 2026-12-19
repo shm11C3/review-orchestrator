@@ -436,6 +436,14 @@ check "review-gate" is expected` although the check passed. A commit status belo
 suite, so the rule always sees it. The workflow needs `statuses: write` for this; without
 it the run logs a warning and continues, and the check run is still written. A dry run
 writes neither.
+
+The check run's title and the commit status say why the gate is where it is, in one line
+built from policy names, reviewer names and logins (never model output): `L4: Waiting for
+coderabbit, then maintainer approval (rule release)`, `L1: Needs maintainer approval (rule
+release-and-security)`, `L4: Needs maintainer approval (coderabbit requested changes)`,
+`L3: claude requested changes`, `L4: Passed, approved by alice`. In shadow mode the status
+starts with `Not enforced (shadow mode):`.
+
 Before each request the orchestrator leaves a short comment (no mention) for the commit; it
 counts them to enforce `max_per_head` and to keep concurrent runs from requesting the same
 review twice. With `trigger: comment` the `@coderabbitai review` comment follows it.

@@ -21,6 +21,7 @@ import { newerDefaultBranchPolicy } from "./policy-drift.js";
 import { progress } from "./progress.js";
 import { CHECK_NAME, FAILED_STATUS, REVIEWING_STATUS, writeGate } from "./gate-write.js";
 import { publish } from "./publish.js";
+import { closeSupersededGates, placeholderMarker } from "./supersede.js";
 
 export const DEFAULT_POLICY_PATH = ".review-policy.yaml";
 
@@ -174,6 +175,7 @@ const MAX_ERROR_LENGTH = 500;
 async function startPlaceholder(
   gh: GitHubPort,
   repo: RepoRef,
+  number: number,
   headSha: string,
   log: (m: string) => void,
 ): Promise<number | undefined> {
@@ -186,7 +188,7 @@ async function startPlaceholder(
         name: CHECK_NAME,
         status: "in_progress",
         title: "Reviewing",
-        summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.`,
+        summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.\n\n${placeholderMarker(number)}`,
       },
       REVIEWING_STATUS,
       log,
@@ -311,7 +313,12 @@ export async function handlePullRequest(
   const placeholderId =
     opts.dryRun || opts.existingOnly || reuse || existing
       ? undefined
-      : await startPlaceholder(gh, repo, ctx.headSha, log);
+      : await startPlaceholder(gh, repo, ctx.number, ctx.headSha, log);
+  // Before the slow part (triage, reviews, debounce): the next push cancels this run, and
+  // the run for that push then closes this head's gate in turn.
+  if (!opts.dryRun && !opts.existingOnly) {
+    await closeSupersededGates(gh, repo, ctx.number, ctx.headSha, log);
+  }
   try {
     return await decideAndPublish();
   } catch (e) {

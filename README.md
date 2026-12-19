@@ -438,6 +438,11 @@ Before each request the orchestrator leaves a short comment (no mention) for the
 counts them to enforce `max_per_head` and to keep concurrent runs from requesting the same
 review twice. With `trigger: comment` the `@coderabbitai review` comment follows it.
 
+When a new commit arrives, the `review-gate` left open on earlier commits (a pending gate,
+or the placeholder of a run the push cancelled) is completed as `cancelled`, titled
+`Superseded by <commit>`, with the commit status set to `error`. Gates that had finished are
+left as they were.
+
 The workflow uses `pull_request_target` so it works for forks. That is safe only because
 nothing from the PR is checked out or executed. The policy is always read from the base
 commit, so a PR cannot change the rules it is judged by.

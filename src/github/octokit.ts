@@ -415,7 +415,14 @@ export class OctokitPort implements GitHubPort {
       per_page: 10,
     });
     const run = data.check_runs[0];
-    return run ? { id: run.id, summary: run.output.summary ?? null } : null;
+    return run
+      ? {
+          id: run.id,
+          summary: run.output.summary ?? null,
+          status: run.status,
+          title: run.output.title,
+        }
+      : null;
   }
 
   async listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]> {

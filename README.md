@@ -443,6 +443,11 @@ ask CodeRabbit again: its step completes with that approval. Posting the command
 the pull request, so a step already waiting completes too. A review CodeRabbit still posts on
 the head is followed as before.
 
+When a new commit arrives, the `review-gate` left open on earlier commits (a pending gate,
+or the placeholder of a run the push cancelled) is completed as `cancelled`, titled
+`Superseded by <commit>`, with the commit status set to `error`. Gates that had finished are
+left as they were.
+
 The workflow uses `pull_request_target` so it works for forks. That is safe only because
 nothing from the PR is checked out or executed. The policy is always read from the base
 commit, so a PR cannot change the rules it is judged by.

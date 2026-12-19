@@ -11,6 +11,7 @@ import {
   NoPolicyError,
 } from "../src/engine/handle.js";
 import { mergeFromEvent, recordMerge } from "../src/engine/merge.js";
+import { placeholderMarker } from "../src/engine/supersede.js";
 import { FakeGitHub, FakeLlm, file, REPO } from "./fakes.js";
 import { POLICY_YAML } from "./policy-fixture.js";
 import { loadPolicy } from "../src/policy/load.js";
@@ -966,6 +967,111 @@ describe("in-progress review-gate", () => {
       return write(r, w);
     };
     await expect(run(7, { adapters })).rejects.toThrow("original");
+  });
+});
+
+describe("closing the gate of superseded heads", () => {
+  // Protects: a pending gate is in_progress while it waits, so without this every commit a
+  // push replaced keeps a review-gate that never finishes.
+  it("completes an earlier head's pending gate as cancelled and keeps its decision", async () => {
+    const { gh, run } = setup();
+    const pr = gh.addPr(7, [file("apps/api/src/server.ts")]);
+    await run(7);
+    expect(gh.checkRuns[0]).toMatchObject({ headSha: "head7", status: "in_progress" });
+
+    pr.pull.headSha = "head7b";
+    gh.earlierHeads.set(7, ["head7"]);
+    await run(7);
+
+    const old = gh.checkRuns.find((c) => c.headSha === "head7");
+    expect(old).toMatchObject({ status: "completed", conclusion: "cancelled" });
+    expect(old?.title).toBe("Superseded by head7b (was: L3: pending)");
+    // Kept, so a later head with the same change can still take over its reviews.
+    expect(extractDecision(old?.summary)?.headSha).toBe("head7");
+    expect(gh.statusWrites.filter((s) => s.sha === "head7").at(-1)?.state).toBe("error");
+    expect(gh.checkRuns.find((c) => c.headSha === "head7b")?.status).toBe("in_progress");
+  });
+
+  // Protects: a run cancelled by the next push leaves its "Reviewing" placeholder open.
+  it("completes a placeholder that a cancelled run left behind", async () => {
+    const { gh, run } = setup();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    gh.checkRuns.push({
+      id: 500,
+      headSha: "old7",
+      name: "review-gate",
+      status: "in_progress",
+      title: "Reviewing",
+      summary: `review-orchestrator is deciding\n\n${placeholderMarker(7)}`,
+    });
+    gh.earlierHeads.set(7, ["old7"]);
+    await run(7);
+    expect(gh.checkRuns.find((c) => c.id === 500)).toMatchObject({
+      status: "completed",
+      conclusion: "cancelled",
+      title: "Superseded by head7 (was: Reviewing)",
+    });
+  });
+
+  // Protects: with stacked pull requests an earlier commit here can be another pull
+  // request's head; its gate is that pull request's and stays open.
+  it("leaves another pull request's gate on a shared commit alone", async () => {
+    const { gh, run } = setup();
+    const other = gh.addPr(8, [file("apps/api/src/server.ts")]);
+    await run(8);
+    const placeholder = {
+      id: 503,
+      headSha: "old7",
+      name: "review-gate",
+      status: "in_progress" as const,
+      title: "Reviewing",
+      summary: `review-orchestrator is deciding\n\n${placeholderMarker(8)}`,
+    };
+    gh.checkRuns.push(placeholder);
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    gh.earlierHeads.set(7, [other.pull.headSha, "old7"]);
+    await run(7);
+    expect(gh.checkRuns.find((c) => c.headSha === "head8")?.status).toBe("in_progress");
+    expect(gh.checkRuns.find((c) => c.id === 503)?.status).toBe("in_progress");
+  });
+
+  // Protects: a finished gate on an earlier head is a final result, not rewritten.
+  it("leaves completed gates alone", async () => {
+    const { gh, run } = setup();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    gh.checkRuns.push({
+      id: 501,
+      headSha: "old7",
+      name: "review-gate",
+      status: "completed",
+      conclusion: "success",
+      title: "L1: success",
+      summary: "done",
+    });
+    gh.earlierHeads.set(7, ["old7"]);
+    await run(7);
+    expect(gh.checkRuns.find((c) => c.id === 501)).toMatchObject({
+      conclusion: "success",
+      title: "L1: success",
+    });
+  });
+
+  // Protects: re-evaluation runs (reviews, comments) never touch other heads.
+  it("does nothing in a re-evaluation run", async () => {
+    const { gh, run } = setup();
+    gh.addPr(7, [file("apps/api/src/server.ts")]);
+    await run(7);
+    gh.checkRuns.push({
+      id: 502,
+      headSha: "old7",
+      name: "review-gate",
+      status: "in_progress",
+      title: "Reviewing",
+      summary: "x",
+    });
+    gh.earlierHeads.set(7, ["old7"]);
+    await run(7, { existingOnly: true });
+    expect(gh.checkRuns.find((c) => c.id === 502)?.status).toBe("in_progress");
   });
 });
 

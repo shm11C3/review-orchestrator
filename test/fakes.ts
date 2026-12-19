@@ -241,7 +241,7 @@ export class FakeGitHub implements GitHubPort {
   }
   async findCheckRun(_r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null> {
     const run = this.checkRuns.toReversed().find((c) => c.headSha === headSha && c.name === name);
-    return run ? { id: run.id, summary: run.summary } : null;
+    return run ? { id: run.id, summary: run.summary, status: run.status, title: run.title } : null;
   }
   /** Earlier head commits per pull request, newest first (rebased away or older commits). */
   earlierHeads = new Map<number, string[]>();

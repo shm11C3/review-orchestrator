@@ -169,13 +169,22 @@ jobs:
   # advance the decision the pull request run recorded for the head; they never decide.
   # Own concurrency group: GitHub cancels a queued job when another enters the same group,
   # so sharing the group above would let a review cancel the queued push run.
+  #
+  # Only events that can change the gate start a run, so that the burst a push brings does
+  # not fill the queue (see the concurrency note below): a dismissed review on an older
+  # commit (branch protection dismisses stale approvals on every push) counts for no head,
+  # and CodeRabbit edits its summary comment on every push but only a rate-limit notice
+  # matters (the text the coderabbit adapter looks for; `contains` ignores case).
   reevaluate:
     if: >-
       (github.event_name == 'pull_request_review'
-        && github.event.pull_request.head.repo.full_name == github.repository)
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && (github.event.action != 'dismissed'
+          || github.event.review.commit_id == github.event.pull_request.head.sha))
       || (github.event_name == 'issue_comment'
         && github.event.issue.pull_request
-        && (github.event.comment.user.login == 'coderabbitai[bot]'
+        && ((github.event.comment.user.login == 'coderabbitai[bot]'
+            && contains(github.event.comment.body, 'rate limited by coderabbit.ai'))
           || startsWith(github.event.comment.body, '/review-orchestrator approve ')))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -193,7 +202,8 @@ jobs:
       group: review-orchestrator-reevaluate-${{ github.event.pull_request.number || github.event.issue.number }}
       # Queue, do not cancel: a cancelled run stays on the pull request as a failed check.
       # Each run reads the current state, so a queued run still catches everything; GitHub
-      # keeps one waiting run per group, so only a third event in quick succession cancels.
+      # keeps one waiting run per group, so only a third event in quick succession cancels
+      # (which is why the `if` above lets only gate-changing events in).
       cancel-in-progress: false
     steps:
       - name: Check out review-orchestrator itself (never the pull request)

@@ -86091,6 +86091,54 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	};
 }
 
+// src/engine/supersede.ts
+/** Earlier heads looked at; older ones were closed by the runs for the heads after them. */
+const MAX_EARLIER_HEADS$1 = 5;
+const SUPERSEDED_PREFIX = "Superseded by";
+/** Names the pull request in an in-progress placeholder, which has no decision yet. */
+function placeholderMarker(number) {
+	return `<!-- review-orchestrator:placeholder:pr=${number} -->`;
+}
+/**
+* Close the `review-gate` left open on earlier heads of the pull request: a pending gate
+* stays `in_progress` while it waits, and a run cancelled by the next push never finishes
+* its placeholder, so without this every superseded commit keeps a gate that never ends.
+*
+* The conclusion is `cancelled`, never neutral or success: those satisfy a required check,
+* and the head can move back to an earlier commit (a force push), whose run then writes the
+* gate again. The summary, and with it the recorded decision, is kept, so a later head with
+* the same change can still take over its reviews. Completed gates are final results and
+* are left alone. Best effort: a failure here never fails the run.
+*/
+async function closeSupersededGates(gh, repo, number, headSha, log) {
+	const short = headSha.slice(0, 7);
+	try {
+		const heads = (await gh.listEarlierHeads(repo, number, 6)).filter((h) => h !== headSha).slice(0, MAX_EARLIER_HEADS$1);
+		for (const sha of heads) {
+			const run = await gh.findCheckRun(repo, sha, CHECK_NAME);
+			if (!run || run.status === void 0 || run.status === "completed") continue;
+			const decision = extractDecision(run.summary);
+			if (!(decision ? decision.pr === number : (run.summary ?? "").includes(placeholderMarker(number)))) continue;
+			const was = decision ? checkTitle(decision) : run.title ?? "Reviewing";
+			await writeGate(gh, repo, {
+				id: run.id,
+				headSha: sha,
+				name: CHECK_NAME,
+				status: "completed",
+				conclusion: "cancelled",
+				title: `${SUPERSEDED_PREFIX} ${short} (was: ${was})`,
+				summary: run.summary ?? `review-orchestrator stopped reviewing \`${sha.slice(0, 7)}\`: \`${short}\` is reviewed instead.`
+			}, {
+				state: "error",
+				description: `${SUPERSEDED_PREFIX} ${short}: the newer commit is reviewed instead`
+			}, log);
+			log(`closed the review-gate of ${sha.slice(0, 7)}: superseded by ${short}`);
+		}
+	} catch (e) {
+		log(`could not close the review-gate of earlier commits: ${e.message}`);
+	}
+}
+
 // src/engine/handle.ts
 const DEFAULT_POLICY_PATH = ".review-policy.yaml";
 var NoPolicyError = class extends Error {
@@ -86160,14 +86208,14 @@ async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
 	return null;
 }
 const MAX_ERROR_LENGTH = 500;
-async function startPlaceholder(gh, repo, headSha, log) {
+async function startPlaceholder(gh, repo, number, headSha, log) {
 	try {
 		return await writeGate(gh, repo, {
 			headSha,
 			name: CHECK_NAME,
 			status: "in_progress",
 			title: "Reviewing",
-			summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.`
+			summary: `review-orchestrator is deciding the review level and running the reviewers for \`${headSha.slice(0, 7)}\`.\n\n${placeholderMarker(number)}`
 		}, REVIEWING_STATUS, log);
 	} catch (e) {
 		log(`could not create the in-progress check: ${e.message}`);
@@ -86235,7 +86283,8 @@ async function handlePullRequest(opts) {
 		log(`skipped: ${skipped}`);
 		return { skipped };
 	}
-	const placeholderId = opts.dryRun || opts.existingOnly || reuse || existing ? void 0 : await startPlaceholder(gh, repo, ctx.headSha, log);
+	const placeholderId = opts.dryRun || opts.existingOnly || reuse || existing ? void 0 : await startPlaceholder(gh, repo, ctx.number, ctx.headSha, log);
+	if (!opts.dryRun && !opts.existingOnly) await closeSupersededGates(gh, repo, ctx.number, ctx.headSha, log);
 	try {
 		return await decideAndPublish();
 	} catch (e) {
@@ -89428,7 +89477,9 @@ var OctokitPort = class {
 		const run = data.check_runs[0];
 		return run ? {
 			id: run.id,
-			summary: run.output.summary ?? null
+			summary: run.output.summary ?? null,
+			status: run.status,
+			title: run.output.title
 		} : null;
 	}
 	async listEarlierHeads(r, number, limit) {

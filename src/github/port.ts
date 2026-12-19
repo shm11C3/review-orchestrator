@@ -114,6 +114,9 @@ export interface CommentInfo {
 export interface CheckRunInfo {
   id: number;
   summary: string | null;
+  /** "queued" | "in_progress" | "completed"; absent when unknown. */
+  status?: string;
+  title?: string | null;
 }
 
 export interface CheckRunAction {
@@ -140,7 +143,7 @@ export interface CheckRunWrite {
   headSha: string;
   name: string;
   status: "in_progress" | "completed";
-  conclusion?: "success" | "neutral" | "action_required" | "failure";
+  conclusion?: "success" | "neutral" | "action_required" | "failure" | "cancelled";
   title: string;
   summary: string;
   /** Buttons; only a GitHub App receives the clicks (spec §18.7). */

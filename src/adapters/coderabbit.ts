@@ -14,8 +14,12 @@ export const CODERABBIT_TRIGGER_MARKER = "review-orchestrator:coderabbit-trigger
  */
 export const CODERABBIT_RATE_LIMIT_MARKER = "rate limited by coderabbit.ai";
 
-/** CodeRabbit's own command: resolve its comments and approve the pull request. */
-const APPROVE_COMMAND = /^@coderabbitai\s+approve\s*$/im;
+/**
+ * CodeRabbit's own command: resolve its comments and approve the pull request. Posting it
+ * also wakes the orchestrator (see jobFromEvent and the workflow's reevaluate job), so a
+ * step waiting for CodeRabbit completes.
+ */
+export const CODERABBIT_APPROVE_COMMAND = /^@coderabbitai\s+approve\s*$/im;
 
 /**
  * CodeRabbit, started with an `@coderabbitai review` comment or a label, and observed
@@ -59,7 +63,7 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
     if (maintainers.length === 0) return null;
     const author = ctx.author.login.toLowerCase();
     const candidates = (await gh.listIssueComments(repo, ctx.number))
-      .filter((c) => APPROVE_COMMAND.test(c.body))
+      .filter((c) => CODERABBIT_APPROVE_COMMAND.test(c.body))
       .filter((c) => maintainers.includes(c.userLogin.toLowerCase()))
       .filter((c) => c.userLogin.toLowerCase() !== author || selfApprovalEnabled(policy))
       .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));

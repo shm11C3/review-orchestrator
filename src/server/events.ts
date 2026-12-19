@@ -1,3 +1,4 @@
+import { CODERABBIT_APPROVE_COMMAND } from "../adapters/coderabbit.js";
 import { extractDecision } from "../core/decision.js";
 import { CHECK_NAME } from "../engine/publish.js";
 import type { Job } from "./types.js";
@@ -79,8 +80,10 @@ export function jobFromEvent(
     if (p.sender?.type === "Bot" || p.sender?.login?.endsWith("[bot]")) return null;
     const issue = p.issue as { number?: number; pull_request?: unknown } | undefined;
     const body = (p.comment as { body?: string } | undefined)?.body ?? "";
-    if (!issue?.number || !issue.pull_request || !body.includes(COMMENT_APPROVAL_PREFIX))
-      return null;
+    // `@coderabbitai approve` completes a waiting CodeRabbit step, so it needs a run too.
+    const approval =
+      body.includes(COMMENT_APPROVAL_PREFIX) || CODERABBIT_APPROVE_COMMAND.test(body);
+    if (!issue?.number || !issue.pull_request || !approval) return null;
     return { repo, installationId, number: issue.number, reason };
   }
 

@@ -439,8 +439,9 @@ counts them to enforce `max_per_head` and to keep concurrent runs from requestin
 review twice. With `trigger: comment` the `@coderabbitai review` comment follows it.
 Once a maintainer with write access approves CodeRabbit with `@coderabbitai approve` (the
 author too, unless `approval.self` is `never`), later commits of the pull request do not
-ask CodeRabbit again: its step completes with that approval. A review CodeRabbit still posts
-on the head is followed as before.
+ask CodeRabbit again: its step completes with that approval. Posting the command re-evaluates
+the pull request, so a step already waiting completes too. A review CodeRabbit still posts on
+the head is followed as before.
 
 The workflow uses `pull_request_target` so it works for forks. That is safe only because
 nothing from the PR is checked out or executed. The policy is always read from the base

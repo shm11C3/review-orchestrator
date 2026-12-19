@@ -18,6 +18,12 @@ const WAITED_FOR = new Set(["primary", "cascade", "fallback", "sample"]);
 
 const unique = (xs: string[]): string[] => [...new Set(xs)];
 
+const isOpen = (s: ReviewStep): boolean => s.state === "planned" || s.state === "triggered";
+
+/** `evaluateGate`'s reasons that block because a required review is missing. */
+const isReviewerBlocker = (r: string): boolean =>
+  r.startsWith("required reviewer") || r.includes("does not satisfy the required review");
+
 /**
  * What asks for a maintainer, as short phrases: the findings that hold the gate, then the
  * rules, the strategy and triage. Built from reviewer names, rule names and levels only.
@@ -56,35 +62,46 @@ function enforcedHeadline(i: HeadlineInput): string {
   switch (g.enforcedConclusion) {
     case "pending": {
       if (i.draft) return "Draft: reviewers start when it is ready for review";
-      const open = unique(
-        i.steps
-          .filter((s) => WAITED_FOR.has(s.role))
-          .filter((s) => s.state === "planned" || s.state === "triggered")
-          .map((s) => s.reviewer),
+      const open = i.steps.filter((s) => WAITED_FOR.has(s.role) && isOpen(s));
+      // A planned cascade or fallback step only runs if an earlier step escalates or is
+      // unavailable, so it is not named while something else is under way. When nothing
+      // is (a deferred step), the first open step in chain order is what the gate waits on.
+      const active = open.filter(
+        (s) => s.state === "triggered" || s.role === "primary" || s.role === "sample",
       );
-      const waiting = open.length > 0 ? `Waiting for ${open.join(", ")}` : "Waiting for reviewers";
+      const first = open.find((s) => s.role !== "fallback") ?? open[0];
+      const named = unique(
+        (active.length > 0 ? active : first ? [first] : []).map((s) => s.reviewer),
+      );
+      const waiting =
+        named.length > 0 ? `Waiting for ${named.join(", ")}` : "Waiting for reviewers";
       if (!waitsForMaintainer(g)) return waiting;
       const why = maintainerWhy(i);
       return `${waiting}, then maintainer approval${why.length > 0 ? ` (${why.join("; ")})` : ""}`;
     }
     case "action_required": {
-      // A reviewer's request for changes holds the gate even after a maintainer approves, so
-      // it comes first. The verdict reason is model output: name the reviewers only.
+      // Everything that holds the gate is named, the reviewers first: a request for changes
+      // or a missing required review still holds it after a maintainer approves. The
+      // verdict reason is model output, so only the reviewer's name is shown.
       const asked = unique(
         i.steps
           .filter((s) => s.role !== "audit" && s.state === "completed")
           .filter((s) => s.verdict === "request_changes")
           .map((s) => s.reviewer),
       );
-      if (asked.length > 0) {
-        const line = `${asked.join(", ")} requested changes`;
-        if (!waitsForMaintainer(g)) return line;
-        const more = needsMaintainer(i);
-        return `${line}; ${more.charAt(0).toLowerCase()}${more.slice(1)}`;
-      }
-      if (waitsForMaintainer(g)) return needsMaintainer(i);
-      // The remaining reasons (an unavailable reviewer) are built from policy names.
-      return g.reasons[0] ?? "Action required";
+      const parts: string[] = [];
+      if (asked.length > 0) parts.push(`${asked.join(", ")} requested changes`);
+      // The strategy's own blocking reasons (an unavailable required reviewer, a fallback
+      // that does not count at L3+), built from reviewer names and levels.
+      parts.push(...g.reasons.filter(isReviewerBlocker));
+      if (waitsForMaintainer(g)) parts.push(needsMaintainer(i));
+      if (parts.length === 0) return g.reasons[0] ?? "Action required";
+      return (
+        parts
+          // Reviewer names keep their case; only our own "Needs …" is lowered mid-line.
+          .map((p, k) => (k === 0 ? p : `${p.charAt(0).toLowerCase()}${p.slice(1)}`))
+          .join("; ")
+      );
     }
     case "success": {
       const by = unique((g.approvals ?? []).map((a) => a.by));

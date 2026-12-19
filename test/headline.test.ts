@@ -43,6 +43,47 @@ describe("gateHeadline", () => {
     ).toBe("Waiting for coderabbit");
   });
 
+  // Protects: a fallback or a later cascade step is planned from the start but only runs
+  // if an earlier step is unavailable or escalates; naming it would send people waiting
+  // for a review that may never be requested.
+  it("does not name dormant fallback or cascade steps", () => {
+    expect(
+      gateHeadline(
+        input({
+          steps: [
+            step("claude"),
+            step("codex", { role: "cascade", state: "planned" }),
+            step("gpt", { role: "fallback", state: "planned" }),
+          ],
+        }),
+      ),
+    ).toBe("Waiting for claude");
+    // Once the cascade step is the one under way, it is named.
+    expect(
+      gateHeadline(
+        input({
+          steps: [
+            step("claude", { state: "completed" }),
+            step("codex", { role: "cascade", state: "triggered" }),
+            step("gpt", { role: "fallback", state: "planned" }),
+          ],
+        }),
+      ),
+    ).toBe("Waiting for codex");
+    // A step an adapter deferred stays planned: the first open step is what the gate waits on.
+    expect(
+      gateHeadline(
+        input({
+          steps: [
+            step("claude", { state: "completed" }),
+            step("coderabbit", { role: "cascade", state: "planned" }),
+            step("gpt", { role: "fallback", state: "planned" }),
+          ],
+        }),
+      ),
+    ).toBe("Waiting for coderabbit");
+  });
+
   // Protects: when a maintainer will be needed after the reviews, the waiting line says so
   // and why, so nobody expects the gate to pass once the reviewers are done.
   it("says a maintainer comes next, and why", () => {
@@ -145,6 +186,44 @@ describe("gateHeadline", () => {
     );
     expect(line).toBe("claude requested changes; needs maintainer approval (rule release)");
     expect(line).not.toContain("IGNORE");
+  });
+
+  // Protects: a missing required review still holds the gate after a maintainer approves,
+  // so it is named alongside the approval, not hidden behind it.
+  it("keeps an unavailable required reviewer next to the maintainer requirement", () => {
+    expect(
+      gateHeadline(
+        input({
+          gate: gate({
+            conclusion: "action_required",
+            enforcedConclusion: "action_required",
+            reasons: [
+              "required reviewer unavailable (claude) and no fallback configured",
+              "maintainer approval required",
+            ],
+            humanRequired: true,
+          }),
+          sources: { rules: ["release"], triage: false },
+        }),
+      ),
+    ).toBe(
+      "required reviewer unavailable (claude) and no fallback configured; needs maintainer approval (rule release)",
+    );
+    expect(
+      gateHeadline(
+        input({
+          gate: gate({
+            conclusion: "action_required",
+            enforcedConclusion: "action_required",
+            reasons: [
+              "fallback gpt reviewed instead of claude; at L3 this does not satisfy the required review",
+            ],
+          }),
+        }),
+      ),
+    ).toBe(
+      "fallback gpt reviewed instead of claude; at L3 this does not satisfy the required review",
+    );
   });
 
   it("names who approved a passed gate", () => {

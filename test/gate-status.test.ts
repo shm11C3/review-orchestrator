@@ -108,7 +108,7 @@ describe("review-gate commit status", () => {
     expect(gh.statusOf("head1", "review-gate")).toMatchObject({
       state: "success",
       description:
-        "Not enforced (shadow mode): Waiting for coderabbit, self, then maintainer approval (rule release; L4 strategy)",
+        "Not enforced (shadow mode): Waiting for coderabbit, then maintainer approval (rule release; L4 strategy)",
     });
   });
 

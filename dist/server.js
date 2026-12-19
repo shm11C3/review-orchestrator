@@ -4948,7 +4948,7 @@ function planSteps(policy, level, auditLevel, sampleKey) {
 	}
 	return steps;
 }
-const isOpen = (s) => s.state === "planned" || s.state === "triggered";
+const isOpen$1 = (s) => s.state === "planned" || s.state === "triggered";
 const isDead = (s) => s.state === "unavailable" || s.state === "failed";
 function escalates(s, min) {
 	if (isDead(s)) return true;
@@ -4978,7 +4978,7 @@ function advance(steps, strategy) {
 				if (nxt.s.state === "planned") nxt.s.state = "skipped";
 				continue;
 			}
-			if (isOpen(cur)) break;
+			if (isOpen$1(cur)) break;
 			if (nxt.s.state !== "planned") continue;
 			if (escalates(cur, strategy.escalate_on.min_severity)) toTrigger.push(nxt.i);
 			else nxt.s.state = "skipped";
@@ -4990,8 +4990,8 @@ function advance(steps, strategy) {
 		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
 		const fb = next[fallbackIdx];
 		if (fb && fb.state === "planned") {
-			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen)) toTrigger.push(fallbackIdx);
-			else if (!required.some(isOpen) && !required.some(isDead)) fb.state = "skipped";
+			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen$1) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
+			else if (!required.some(isOpen$1) && !required.some(isDead)) fb.state = "skipped";
 		}
 	}
 	const started = [];
@@ -5044,7 +5044,7 @@ function evaluateGate(input) {
 	if (strategy.type !== "skip") {
 		const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
 		const fb = steps.find((s) => s.role === "fallback");
-		if (required.some(isOpen)) {
+		if (required.some(isOpen$1)) {
 			pending = true;
 			reasons.push("waiting for required reviewers");
 		} else {
@@ -5055,7 +5055,7 @@ function evaluateGate(input) {
 				if (!fb) {
 					blocked = true;
 					reasons.push(`required reviewer unavailable (${names}) and no fallback configured`);
-				} else if (isOpen(fb)) {
+				} else if (isOpen$1(fb)) {
 					pending = true;
 					reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
 				} else if (fb.state !== "completed") {
@@ -5068,7 +5068,7 @@ function evaluateGate(input) {
 			}
 		}
 	}
-	for (const sample of steps.filter((s) => s.role === "sample" && isOpen(s))) {
+	for (const sample of steps.filter((s) => s.role === "sample" && isOpen$1(s))) {
 		pending = true;
 		reasons.push(`waiting for the sampled reviewer ${sample.reviewer}`);
 	}
@@ -5156,7 +5156,7 @@ function isMissCandidate(downgradeReason, audit, steps) {
 		if (steps.some((s) => s.role === "audit" && foundSomething(s, "high"))) return true;
 	}
 	const first = steps.filter((s) => s.role !== "sample" && s.role !== "audit" && !s.viaSample);
-	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
+	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen$1) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
 }
 
 // src/engine/gate-write.ts
@@ -89921,6 +89921,9 @@ const WAITED_FOR = /* @__PURE__ */ new Set([
 	"sample"
 ]);
 const unique = (xs) => [...new Set(xs)];
+const isOpen = (s) => s.state === "planned" || s.state === "triggered";
+/** `evaluateGate`'s reasons that block because a required review is missing. */
+const isReviewerBlocker = (r) => r.startsWith("required reviewer") || r.includes("does not satisfy the required review");
 /**
 * What asks for a maintainer, as short phrases: the findings that hold the gate, then the
 * rules, the strategy and triage. Built from reviewer names, rule names and levels only.
@@ -89949,22 +89952,23 @@ function enforcedHeadline(i) {
 	switch (g.enforcedConclusion) {
 		case "pending": {
 			if (i.draft) return "Draft: reviewers start when it is ready for review";
-			const open = unique(i.steps.filter((s) => WAITED_FOR.has(s.role)).filter((s) => s.state === "planned" || s.state === "triggered").map((s) => s.reviewer));
-			const waiting = open.length > 0 ? `Waiting for ${open.join(", ")}` : "Waiting for reviewers";
+			const open = i.steps.filter((s) => WAITED_FOR.has(s.role) && isOpen(s));
+			const active = open.filter((s) => s.state === "triggered" || s.role === "primary" || s.role === "sample");
+			const first = open.find((s) => s.role !== "fallback") ?? open[0];
+			const named = unique((active.length > 0 ? active : first ? [first] : []).map((s) => s.reviewer));
+			const waiting = named.length > 0 ? `Waiting for ${named.join(", ")}` : "Waiting for reviewers";
 			if (!waitsForMaintainer(g)) return waiting;
 			const why = maintainerWhy(i);
 			return `${waiting}, then maintainer approval${why.length > 0 ? ` (${why.join("; ")})` : ""}`;
 		}
 		case "action_required": {
 			const asked = unique(i.steps.filter((s) => s.role !== "audit" && s.state === "completed").filter((s) => s.verdict === "request_changes").map((s) => s.reviewer));
-			if (asked.length > 0) {
-				const line = `${asked.join(", ")} requested changes`;
-				if (!waitsForMaintainer(g)) return line;
-				const more = needsMaintainer(i);
-				return `${line}; ${more.charAt(0).toLowerCase()}${more.slice(1)}`;
-			}
-			if (waitsForMaintainer(g)) return needsMaintainer(i);
-			return g.reasons[0] ?? "Action required";
+			const parts = [];
+			if (asked.length > 0) parts.push(`${asked.join(", ")} requested changes`);
+			parts.push(...g.reasons.filter(isReviewerBlocker));
+			if (waitsForMaintainer(g)) parts.push(needsMaintainer(i));
+			if (parts.length === 0) return g.reasons[0] ?? "Action required";
+			return parts.map((p, k) => k === 0 ? p : `${p.charAt(0).toLowerCase()}${p.slice(1)}`).join("; ");
 		}
 		case "success": {
 			const by = unique((g.approvals ?? []).map((a) => a.by));

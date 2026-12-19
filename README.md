@@ -88,7 +88,9 @@ later commit is no longer raised.
 While the gate waits for a maintainer (`enforce` mode), the orchestrator also keeps one comment on
 the pull request saying how to approve: the methods that work for this pull request and, when
 comment approval is allowed, the exact `/review-orchestrator approve <sha>` command for the
-current commit. It is updated on new commits and becomes a short note once approved.
+current commit. When a new commit needs approval again it is posted anew at the end of the
+conversation (and the earlier one deleted), so the maintainer sees it; on the same commit it
+is edited, and it becomes a short note once approved.
 
 Whether the author may approve their own pull request is a policy choice, `approval.self`:
 

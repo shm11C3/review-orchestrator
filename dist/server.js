@@ -5214,6 +5214,10 @@ async function writeGate(gh, repo, run, status, log = () => {}) {
 // src/engine/approval-guidance.ts
 /** Marks the one comment per pull request that says how to approve. */
 const APPROVAL_GUIDANCE_MARKER = "<!-- review-orchestrator:approval-needed -->";
+/** Names the head commit a waiting comment was posted for. */
+function approvalHeadMarker(headSha) {
+	return `<!-- review-orchestrator:approval-head:${headSha} -->`;
+}
 /** Whether the gate is waiting for a maintainer to approve this head commit. */
 function waitsForMaintainer(d) {
 	const g = d.gate;
@@ -5278,20 +5282,27 @@ function renderApprovalGuidance(d, policy, opts) {
 		const instead = [reviewOk ? "a review" : "", button ? "the Approve button" : ""].filter(Boolean);
 		lines.push("", commentOk ? "On changes to the review policy or its instruction files only the author's comment counts; other maintainers approve by review." : `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`);
 	}
+	lines.push("", approvalHeadMarker(d.headSha));
 	return lines.join("\n");
 }
 /**
-* Keeps one comment on the pull request that says how to approve: created when the gate
-* starts waiting for a maintainer, updated when the head or the content changes (only when
-* the body differs), and turned into a short note once nothing is waited for. Best effort.
+* Keeps one comment on the pull request that says how to approve. It is posted when the gate
+* starts waiting for a maintainer, and posted again, at the end of the conversation, when it
+* waits for a new head: an edit of a comment far up the thread is easy to miss and notifies
+* nobody. The earlier one is then deleted. For the same head it is updated (only when the
+* body differs), and turned into a short note once nothing is waited for. Best effort.
 */
 async function syncApprovalGuidanceComment(gh, repo, number, d, policy, botLogin, buttonsAvailable, log = () => {}) {
 	try {
-		const existing = (await gh.listIssueComments(repo, number)).find((c) => c.body.startsWith("<!-- review-orchestrator:approval-needed -->") && (!botLogin || c.userLogin === botLogin));
-		if (!existing && !waitsForMaintainer(d)) return;
+		const mine = (await gh.listIssueComments(repo, number)).filter((c) => c.body.startsWith("<!-- review-orchestrator:approval-needed -->") && (!botLogin || c.userLogin === botLogin));
+		const existing = mine.at(-1);
+		const waits = waitsForMaintainer(d);
+		if (!existing && !waits) return;
 		const body = renderApprovalGuidance(d, policy, { buttonsAvailable });
-		if (!existing) await gh.createIssueComment(repo, number, body);
-		else if (existing.body !== body && existing.id !== void 0) await gh.updateIssueComment(repo, existing.id, body);
+		if (!existing || waits && !existing.body.includes(approvalHeadMarker(d.headSha))) {
+			await gh.createIssueComment(repo, number, body);
+			for (const c of mine) if (c.id !== void 0) await gh.deleteIssueComment(repo, c.id);
+		} else if (existing.body !== body && existing.id !== void 0) await gh.updateIssueComment(repo, existing.id, body);
 	} catch (e) {
 		log(`could not update the approval guidance comment: ${e.message}`);
 	}

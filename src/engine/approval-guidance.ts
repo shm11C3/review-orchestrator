@@ -12,6 +12,11 @@ import type { Policy } from "../policy/schema.js";
 /** Marks the one comment per pull request that says how to approve. */
 export const APPROVAL_GUIDANCE_MARKER = "<!-- review-orchestrator:approval-needed -->";
 
+/** Names the head commit a waiting comment was posted for. */
+export function approvalHeadMarker(headSha: string): string {
+  return `<!-- review-orchestrator:approval-head:${headSha} -->`;
+}
+
 /** Whether the gate is waiting for a maintainer to approve this head commit. */
 export function waitsForMaintainer(d: Decision): boolean {
   const g = d.gate;
@@ -126,13 +131,16 @@ export function renderApprovalGuidance(d: Decision, policy: Policy, opts: Guidan
         : `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`,
     );
   }
+  lines.push("", approvalHeadMarker(d.headSha));
   return lines.join("\n");
 }
 
 /**
- * Keeps one comment on the pull request that says how to approve: created when the gate
- * starts waiting for a maintainer, updated when the head or the content changes (only when
- * the body differs), and turned into a short note once nothing is waited for. Best effort.
+ * Keeps one comment on the pull request that says how to approve. It is posted when the gate
+ * starts waiting for a maintainer, and posted again, at the end of the conversation, when it
+ * waits for a new head: an edit of a comment far up the thread is easy to miss and notifies
+ * nobody. The earlier one is then deleted. For the same head it is updated (only when the
+ * body differs), and turned into a short note once nothing is waited for. Best effort.
  */
 export async function syncApprovalGuidanceComment(
   gh: GitHubPort,
@@ -145,13 +153,19 @@ export async function syncApprovalGuidanceComment(
   log: (m: string) => void = () => {},
 ): Promise<void> {
   try {
-    const existing = (await gh.listIssueComments(repo, number)).find(
+    const mine = (await gh.listIssueComments(repo, number)).filter(
       (c) => c.body.startsWith(APPROVAL_GUIDANCE_MARKER) && (!botLogin || c.userLogin === botLogin),
     );
-    if (!existing && !waitsForMaintainer(d)) return;
+    const existing = mine.at(-1);
+    const waits = waitsForMaintainer(d);
+    if (!existing && !waits) return;
     const body = renderApprovalGuidance(d, policy, { buttonsAvailable });
-    if (!existing) {
+    if (!existing || (waits && !existing.body.includes(approvalHeadMarker(d.headSha)))) {
+      // Post first, then delete: a failure in between leaves an extra comment, never none.
       await gh.createIssueComment(repo, number, body);
+      for (const c of mine) {
+        if (c.id !== undefined) await gh.deleteIssueComment(repo, c.id);
+      }
     } else if (existing.body !== body && existing.id !== undefined) {
       await gh.updateIssueComment(repo, existing.id, body);
     }

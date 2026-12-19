@@ -163,15 +163,45 @@ describe("approval guidance comment", () => {
     expect(ours(gh)[0]?.body).toContain("No maintainer approval needed for `06df3ee`");
   });
 
-  // Protects: a new head updates the one comment with the new SHA.
-  it("updates the same comment for a new head", async () => {
+  // Protects: a new head that needs approval gets a new comment at the end of the
+  // conversation (an edit far up the thread went unnoticed), and the old one goes away.
+  it("posts a new comment for a new head and deletes the old one", async () => {
+    const gh = new FakeGitHub();
+    const pr = gh.addPr(1, [file("a.ts")]);
+    await sync(gh, decision());
+    const first = ours(gh)[0]?.id;
+    pr.comments.push({ id: 9000, userLogin: "someone", body: "later", createdAt: "t" });
+    await sync(gh, decision({ head: "fedcba9876543210" }));
+    expect(ours(gh)).toHaveLength(1);
+    expect(ours(gh)[0]?.id).not.toBe(first);
+    expect(pr.comments.at(-1)?.body).toContain("/review-orchestrator approve fedcba9");
+    expect(ours(gh)[0]?.body).not.toContain("06df3ee");
+  });
+
+  // Protects: a change of content on the same head (an approval method) is an edit.
+  it("edits the comment when only the content changes on the same head", async () => {
     const gh = new FakeGitHub();
     gh.addPr(1, [file("a.ts")]);
     await sync(gh, decision());
+    const first = ours(gh)[0]?.id;
+    await sync(gh, decision(), "[review, comment, button]", true);
+    expect(ours(gh)).toHaveLength(1);
+    expect(ours(gh)[0]?.id).toBe(first);
+    expect(ours(gh)[0]?.body).toContain("Approve** button");
+  });
+
+  // Protects: an approved note on an earlier head is replaced by a new request, so the
+  // maintainer hears that the new commit needs approval again.
+  it("posts again when a new head waits after an approved one", async () => {
+    const gh = new FakeGitHub();
+    gh.addPr(1, [file("a.ts")]);
+    await sync(gh, decision());
+    await sync(gh, decision({ approved: true }));
+    const note = ours(gh)[0]?.id;
     await sync(gh, decision({ head: "fedcba9876543210" }));
     expect(ours(gh)).toHaveLength(1);
-    expect(ours(gh)[0]?.body).toContain("/review-orchestrator approve fedcba9");
-    expect(ours(gh)[0]?.body).not.toContain("06df3ee");
+    expect(ours(gh)[0]?.id).not.toBe(note);
+    expect(ours(gh)[0]?.body).toContain("needed for `fedcba9`");
   });
 
   // Protects: an unchanged run does not edit the comment (no needless notifications).

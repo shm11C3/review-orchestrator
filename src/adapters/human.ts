@@ -109,7 +109,11 @@ export interface HumanApprovalInput {
   buttonsAvailable: boolean;
 }
 
-async function hasWriteAccess(gh: GitHubPort, repo: RepoRef, login: string): Promise<boolean> {
+export async function hasWriteAccess(
+  gh: GitHubPort,
+  repo: RepoRef,
+  login: string,
+): Promise<boolean> {
   try {
     return WRITE_ROLES.has(await gh.getPermission(repo, login));
   } catch {

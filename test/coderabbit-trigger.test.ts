@@ -162,7 +162,8 @@ describe("CodeRabbitReviewer.trigger: claim and reconcile", () => {
     await gh.createIssueComment(REPO, 1, `x\n<!-- ${CODERABBIT_TRIGGER_MARKER}:${HEAD} -->`);
     const real = gh.listIssueComments.bind(gh);
     let calls = 0;
-    gh.listIssueComments = async (...a) => (++calls <= 2 ? [] : real(...a));
+    // Empty for the approval lookup and both early checks, so this run posts a claim.
+    gh.listIssueComments = async (...a) => (++calls <= 3 ? [] : real(...a));
     gh.deleteIssueComment = async () => {
       throw new Error("boom");
     };

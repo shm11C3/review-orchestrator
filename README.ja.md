@@ -395,6 +395,9 @@ PRを承認することもできます（`approval.bot`）。手順は [docs/sel
 に切り替え、CodeRabbitの自動レビューを無効にし、`review-gate` を必須チェックにします。
 
 ゲートは2つの形で公開されます。判断ログ付きの `review-gate` チェックランと、同じコンテキスト名のコミットステータスです。更新のたびに同時に書きます。ブランチルールやルールセットでは `review-gate` を必須にしてください。ルールは名前で必須チェックを探しますが、ワークフローのトークンで作ったチェックランは、ルールが見ないチェックスイート（キャンセルされた実行のものや別のワークフローのもの）に入ることがあり、チェックが成功していても `Required status check "review-gate" is expected` と表示されます。コミットステータスはどのスイートにも属さないため、ルールから常に見えます。このためワークフローには `statuses: write` が必要です。ない場合は警告をログに出して続行し、チェックランは書かれます。dry-run はどちらも書きません。
+
+チェックランのタイトルとコミットステータスには、ゲートがその状態にある理由を1行で書きます。ポリシーの名前、レビュアー名、ログイン名だけで組み立て、モデルの出力は入れません。例: `L4: Waiting for coderabbit, then maintainer approval (rule release)`、`L1: Needs maintainer approval (rule release-and-security)`、`L4: Needs maintainer approval (coderabbit requested changes)`、`L3: claude requested changes`、`L4: Passed, approved by alice`。shadow モードではステータスの先頭が `Not enforced (shadow mode):` になります。
+
 依頼の前に、そのコミット用の短いコメント（メンションなし）を残します。`max_per_head` を数え、並行して動く実行が同じレビューを二重に依頼しないようにするためです。`trigger: comment` では、その後に `@coderabbitai review` のコメントを続けます。
 書き込み権限のあるメンテナが `@coderabbitai approve` でCodeRabbitを承認すると（作成者自身も、`approval.self` が `never` でなければ含みます）、そのPRの以降のコミットではCodeRabbitに再依頼せず、その承認でステップを完了にします。このコマンドの投稿で再評価が走るので、待っているステップもその場で完了します。CodeRabbitがheadにレビューを投稿した場合は、これまでどおりそれに従います。
 

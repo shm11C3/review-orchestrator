@@ -1,4 +1,5 @@
 import type { Policy, StrategyConfig } from "../policy/schema.js";
+import type { Level } from "./levels.js";
 import type { RuleResult, TriageResult } from "./types.js";
 
 /** Gate reason when only triage asked for a maintainer. */
@@ -38,4 +39,29 @@ export function maintainerRequirement(
   const fromConfig = rule.requireHuman || ("require_human" in strategy && strategy.require_human);
   const fromTriage = triageAsksForMaintainer(policy, triage);
   return { required: fromConfig || fromTriage, byTriage: fromTriage && !fromConfig };
+}
+
+/** What asks for a maintainer, from the decision and the policy only (no model text). */
+export interface MaintainerSources {
+  /** Matched rules with `require_human`. */
+  rules: string[];
+  /** The strategy's level when that strategy has `require_human`. */
+  strategy?: Level;
+  /** Triage asked for a maintainer and the policy lets it. */
+  triage: boolean;
+}
+
+export function maintainerSources(
+  policy: Pick<Policy, "rules" | "strategies" | "triage">,
+  d: { rule: Pick<RuleResult, "matched">; strategyLevel: Level; triage: TriageResult },
+): MaintainerSources {
+  const matched = new Set(d.rule.matched);
+  const strategy = policy.strategies[d.strategyLevel];
+  const byStrategy =
+    strategy !== undefined && "require_human" in strategy && strategy.require_human === true;
+  return {
+    rules: policy.rules.filter((r) => r.require_human && matched.has(r.name)).map((r) => r.name),
+    ...(byStrategy ? { strategy: d.strategyLevel } : {}),
+    triage: triageAsksForMaintainer(policy, d.triage),
+  };
 }

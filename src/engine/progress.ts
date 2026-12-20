@@ -1,6 +1,11 @@
 import { evaluateHumanApproval } from "../adapters/human.js";
 import type { ReviewerAdapter, RunContext } from "../adapters/types.js";
-import { maintainerRequirement, TRIAGE_MAINTAINER_REASON } from "../core/maintainer.js";
+import { gateHeadline } from "../core/headline.js";
+import {
+  maintainerRequirement,
+  maintainerSources,
+  TRIAGE_MAINTAINER_REASON,
+} from "../core/maintainer.js";
 import {
   advance,
   blockingFinding,
@@ -152,6 +157,14 @@ export async function progress(
   if (requirement.byTriage && blockReason === undefined && !human.approved) {
     gate.reasons.push(TRIAGE_MAINTAINER_REASON);
   }
+  gate.headline = gateHeadline({
+    gate,
+    steps,
+    draft: Boolean(run.ctx.draft),
+    sources: maintainerSources(run.policy, decision),
+    ...(blockReason ? { blockReason } : {}),
+    ...(human.reason ? { humanReason: human.reason } : {}),
+  });
 
   return {
     ...decision,

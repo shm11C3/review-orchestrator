@@ -99,6 +99,16 @@ function maintainerRequirement(policy, rule, strategy, triage) {
 		byTriage: fromTriage && !fromConfig
 	};
 }
+function maintainerSources(policy, d) {
+	const matched = new Set(d.rule.matched);
+	const strategy = policy.strategies[d.strategyLevel];
+	const byStrategy = strategy !== void 0 && "require_human" in strategy && strategy.require_human === true;
+	return {
+		rules: policy.rules.filter((r) => r.require_human && matched.has(r.name)).map((r) => r.name),
+		...byStrategy ? { strategy: d.strategyLevel } : {},
+		triage: triageAsksForMaintainer(policy, d.triage)
+	};
+}
 
 // src/core/decision.ts
 const MARKER = "review-orchestrator:decision";
@@ -127,7 +137,7 @@ const esc = (s) => s.replace(/[<>|]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/
 function checkTitle(d) {
 	const g = d.gate;
 	const shadow = d.mode === "shadow" ? " [shadow]" : "";
-	return `${d.resolution.finalLevel}: ${g.enforcedConclusion}${shadow}`;
+	return `${d.resolution.finalLevel}: ${g.headline ?? g.enforcedConclusion}${shadow}`;
 }
 /** Human-readable check run summary, followed by the embedded decision. */
 function renderSummary(d) {
@@ -326,7 +336,7 @@ function planSteps(policy, level, auditLevel, sampleKey) {
 	}
 	return steps;
 }
-const isOpen = (s) => s.state === "planned" || s.state === "triggered";
+const isOpen$1 = (s) => s.state === "planned" || s.state === "triggered";
 const isDead = (s) => s.state === "unavailable" || s.state === "failed";
 function escalates(s, min) {
 	if (isDead(s)) return true;
@@ -356,7 +366,7 @@ function advance(steps, strategy) {
 				if (nxt.s.state === "planned") nxt.s.state = "skipped";
 				continue;
 			}
-			if (isOpen(cur)) break;
+			if (isOpen$1(cur)) break;
 			if (nxt.s.state !== "planned") continue;
 			if (escalates(cur, strategy.escalate_on.min_severity)) toTrigger.push(nxt.i);
 			else nxt.s.state = "skipped";
@@ -368,8 +378,8 @@ function advance(steps, strategy) {
 		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
 		const fb = next[fallbackIdx];
 		if (fb && fb.state === "planned") {
-			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen)) toTrigger.push(fallbackIdx);
-			else if (!required.some(isOpen) && !required.some(isDead)) fb.state = "skipped";
+			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen$1) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
+			else if (!required.some(isOpen$1) && !required.some(isDead)) fb.state = "skipped";
 		}
 	}
 	const started = [];
@@ -422,7 +432,7 @@ function evaluateGate(input) {
 	if (strategy.type !== "skip") {
 		const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
 		const fb = steps.find((s) => s.role === "fallback");
-		if (required.some(isOpen)) {
+		if (required.some(isOpen$1)) {
 			pending = true;
 			reasons.push("waiting for required reviewers");
 		} else {
@@ -433,7 +443,7 @@ function evaluateGate(input) {
 				if (!fb) {
 					blocked = true;
 					reasons.push(`required reviewer unavailable (${names}) and no fallback configured`);
-				} else if (isOpen(fb)) {
+				} else if (isOpen$1(fb)) {
 					pending = true;
 					reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
 				} else if (fb.state !== "completed") {
@@ -446,7 +456,7 @@ function evaluateGate(input) {
 			}
 		}
 	}
-	for (const sample of steps.filter((s) => s.role === "sample" && isOpen(s))) {
+	for (const sample of steps.filter((s) => s.role === "sample" && isOpen$1(s))) {
 		pending = true;
 		reasons.push(`waiting for the sampled reviewer ${sample.reviewer}`);
 	}
@@ -534,7 +544,7 @@ function isMissCandidate(downgradeReason, audit, steps) {
 		if (steps.some((s) => s.role === "audit" && foundSomething(s, "high"))) return true;
 	}
 	const first = steps.filter((s) => s.role !== "sample" && s.role !== "audit" && !s.viaSample);
-	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
+	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen$1) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
 }
 
 // src/core/usage.ts
@@ -5114,8 +5124,20 @@ async function evaluateHumanApproval(i) {
 /** Name of the gate, shared by the check run and the commit status. */
 const CHECK_NAME = "review-gate";
 const MAX_DESCRIPTION = 140;
-/** The status that says the same as a gate state. */
+/**
+* The status that says the same as a gate state. Its description is the gate's headline
+* (who it waits for, what a maintainer must clear); older decisions have none.
+*/
 function statusForGate(gate) {
+	if (gate.headline) return {
+		state: {
+			pending: "pending",
+			success: "success",
+			neutral: "success",
+			action_required: "failure"
+		}[gate.conclusion],
+		description: gate.headline
+	};
 	switch (gate.conclusion) {
 		case "pending": return {
 			state: "pending",
@@ -5176,7 +5198,7 @@ function approvalHeadMarker(headSha) {
 	return `<!-- review-orchestrator:approval-head:${headSha} -->`;
 }
 /** Whether the gate is waiting for a maintainer to approve this head commit. */
-function waitsForMaintainer(d) {
+function waitsForMaintainer$1(d) {
 	const g = d.gate;
 	return d.mode === "enforce" && g.humanRequired && !g.humanApproved && !g.humanAtMerge;
 }
@@ -5186,14 +5208,14 @@ const code = (s) => `\`${s.replace(/`/g, "'")}\``;
 const mention = (login) => `@​${login}`;
 /** Why a maintainer is needed, from the decision and the policy only (no model text). */
 function whyNeeded(d, policy) {
-	const ruleNames = new Set(d.rule.matched);
-	const rules = policy.rules.filter((r) => r.require_human && ruleNames.has(r.name));
-	const strategy = policy.strategies[d.strategyLevel];
-	const byStrategy = strategy !== void 0 && "require_human" in strategy && strategy.require_human;
+	const src = maintainerSources(policy, d);
 	const parts = [];
-	if (rules.length > 0) parts.push(`${rules.length === 1 ? "rule" : "rules"} ${rules.map((r) => code(r.name)).join(", ")} require${rules.length === 1 ? "s" : ""} a maintainer`);
-	if (byStrategy) parts.push(`the ${d.strategyLevel} strategy requires a maintainer`);
-	if (triageAsksForMaintainer(policy, d.triage)) parts.push("triage asked for a maintainer");
+	if (src.rules.length > 0) {
+		const one = src.rules.length === 1;
+		parts.push(`${one ? "rule" : "rules"} ${src.rules.map(code).join(", ")} require${one ? "s" : ""} a maintainer`);
+	}
+	if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
+	if (src.triage) parts.push("triage asked for a maintainer");
 	if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
 	return `${parts.join("; ")}.`;
 }
@@ -5203,7 +5225,7 @@ function whyNeeded(d, policy) {
 */
 function renderApprovalGuidance(d, policy, opts) {
 	const sha = d.headSha.slice(0, 7);
-	if (!waitsForMaintainer(d)) {
+	if (!waitsForMaintainer$1(d)) {
 		const by = [...new Set((d.gate.approvals ?? []).map((a) => mention(a.by)))];
 		const note = d.gate.humanApproved && by.length > 0 ? `Approved by ${by.join(", ")} for ${code(sha)}.` : `No maintainer approval needed for ${code(sha)}.`;
 		return `${APPROVAL_GUIDANCE_MARKER}\n${note}`;
@@ -5253,7 +5275,7 @@ async function syncApprovalGuidanceComment(gh, repo, number, d, policy, botLogin
 	try {
 		const mine = (await gh.listIssueComments(repo, number)).filter((c) => c.body.startsWith("<!-- review-orchestrator:approval-needed -->") && (!botLogin || c.userLogin === botLogin));
 		const existing = mine.at(-1);
-		const waits = waitsForMaintainer(d);
+		const waits = waitsForMaintainer$1(d);
 		if (!existing && !waits) return;
 		const body = renderApprovalGuidance(d, policy, { buttonsAvailable });
 		if (!existing || waits && !existing.body.includes(approvalHeadMarker(d.headSha))) {
@@ -86021,6 +86043,81 @@ async function newerDefaultBranchPolicy(args) {
 	}
 }
 
+// src/core/headline.ts
+/** Roles the gate waits for (audit steps only measure misses). */
+const WAITED_FOR = /* @__PURE__ */ new Set([
+	"primary",
+	"cascade",
+	"fallback",
+	"sample"
+]);
+const unique = (xs) => [...new Set(xs)];
+const isOpen = (s) => s.state === "planned" || s.state === "triggered";
+/** `evaluateGate`'s reasons that block because a required review is missing. */
+const isReviewerBlocker = (r) => r.startsWith("required reviewer") || r.includes("does not satisfy the required review");
+/**
+* What asks for a maintainer, as short phrases: the findings that hold the gate, then the
+* rules, the strategy and triage. Built from reviewer names, rule names and levels only.
+*/
+function maintainerWhy(i) {
+	const parts = [];
+	for (const segment of i.blockReason?.split("; ") ?? []) {
+		const at = segment.indexOf(` ${BLOCK_ON_MARKER}`);
+		if (at > 0) parts.push(segment.slice(0, at));
+	}
+	if (i.sources.rules.length > 0) parts.push(`${i.sources.rules.length === 1 ? "rule" : "rules"} ${i.sources.rules.join(", ")}`);
+	if (i.sources.strategy) parts.push(`${i.sources.strategy} strategy`);
+	if (i.sources.triage) parts.push("triage");
+	return parts;
+}
+function needsMaintainer(i) {
+	const why = maintainerWhy(i);
+	const reason = i.humanReason ?? "";
+	const head = reason.includes("no maintainers are configured") ? "Needs maintainer approval, but no maintainers are configured" : reason.includes("approval.self is never") ? "Needs another maintainer's approval" : "Needs maintainer approval";
+	return why.length > 0 ? `${head} (${why.join("; ")})` : head;
+}
+const waitsForMaintainer = (g) => g.humanRequired && !g.humanApproved && !g.humanAtMerge;
+/** The gate as it would be enforced, in one short line. */
+function enforcedHeadline(i) {
+	const g = i.gate;
+	switch (g.enforcedConclusion) {
+		case "pending": {
+			if (i.draft) return "Draft: reviewers start when it is ready for review";
+			const open = i.steps.filter((s) => WAITED_FOR.has(s.role) && isOpen(s));
+			const active = open.filter((s) => s.state === "triggered" || s.role === "primary" || s.role === "sample");
+			const first = open.find((s) => s.role !== "fallback") ?? open[0];
+			const named = unique((active.length > 0 ? active : first ? [first] : []).map((s) => s.reviewer));
+			const waiting = named.length > 0 ? `Waiting for ${named.join(", ")}` : "Waiting for reviewers";
+			if (!waitsForMaintainer(g)) return waiting;
+			const why = maintainerWhy(i);
+			return `${waiting}, then maintainer approval${why.length > 0 ? ` (${why.join("; ")})` : ""}`;
+		}
+		case "action_required": {
+			const asked = unique(i.steps.filter((s) => s.role !== "audit" && s.state === "completed").filter((s) => s.verdict === "request_changes").map((s) => s.reviewer));
+			const parts = [];
+			if (asked.length > 0) parts.push(`${asked.join(", ")} requested changes`);
+			parts.push(...g.reasons.filter(isReviewerBlocker));
+			if (waitsForMaintainer(g)) parts.push(needsMaintainer(i));
+			if (parts.length === 0) return g.reasons[0] ?? "Action required";
+			return parts.map((p, k) => k === 0 ? p : `${p.charAt(0).toLowerCase()}${p.slice(1)}`).join("; ");
+		}
+		case "success": {
+			const by = unique((g.approvals ?? []).map((a) => a.by));
+			if (by.length > 0) return `Passed, approved by ${by.join(", ")}`;
+			if (g.humanAtMerge) return "Passed; a maintainer decides at merge";
+			return "Passed";
+		}
+	}
+}
+/**
+* One line saying why the gate is where it is, for the check run's title and the commit
+* status: who it waits for, or what a maintainer must clear. Never model output.
+*/
+function gateHeadline(i) {
+	const line = enforcedHeadline(i);
+	return i.gate.conclusion === "neutral" ? `Not enforced (shadow mode): ${line}` : line;
+}
+
 // src/engine/progress.ts
 const MAX_ROUNDS = 10;
 /** Note on a step a run without credentials left for one with them. */
@@ -86143,6 +86240,14 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	});
 	if (run.ctx.draft) gate.reasons.unshift("draft pull request: reviewers are not started until it is ready");
 	if (requirement.byTriage && blockReason === void 0 && !human.approved) gate.reasons.push(TRIAGE_MAINTAINER_REASON);
+	gate.headline = gateHeadline({
+		gate,
+		steps,
+		draft: Boolean(run.ctx.draft),
+		sources: maintainerSources(run.policy, decision),
+		...blockReason ? { blockReason } : {},
+		...human.reason ? { humanReason: human.reason } : {}
+	});
 	return {
 		...decision,
 		steps,

@@ -194,6 +194,12 @@ export interface GateState {
   /** What the gate would be in enforce mode (equal to conclusion in enforce). */
   enforcedConclusion: Exclude<GateConclusion, "neutral">;
   reasons: string[];
+  /**
+   * One line saying why the gate is where it is (who it waits for, what a maintainer must
+   * clear), for the check run title and the commit status. Built from policy names,
+   * reviewer names and logins only. Absent in decisions written before it existed.
+   */
+  headline?: string;
   humanRequired: boolean;
   humanApproved: boolean;
   /** Approvals that satisfied the human requirement for this head commit. */

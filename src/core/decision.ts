@@ -32,7 +32,7 @@ const esc = (s: string) => s.replace(/[<>|]/g, (c) => `&#${c.charCodeAt(0)};`).r
 export function checkTitle(d: Decision): string {
   const g = d.gate;
   const shadow = d.mode === "shadow" ? " [shadow]" : "";
-  return `${d.resolution.finalLevel}: ${g.enforcedConclusion}${shadow}`;
+  return `${d.resolution.finalLevel}: ${g.headline ?? g.enforcedConclusion}${shadow}`;
 }
 
 /** Human-readable check run summary, followed by the embedded decision. */

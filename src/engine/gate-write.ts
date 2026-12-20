@@ -12,8 +12,20 @@ export interface GateStatus {
   description: string;
 }
 
-/** The status that says the same as a gate state. */
+/**
+ * The status that says the same as a gate state. Its description is the gate's headline
+ * (who it waits for, what a maintainer must clear); older decisions have none.
+ */
 export function statusForGate(gate: GateState): GateStatus {
+  if (gate.headline) {
+    const state = {
+      pending: "pending",
+      success: "success",
+      neutral: "success",
+      action_required: "failure",
+    } as const;
+    return { state: state[gate.conclusion], description: gate.headline };
+  }
   switch (gate.conclusion) {
     case "pending":
       return { state: "pending", description: "Waiting for reviewers" };

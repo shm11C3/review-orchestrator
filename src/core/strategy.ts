@@ -226,6 +226,8 @@ export function evaluateGate(input: GateInput): GateState {
   const reasons: string[] = [];
   let pending = false;
   let blocked = false;
+  // Held only by what a maintainer's approval clears; `blocked` covers everything else.
+  let awaitingApproval = false;
 
   if (strategy.type !== "skip") {
     const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
@@ -288,9 +290,12 @@ export function evaluateGate(input: GateInput): GateState {
   const atMerge = Boolean(input.humanAtMerge) && !input.humanApproved;
   if (input.blockReason) {
     if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
-    else {
+    else if (atMerge) {
       // With `merge` the hold stays (the human may still merge), but nobody is waited for.
       blocked = true;
+      reasons.push(input.blockReason);
+    } else {
+      awaitingApproval = true;
       reasons.push(input.blockReason);
     }
   }
@@ -299,16 +304,17 @@ export function evaluateGate(input: GateInput): GateState {
     if (atMerge) {
       reasons.push(AT_MERGE_REASON);
     } else {
-      blocked = true;
+      awaitingApproval = true;
       reasons.push(input.humanReason ?? "maintainer approval required");
     }
   }
 
   const enforced: Exclude<GateConclusion, "neutral"> = pending
     ? "pending"
-    : blocked
+    : blocked || awaitingApproval
       ? "action_required"
       : "success";
+  const awaitingMaintainer = enforced === "action_required" && !blocked;
   if (enforced === "success" && reasons.length === 0) reasons.push("all requirements met");
 
   return {
@@ -319,6 +325,7 @@ export function evaluateGate(input: GateInput): GateState {
     humanApproved: input.humanApproved,
     ...(input.approvals?.length ? { approvals: input.approvals } : {}),
     ...(atMerge ? { humanAtMerge: true } : {}),
+    ...(awaitingMaintainer ? { awaitingMaintainer: true } : {}),
   };
 }
 

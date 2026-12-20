@@ -140,6 +140,49 @@ describe("advance + gate: fallback", () => {
       }).conclusion,
     ).toBe("success");
   });
+
+  // Protects: a gate held only by a missing maintainer approval is marked as waiting for one
+  // (shown as pending), and one held by anything an approval cannot clear is not.
+  it("marks a gate that only waits for a maintainer approval", () => {
+    const steps = set(planSteps(policy, "L4", null), "coderabbit", { state: "completed" });
+    const s = strategyFor(policy, "L4");
+    const waiting = evaluateGate({
+      level: "L4",
+      strategy: s,
+      steps,
+      humanRequired: true,
+      humanApproved: false,
+      mode: "enforce",
+    });
+    expect(waiting).toMatchObject({ conclusion: "action_required", awaitingMaintainer: true });
+
+    let fb = planSteps(policy, "L3", null);
+    fb = set(fb, "coderabbit", { state: "unavailable" });
+    fb = set(advance(fb, strategy).steps, "self", { state: "completed", findingsCount: 0 });
+    const fallbackHeld = evaluateGate({
+      level: "L3",
+      strategy,
+      steps: fb,
+      humanRequired: true,
+      humanApproved: false,
+      mode: "enforce",
+    });
+    expect(fallbackHeld.conclusion).toBe("action_required");
+    expect(fallbackHeld.awaitingMaintainer).toBeUndefined();
+
+    const merged = evaluateGate({
+      level: "L4",
+      strategy: s,
+      steps,
+      humanRequired: true,
+      humanApproved: false,
+      humanAtMerge: true,
+      blockReason: "self reported a high finding (block_on high)",
+      mode: "enforce",
+    });
+    expect(merged.conclusion).toBe("action_required");
+    expect(merged.awaitingMaintainer).toBeUndefined();
+  });
 });
 
 describe("isMissCandidate", () => {

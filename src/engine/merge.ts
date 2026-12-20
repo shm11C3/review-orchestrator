@@ -1,6 +1,7 @@
 import { checkTitle, extractDecision, renderSummary } from "../core/decision.js";
 import type { Decision, MergeRecord, ReviewVerdict } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
+import { gateCompleted } from "./gate-write.js";
 import { CHECK_NAME } from "./publish.js";
 
 export interface RecordMergeOptions {
@@ -68,7 +69,7 @@ export async function recordMerge(opts: RecordMergeOptions): Promise<Decision | 
     verdicts: verdictsOf(previous),
   };
   const updated: Decision = { ...previous, merge };
-  const completed = updated.gate.conclusion !== "pending";
+  const completed = gateCompleted(updated.gate);
   await gh.writeCheckRun(repo, {
     id: existing.id,
     headSha: updated.headSha,

@@ -577,6 +577,23 @@ describe("approval.human: [merge] (a maintainer decides at merge)", () => {
     expect(held.gh.createdReviews).toHaveLength(0);
   });
 
+  // Protects: what an approval cannot clear (a request for changes) is still a failed gate:
+  // a completed action_required check run and a failure status, not the pending of a gate
+  // that only waits for a maintainer.
+  it("reports a request for changes as failed, not as waiting", async () => {
+    const { gh, run } = setup(withApproval(""), "low", "request_changes");
+    gh.addPr(76, [file("src/components/Button.tsx")]);
+    const r = await run(76, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate.conclusion).toBe("action_required");
+    expect(r.decision.gate.awaitingMaintainer).toBeUndefined();
+    expect(gh.checkRuns[0]).toMatchObject({
+      status: "completed",
+      conclusion: "action_required",
+      title: "L1: self requested changes",
+    });
+    expect(gh.statusOf("head76", "review-gate")?.state).toBe("failure");
+  });
+
   // Protects: `merge` combined with an explicit method still lets that approval clear a hold.
   it("still honours an explicit approval when combined with another method", async () => {
     const { gh, run } = setup(withApproval("", "[merge, review]"));
@@ -990,6 +1007,27 @@ describe("closing the gate of superseded heads", () => {
     expect(extractDecision(old?.summary)?.headSha).toBe("head7");
     expect(gh.statusWrites.filter((s) => s.sha === "head7").at(-1)?.state).toBe("error");
     expect(gh.checkRuns.find((c) => c.headSha === "head7b")?.status).toBe("in_progress");
+  });
+
+  // Protects: a gate that waits for a maintainer's approval is in progress too, so a push
+  // closes it on the replaced commit instead of leaving it waiting forever.
+  it("completes an earlier head's gate that waited for a maintainer as cancelled", async () => {
+    const { gh, run } = setup();
+    const pr = gh.addPr(7, [file(WORKFLOW)]);
+    coderabbitDone(gh, 7);
+    const first = await run(7);
+    expect(first.decision.gate.awaitingMaintainer).toBe(true);
+    expect(gh.checkRuns[0]).toMatchObject({ headSha: "head7", status: "in_progress" });
+
+    pr.pull.headSha = "head7b";
+    gh.earlierHeads.set(7, ["head7"]);
+    await run(7);
+
+    const old = gh.checkRuns.find((c) => c.headSha === "head7");
+    expect(old).toMatchObject({ status: "completed", conclusion: "cancelled" });
+    expect(old?.title).toBe(
+      "Superseded by head7b (was: L4: Needs maintainer approval (rule release; L4 strategy))",
+    );
   });
 
   // Protects: a run cancelled by the next push leaves its "Reviewing" placeholder open.

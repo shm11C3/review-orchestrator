@@ -6,7 +6,7 @@ import { strategyFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { CheckRunAction, GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
-import { CHECK_NAME, statusForGate, writeGate } from "./gate-write.js";
+import { CHECK_NAME, gateCompleted, statusForGate, writeGate } from "./gate-write.js";
 import { syncApprovalGuidanceComment } from "./approval-guidance.js";
 import { syncLevelRaisedComment } from "./level-raised.js";
 
@@ -172,7 +172,7 @@ export async function publish(
   );
 
   const g = decision.gate;
-  const completed = g.conclusion !== "pending";
+  const completed = gateCompleted(g);
   const buttons = opts.buttonsAvailable ?? false;
   const id = await writeGate(
     gh,

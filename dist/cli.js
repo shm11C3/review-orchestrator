@@ -429,6 +429,7 @@ function evaluateGate(input) {
 	const reasons = [];
 	let pending = false;
 	let blocked = false;
+	let awaitingApproval = false;
 	if (strategy.type !== "skip") {
 		const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
 		const fb = steps.find((s) => s.role === "fallback");
@@ -470,19 +471,23 @@ function evaluateGate(input) {
 	const atMerge = Boolean(input.humanAtMerge) && !input.humanApproved;
 	if (input.blockReason) {
 		if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
-		else {
+		else if (atMerge) {
 			blocked = true;
+			reasons.push(input.blockReason);
+		} else {
+			awaitingApproval = true;
 			reasons.push(input.blockReason);
 		}
 	}
 	if (input.humanRequired && !input.humanApproved) {
 		if (atMerge) reasons.push(AT_MERGE_REASON);
 		else {
-			blocked = true;
+			awaitingApproval = true;
 			reasons.push(input.humanReason ?? "maintainer approval required");
 		}
 	}
-	const enforced = pending ? "pending" : blocked ? "action_required" : "success";
+	const enforced = pending ? "pending" : blocked || awaitingApproval ? "action_required" : "success";
+	const awaitingMaintainer = enforced === "action_required" && !blocked;
 	if (enforced === "success" && reasons.length === 0) reasons.push("all requirements met");
 	return {
 		conclusion: input.mode === "shadow" ? "neutral" : enforced,
@@ -491,7 +496,8 @@ function evaluateGate(input) {
 		humanRequired: input.humanRequired,
 		humanApproved: input.humanApproved,
 		...input.approvals?.length ? { approvals: input.approvals } : {},
-		...atMerge ? { humanAtMerge: true } : {}
+		...atMerge ? { humanAtMerge: true } : {},
+		...awaitingMaintainer ? { awaitingMaintainer: true } : {}
 	};
 }
 /** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
@@ -5125,10 +5131,26 @@ async function evaluateHumanApproval(i) {
 const CHECK_NAME = "review-gate";
 const MAX_DESCRIPTION = 140;
 /**
+* Whether the gate is a final result: the check run is then `completed`. A gate that waits,
+* for reviewers or for a maintainer's approval, stays `in_progress`, so the pull request
+* shows it as waiting rather than failed. Both still hold a required check.
+*/
+function gateCompleted(gate) {
+	return gate.conclusion !== "pending" && !awaitsApproval(gate);
+}
+function awaitsApproval(gate) {
+	return gate.conclusion === "action_required" && gate.awaitingMaintainer === true;
+}
+/**
 * The status that says the same as a gate state. Its description is the gate's headline
-* (who it waits for, what a maintainer must clear); older decisions have none.
+* (who it waits for, what a maintainer must clear); older decisions have none. A gate that
+* only waits for a maintainer's approval is `pending`, not `failure`.
 */
 function statusForGate(gate) {
+	if (awaitsApproval(gate)) return {
+		state: "pending",
+		description: gate.headline ?? "Waiting for maintainer approval"
+	};
 	if (gate.headline) return {
 		state: {
 			pending: "pending",
@@ -5419,7 +5441,7 @@ async function publish(gh, repo, ctx, decision, opts) {
 	await syncLevelRaisedComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
 	await syncApprovalGuidanceComment(gh, repo, ctx.number, decision, opts.policy, opts.botLogin, opts.buttonsAvailable ?? false, opts.log);
 	const g = decision.gate;
-	const completed = g.conclusion !== "pending";
+	const completed = gateCompleted(g);
 	const buttons = opts.buttonsAvailable ?? false;
 	const id = await writeGate(gh, repo, {
 		...opts.existingCheckId ? { id: opts.existingCheckId } : {},

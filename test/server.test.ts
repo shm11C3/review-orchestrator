@@ -267,7 +267,7 @@ describe("processPullRequest", () => {
     );
     await processPullRequest(state, deps(gh, NOW));
     expect(gh.checkRuns[0]).toMatchObject({
-      conclusion: "action_required",
+      status: "in_progress",
       actions: [{ identifier: "approve" }],
     });
     expect(gh.checkRuns[0]?.summary).toContain("use the Approve button");

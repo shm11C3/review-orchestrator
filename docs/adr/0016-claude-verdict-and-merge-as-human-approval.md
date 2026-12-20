@@ -18,7 +18,7 @@
 - **人の承認はマージ**: `approval.human` に新しい値 `merge` を足す（`human: [merge]` が想定する使い方で、他の方法との併用もできる）。`merge` があるとき、ゲートはメンテナの承認を待たない。`require_human`（ルールか戦略）と `block_on` の保留は「メンテナの承認が必要」という待ちにならず、判断ログに `humanAtMerge: true`（その要件は、マージする人が満たす）を記録し、理由に「a maintainer decides at merge」と書く。`block_on` の指摘と `request_changes` の判定は、これまでどおりゲートを `action_required` にする。人はそれでもマージできる（ルールセットのバイパスなど）。それが明示的な人の判断になる。
 - **ボットの承認**: `approval.bot: when_gate_passes` は、そのまま切り替えの設定。ゲートが成功したとき（レビューが完了し、LLMの判定がすべて `approve` で、`block_on` に当たらない）に承認し、新しいpushやゲートが通らなくなったときに取り消す（既存の `syncBotApproval`）。`mode: enforce` が必要。`skip` のレベルはすぐ通るので、機械的に承認される。次の場合はボットが承認しない。
   - `humanAtMerge` の判断、または人の承認がまだない `require_human` の判断。新しい設定 `approval.bot_approves_require_human: true`（既定は `false`）で解除できる。
-  - `policy-self`、`reviewer-instructions`、`triage-instructions` のルールに当たる変更。設定にかかわらず承認しない。
+  - `policy-self`、`reviewer-instructions`、`triage-instructions` のルールに当たる変更。設定にかかわらず承認しない（ADR 0018 で、メンテナが承認した変更は `approval.bot_approves_policy_changes` で承認できるようにした）。
 - **マージの記録**: Actionは `pull_request_target` / `pull_request` の `closed` で `merged: true` のイベントを受け、check runから既存の判断を読み直し（再評価せず、レビュアーもLLMも呼ばない）、`merge: { by, at, gateConclusion, verdicts }` を判断ログに追記する。check runの結論は変えない。以前の判断がなければ、何もしない。`report` は、レビュアーごとに「`request_changes` のままマージされた数」と「`approve` のあとにマージされた数」を数える。
 
 ## 検討した代替案

@@ -41,13 +41,21 @@ function needsApproveButton(decision: Decision, policy: Policy, available: boole
 
 /**
  * Why the bot must not approve this decision even though the gate passes, or null. A change
- * to the policy or to the reviewer/triage instructions is never bot-approved. A change that
- * needs a maintainer that has not approved (`require_human`, or left to them at merge) is not either, unless
- * `approval.bot_approves_require_human` says so: the bot must not stand in for the human.
+ * to the policy or to the reviewer/triage instructions is not bot-approved, unless
+ * `approval.bot_approves_policy_changes` says so and a maintainer has approved the current
+ * head commit. A change that needs a maintainer that has not approved (`require_human`, or
+ * left to them at merge) is not either, unless `approval.bot_approves_require_human` says so:
+ * the bot must not stand in for the human.
  */
 export function botApprovalExclusion(decision: Decision, policy: Policy): string | null {
   if (decision.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))) {
-    return "changes the policy or a prompt";
+    // The bot only carries a maintainer's approval of this head to branch protection; it
+    // never stands in for one here, whatever bot_approves_require_human says.
+    if (!policy.approval.bot_approves_policy_changes) return "changes the policy or a prompt";
+    if (decision.gate.humanApproved !== true) {
+      return "changes the policy or a prompt, and no maintainer has approved it";
+    }
+    return null;
   }
   const strategy = strategyFor(policy, decision.strategyLevel);
   // A maintainer who already approved (review or button) is the human; the bot's approval

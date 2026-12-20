@@ -737,7 +737,7 @@ approval:
 - `skip` のレベルはゲートがすぐ通るので、`mode: enforce` では機械的に承認される。
 - 次の判断は、ゲートが通っても承認しない（ADR 0016）。
   - `humanAtMerge` の判断、または人の承認がまだない `require_human` の判断。`approval.bot_approves_require_human: true`（既定は `false`）で解除できる。
-  - `policy-self` / `reviewer-instructions` / `triage-instructions` のルールに当たる変更。設定にかかわらず承認しない。
+  - `policy-self` / `reviewer-instructions` / `triage-instructions` のルールに当たる変更。`approval.bot_approves_policy_changes: true`（既定は `false`）のときだけ、メンテナが現在のheadコミットを承認していれば承認する（ADR 0018）。`bot_approves_require_human` はこれらの変更には効かない。
 - 承認の本文には、レビュアーごとの判定も書く。
 
 ### 17.3 人の承認の受け付け方
@@ -796,6 +796,7 @@ approval:
   bot: when_gate_passes
   human: [merge]
   bot_approves_require_human: false # 既定
+  bot_approves_policy_changes: false # 既定。ADR 0018
 ```
 
 メンテナが1人のとき、コメントによる承認は手間になる。`merge` を書くと、人の承認は「マージすること」になり、ゲートはメンテナの承認を待たない。

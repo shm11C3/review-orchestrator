@@ -112,8 +112,15 @@ approval:
 - `never`: the author's own approval never counts (comment or Approve button); another maintainer
   must approve. Use it for teams with more than one maintainer.
 
-`approval.bot` and `bot_approves_require_human` are not affected: the bot never approves policy
-or instruction changes. The approval guidance comment and the gate reason follow this setting.
+`approval.bot` and `bot_approves_require_human` are not affected: by default the bot never
+approves policy or instruction changes, so a branch rule that requires an approving review
+needs another maintainer's review or an admin bypass. With
+`approval.bot_approves_policy_changes: true` (and `bot: when_gate_passes`), the bot approves them
+once the gate passes and a maintainer has approved the current commit, by any method this
+setting accepts; it never approves one without that approval, and `bot_approves_require_human`
+does not change that. Give the `policy-self` rule `require_human` so the gate itself waits for
+the approval ([ADR 0018](docs/adr/0018-bot-carries-maintainer-approval-of-policy-changes.md)).
+The approval guidance comment and the gate reason follow `approval.self`.
 
 Each repository can change how the model judges the review level with `triage.prompt`:
 
@@ -178,7 +185,7 @@ rules:
 
 The `self` reviewer also returns a verdict, `approve` or `request_changes`, with a short reason, shown at the top of its review. A verdict that is not exactly `approve` counts as `request_changes`. Once the required reviews are done, the gate is `action_required` (neutral in shadow mode) if any of them requested changes; in a cascade every completed step counts. Reviewers without a verdict (CodeRabbit) are not held by this, and `block_on` keeps working beside it. `approval.bot: when_gate_passes` approves when the gate passes, so the bot approval follows Claude's verdict.
 
-For a repository with a single maintainer, `approval.human: [merge]` makes merging the maintainer's approval: the gate never waits for one, `require_human` and `block_on` holds are recorded as `humanAtMerge`, and the bot does not approve those decisions (set `approval.bot_approves_require_human: true` to allow it; policy and prompt changes are never bot-approved). Add `closed` to the workflow's `pull_request_target` types and the Action records the merge, with each reviewer's verdict, in the decision log; `report` counts merges after `approve` and merges against `request_changes`. See [ADR 0016](docs/adr/0016-claude-verdict-and-merge-as-human-approval.md).
+For a repository with a single maintainer, `approval.human: [merge]` makes merging the maintainer's approval: the gate never waits for one, `require_human` and `block_on` holds are recorded as `humanAtMerge`, and the bot does not approve those decisions (set `approval.bot_approves_require_human: true` to allow it; policy and prompt changes are bot-approved only with `approval.bot_approves_policy_changes: true` and a maintainer's explicit approval). Add `closed` to the workflow's `pull_request_target` types and the Action records the merge, with each reviewer's verdict, in the decision log; `report` counts merges after `approve` and merges against `request_changes`. See [ADR 0016](docs/adr/0016-claude-verdict-and-merge-as-human-approval.md).
 
 ```yaml
 approval:

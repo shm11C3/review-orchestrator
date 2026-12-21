@@ -94,7 +94,7 @@ approval:
 - `always`: すべての変更で作者自身の承認を認めます。ポリシーや指示ファイルの変更でも、作者の `/review-orchestrator approve <sha>` コメントが有効です（他のメンテナのコメントはそこでは無効のままで、レビューで承認します）。引き換えに、メンテナのアカウントでコメントを投稿できるもの（そのアカウントで動くコーディングエージェントを含みます）なら何でも、そのメンテナ自身の PR を承認でき、レビューポリシー自体の変更も含まれます。エージェントが別の身元で動いている場合や、このリスクを受け入れる場合に選んでください。
 - `never`: 作者自身の承認は、コメントでも Approve ボタンでも認めません。別のメンテナが承認する必要があります。メンテナが複数いるチーム向けです。
 
-`approval.bot` と `bot_approves_require_human` には影響しません。ボットはポリシーや指示ファイルの変更を承認しません。承認の案内コメントとゲートの理由も、この設定に従います。
+`approval.bot` と `bot_approves_require_human` には影響しません。既定では、ボットはポリシーや指示ファイルの変更を承認しないので、承認のレビューを必須にしたブランチでは、別のメンテナのレビューか管理者のバイパスが要ります。`approval.bot_approves_policy_changes: true`（`bot: when_gate_passes` が必要）にすると、ゲートが通り、メンテナが現在のコミットを承認していれば（方法はこの設定で認めるもの）、ボットもそれらを承認します。その承認がなければ、`bot_approves_require_human` にかかわらず承認しません。ゲート自体が承認を待つように、`policy-self` のルールには `require_human` を付けてください（[ADR 0018](docs/adr/0018-bot-carries-maintainer-approval-of-policy-changes.md)）。承認の案内コメントとゲートの理由は、`approval.self` に従います。
 
 ### LLMの判断基準を調整する
 
@@ -205,7 +205,7 @@ strategies:
 
 `self` のレビュアーは、短い理由とともに `approve` か `request_changes` の判定も返し、レビューの先頭に出します。`approve` と完全に一致しない判定は `request_changes` として扱います。必要なレビューが完了したあと、どれかが `request_changes` を出していれば、ゲートは `action_required`（shadowでは neutral）です。cascadeでは、完了したすべてのステップを数えます。判定のないレビュアー（CodeRabbit）はこれでは止まらず、`block_on` はこれまでどおり並行して働きます。`approval.bot: when_gate_passes` はゲートが通ったときに承認するので、ボットの承認はClaudeの判定に従います。
 
-メンテナが1人のリポジトリでは、`approval.human: [merge]` で、マージすることをメンテナの承認にできます。ゲートは承認を待たず、`require_human` と `block_on` の保留は `humanAtMerge` として記録され、その判断をボットは承認しません（`approval.bot_approves_require_human: true` で許可できます。ポリシーとプロンプトの変更は、設定にかかわらずボットが承認しません）。ワークフローの `pull_request_target` の `types` に `closed` を足すと、Actionがマージを各レビュアーの判定とともに判断ログに記録し、`report` が `approve` のあとのマージと `request_changes` に逆らったマージを数えます。詳しくは [ADR 0016](docs/adr/0016-claude-verdict-and-merge-as-human-approval.md) を参照してください。
+メンテナが1人のリポジトリでは、`approval.human: [merge]` で、マージすることをメンテナの承認にできます。ゲートは承認を待たず、`require_human` と `block_on` の保留は `humanAtMerge` として記録され、その判断をボットは承認しません（`approval.bot_approves_require_human: true` で許可できます。ポリシーとプロンプトの変更は、`approval.bot_approves_policy_changes: true` で、メンテナが明示的に承認したときだけボットが承認します）。ワークフローの `pull_request_target` の `types` に `closed` を足すと、Actionがマージを各レビュアーの判定とともに判断ログに記録し、`report` が `approve` のあとのマージと `request_changes` に逆らったマージを数えます。詳しくは [ADR 0016](docs/adr/0016-claude-verdict-and-merge-as-human-approval.md) を参照してください。
 
 ```yaml
 approval:

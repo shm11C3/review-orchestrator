@@ -91252,7 +91252,8 @@ function maintainersOf(policy) {
 }
 /**
 * Rules whose changes must be approved by review or button, never by comment (§17.4). The bot
-* never approves them either (ADR 0016).
+* does not approve them either (ADR 0016), unless `approval.bot_approves_policy_changes` is set
+* and a maintainer has approved the head (ADR 0018).
 */
 const NO_COMMENT_APPROVAL_RULES = /* @__PURE__ */ new Set([
 	"policy-self",
@@ -101981,9 +101982,17 @@ const approvalSchema = strictObject({
 	/**
 	* Let the bot approve a pull request that needs a maintainer (`require_human`, or held for
 	* one at merge). Off: the bot leaves those to the human. Never applies to policy,
-	* triage-instruction and reviewer-instruction changes.
+	* triage-instruction and reviewer-instruction changes (see `bot_approves_policy_changes`).
 	*/
 	bot_approves_require_human: optional(boolean(), false),
+	/**
+	* Let the bot approve a change to the policy or to the triage and reviewer instructions,
+	* once the gate passes and a maintainer has approved the current head commit. Off (the
+	* default): the bot never approves those, and a protected branch that requires an approving
+	* review needs another maintainer's review or an admin bypass. `bot_approves_require_human`
+	* never stands in for the maintainer here.
+	*/
+	bot_approves_policy_changes: optional(boolean(), false),
 	/**
 	* Whether the pull request's author may approve it. `never`: their approval never counts.
 	* `except_policy`: it counts, except on policy and instruction changes (comments never
@@ -102068,6 +102077,7 @@ function crossFieldIssues(p) {
 	}
 	const hasHuman = Object.values(p.reviewers).some((r) => r.adapter === "human");
 	if ((p.rules.some((r) => r.require_human) || Object.values(p.strategies).some((s) => s?.require_human) || p.triage?.require_human === true) && !hasHuman && !p.approval.human.includes("merge")) issues.push("reviewers: require_human is used but no reviewer with adapter: human is configured");
+	if (p.approval.bot_approves_policy_changes && p.approval.bot !== "when_gate_passes") issues.push("approval.bot_approves_policy_changes: has no effect unless approval.bot is when_gate_passes");
 	for (const r of p.rules) if (r.waive_human && !r.require_human) issues.push(`rules.${r.name}: waive_human needs require_human: true`);
 	const names = /* @__PURE__ */ new Set();
 	for (const c of p.downgrade?.classes ?? []) {
@@ -102100,6 +102110,7 @@ const policyObject = strictObject({
 		bot: "off",
 		human: ["review"],
 		bot_approves_require_human: false,
+		bot_approves_policy_changes: false,
 		self: "except_policy"
 	}))
 });
@@ -103618,12 +103629,18 @@ function needsApproveButton(decision, policy, available) {
 }
 /**
 * Why the bot must not approve this decision even though the gate passes, or null. A change
-* to the policy or to the reviewer/triage instructions is never bot-approved. A change that
-* needs a maintainer that has not approved (`require_human`, or left to them at merge) is not either, unless
-* `approval.bot_approves_require_human` says so: the bot must not stand in for the human.
+* to the policy or to the reviewer/triage instructions is not bot-approved, unless
+* `approval.bot_approves_policy_changes` says so and a maintainer has approved the current
+* head commit. A change that needs a maintainer that has not approved (`require_human`, or
+* left to them at merge) is not either, unless `approval.bot_approves_require_human` says so:
+* the bot must not stand in for the human.
 */
 function botApprovalExclusion(decision, policy) {
-	if (decision.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))) return "changes the policy or a prompt";
+	if (decision.rule.matched.some((r) => NO_COMMENT_APPROVAL_RULES.has(r))) {
+		if (!policy.approval.bot_approves_policy_changes) return "changes the policy or a prompt";
+		if (decision.gate.humanApproved !== true) return "changes the policy or a prompt, and no maintainer has approved it";
+		return null;
+	}
 	const strategy = strategyFor(policy, decision.strategyLevel);
 	if ((decision.gate.humanAtMerge === true || maintainerRequirement(policy, decision.rule, strategy, decision.triage).required && !decision.gate.humanApproved) && !policy.approval.bot_approves_require_human) return "needs a maintainer";
 	return null;

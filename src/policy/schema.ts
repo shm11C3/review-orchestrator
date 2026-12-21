@@ -251,9 +251,17 @@ const approvalSchema = v.strictObject({
   /**
    * Let the bot approve a pull request that needs a maintainer (`require_human`, or held for
    * one at merge). Off: the bot leaves those to the human. Never applies to policy,
-   * triage-instruction and reviewer-instruction changes.
+   * triage-instruction and reviewer-instruction changes (see `bot_approves_policy_changes`).
    */
   bot_approves_require_human: v.optional(v.boolean(), false),
+  /**
+   * Let the bot approve a change to the policy or to the triage and reviewer instructions,
+   * once the gate passes and a maintainer has approved the current head commit. Off (the
+   * default): the bot never approves those, and a protected branch that requires an approving
+   * review needs another maintainer's review or an admin bypass. `bot_approves_require_human`
+   * never stands in for the maintainer here.
+   */
+  bot_approves_policy_changes: v.optional(v.boolean(), false),
   /**
    * Whether the pull request's author may approve it. `never`: their approval never counts.
    * `except_policy`: it counts, except on policy and instruction changes (comments never
@@ -347,6 +355,11 @@ function crossFieldIssues(p: PolicyShape): string[] {
       "reviewers: require_human is used but no reviewer with adapter: human is configured",
     );
   }
+  if (p.approval.bot_approves_policy_changes && p.approval.bot !== "when_gate_passes") {
+    issues.push(
+      "approval.bot_approves_policy_changes: has no effect unless approval.bot is when_gate_passes",
+    );
+  }
   for (const r of p.rules) {
     if (r.waive_human && !r.require_human) {
       issues.push(`rules.${r.name}: waive_human needs require_human: true`);
@@ -388,6 +401,7 @@ const policyObject = v.strictObject({
     bot: "off" as const,
     human: ["review" as const],
     bot_approves_require_human: false,
+    bot_approves_policy_changes: false,
     self: "except_policy" as const,
   })),
 });

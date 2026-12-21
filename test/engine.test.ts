@@ -559,6 +559,23 @@ describe("approval.human: [merge] (a maintainer decides at merge)", () => {
     expect(gh.createdReviews).toHaveLength(0);
   });
 
+  // Protects: a policy change left to the maintainer at merge has no approval to carry, so the
+  // opt-in for policy changes does not let the bot approve it either.
+  it("does not bot-approve a policy change decided at merge, even with both flags", async () => {
+    const yaml = withApproval(
+      "  bot_approves_require_human: true\n  bot_approves_policy_changes: true\n",
+    ).replace(
+      "rules:\n",
+      'rules:\n  - name: policy-self\n    paths: [".review-policy.yaml"]\n    level: L4\n    require_human: true\n',
+    );
+    const { gh, run } = setup(yaml);
+    gh.addPr(76, [file(".review-policy.yaml")]);
+    coderabbitDone(gh, 76);
+    const r = await run(76, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate).toMatchObject({ conclusion: "success", humanAtMerge: true });
+    expect(gh.createdReviews).toHaveLength(0);
+  });
+
   // Protects: a block_on hold or a request_changes verdict still stops the gate; only the
   // wait for an approval is gone (the human may still merge).
   it("keeps block_on and request_changes as action_required, without asking for approval", async () => {
@@ -1185,5 +1202,146 @@ describe("CodeRabbit after a maintainer's `@coderabbitai approve`", () => {
     const second = await run(7);
     expect(coderabbitRequests(pr)).toHaveLength(2);
     expect(second.decision.gate.conclusion).toBe("pending");
+  });
+});
+
+const POLICY_SHA = "abcdef1234567890abcdef1234567890abcdef12";
+const policyChange = (approval: string, policySelfLevel = "L4\n    require_human: true") =>
+  `${POLICY_YAML}approval:\n  bot: when_gate_passes\n${approval}`.replace(
+    "rules:\n",
+    `rules:\n  - name: policy-self\n    paths: [".review-policy.yaml"]\n    level: ${policySelfLevel}\n`,
+  );
+const POLICY_ON = "  bot_approves_policy_changes: true\n";
+const openPolicyPr = (gh: FakeGitHub, n: number, author = "alice") => {
+  const pr = gh.addPr(n, [file(".review-policy.yaml")], {
+    headSha: POLICY_SHA,
+    authorLogin: author,
+  });
+  pr.reviews.push({
+    id: 900 + n,
+    userLogin: "coderabbitai[bot]",
+    state: "COMMENTED",
+    commitId: POLICY_SHA,
+    submittedAt: "2026-11-29T00:00:00Z",
+  });
+  return pr;
+};
+const policyReviewBy = (by: string, commitId = POLICY_SHA) => ({
+  id: 600,
+  userLogin: by,
+  state: "APPROVED",
+  commitId,
+  submittedAt: "2026-11-29T00:10:00Z",
+});
+
+describe("approval.bot_approves_policy_changes", () => {
+  it("defaults off", () => {
+    expect(loadPolicy(POLICY_YAML, {}).policy.approval.bot_approves_policy_changes).toBe(false);
+  });
+
+  // Protects: the opt-in only carries a maintainer's approval of this head to branch
+  // protection; the bot approves only after that approval, never before.
+  it("bot-approves a policy change once a maintainer has approved the head, and not before", async () => {
+    const { gh, run } = setup(policyChange(`  human: [review]\n${POLICY_ON}`));
+    const pr = openPolicyPr(gh, 90);
+    const waiting = await run(90, { noLlm: true, botLogin: gh.botLogin });
+    expect(waiting.decision.gate.humanApproved).toBe(false);
+    expect(gh.createdReviews).toHaveLength(0);
+
+    pr.reviews.push(policyReviewBy("boss"));
+    const approved = await run(90, { noLlm: true, botLogin: gh.botLogin });
+    expect(approved.decision.gate).toMatchObject({ conclusion: "success", humanApproved: true });
+    expect(gh.createdReviews).toHaveLength(1);
+    expect(gh.createdReviews[0]?.commitId).toBe(POLICY_SHA);
+  });
+
+  // Protects: without the opt-in nothing changes: a maintainer-approved policy change is still
+  // left to the human.
+  it("keeps the old behaviour when off", async () => {
+    const { gh, run } = setup(policyChange("  human: [review]\n"));
+    const pr = openPolicyPr(gh, 91);
+    pr.reviews.push(policyReviewBy("boss"));
+    const r = await run(91, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate.conclusion).toBe("success");
+    expect(gh.createdReviews).toHaveLength(0);
+  });
+
+  // Protects: the sole maintainer's own comment (approval.self: always) is the approval the bot
+  // carries; nobody else's comment and no stale approval opens that path.
+  it("counts only the author-maintainer's comment on the head, under approval.self: always", async () => {
+    const { gh, run } = setup(
+      policyChange(`  human: [review, comment]\n  self: always\n${POLICY_ON}`),
+    );
+    const pr = openPolicyPr(gh, 92, "boss");
+    gh.permissions.set("mallory", "write");
+    pr.comments.push({
+      userLogin: "mallory",
+      body: `/review-orchestrator approve ${POLICY_SHA.slice(0, 7)}`,
+      createdAt: "t1",
+    });
+    pr.comments.push({
+      userLogin: "boss",
+      body: "/review-orchestrator approve 1234567",
+      createdAt: "t2",
+    });
+    await run(92, { noLlm: true, botLogin: gh.botLogin });
+    expect(gh.createdReviews).toHaveLength(0);
+
+    pr.comments.push({
+      userLogin: "boss",
+      body: `/review-orchestrator approve ${POLICY_SHA.slice(0, 7)}`,
+      createdAt: "t3",
+    });
+    const r = await run(92, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate.approvals).toEqual([
+      expect.objectContaining({ by: "boss", method: "comment" }),
+    ]);
+    expect(gh.createdReviews).toHaveLength(1);
+  });
+
+  // Protects: another maintainer's comment never approves a policy change, so it never lets
+  // the bot approve one either.
+  it("ignores another maintainer's comment on a policy change", async () => {
+    const yaml = policyChange(`  human: [review, comment]\n  self: always\n${POLICY_ON}`).replace(
+      'maintainers: ["@boss"]',
+      'maintainers: ["@boss", "@carol"]',
+    );
+    const { gh, run } = setup(yaml);
+    const pr = openPolicyPr(gh, 93, "boss");
+    pr.comments.push({
+      userLogin: "carol",
+      body: `/review-orchestrator approve ${POLICY_SHA.slice(0, 7)}`,
+      createdAt: "t1",
+    });
+    const r = await run(93, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate.humanApproved).toBe(false);
+    expect(gh.createdReviews).toHaveLength(0);
+  });
+
+  // Protects: a policy change that the policy lets through without a maintainer is still not
+  // bot-approved: the opt-in needs a maintainer's approval, not only a passing gate.
+  it("does not bot-approve a policy change that needs no maintainer", async () => {
+    const { gh, run } = setup(
+      policyChange(`  human: [review]\n  bot_approves_require_human: true\n${POLICY_ON}`, "L1"),
+    );
+    openPolicyPr(gh, 94);
+    const r = await run(94, { noLlm: true, botLogin: gh.botLogin });
+    expect(r.decision.gate.conclusion).toBe("success");
+    expect(gh.createdReviews).toHaveLength(0);
+  });
+
+  // Protects: an approval of an older commit does not carry to a new head.
+  it("does not bot-approve on an approval of an older commit", async () => {
+    const { gh, run } = setup(policyChange(`  human: [review]\n${POLICY_ON}`));
+    const pr = openPolicyPr(gh, 95);
+    pr.reviews.push(policyReviewBy("boss", "0123456789"));
+    await run(95, { noLlm: true, botLogin: gh.botLogin });
+    expect(gh.createdReviews).toHaveLength(0);
+  });
+
+  it("is rejected without approval.bot: when_gate_passes", () => {
+    expect(() =>
+      loadPolicy(`${POLICY_YAML}approval:\n  bot_approves_policy_changes: true\n`, {}),
+    ).toThrow("approval.bot_approves_policy_changes");
   });
 });

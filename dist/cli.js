@@ -5441,8 +5441,9 @@ async function publish(gh, repo, ctx, decision, opts) {
 	await syncLevelRaisedComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
 	await syncApprovalGuidanceComment(gh, repo, ctx.number, decision, opts.policy, opts.botLogin, opts.buttonsAvailable ?? false, opts.log);
 	const g = decision.gate;
-	const completed = gateCompleted(g);
 	const buttons = opts.buttonsAvailable ?? false;
+	const approveButton = needsApproveButton(decision, opts.policy, buttons);
+	const completed = gateCompleted(g) || approveButton;
 	const id = await writeGate(gh, repo, {
 		...opts.existingCheckId ? { id: opts.existingCheckId } : {},
 		headSha: decision.headSha,
@@ -5451,7 +5452,7 @@ async function publish(gh, repo, ctx, decision, opts) {
 		...completed ? { conclusion: g.conclusion } : {},
 		title: checkTitle(decision),
 		summary: renderSummary(decision),
-		...buttons ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] } : {}
+		...buttons ? { actions: approveButton ? [APPROVE_ACTION] : [] } : {}
 	}, statusForGate(g), opts.log);
 	if (opts.botLogin) await syncBotApproval(gh, repo, decision, opts.policy, opts.botLogin, opts.log);
 	return id;

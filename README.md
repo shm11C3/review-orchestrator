@@ -455,7 +455,9 @@ run leaves when it stops before it decides. What an approval does not clear stay
 failure: a reviewer's request for changes, an unavailable required reviewer, a fallback
 that does not satisfy the level, or a hold that a maintainer decides at merge
 (`approval.human: [merge]`). The decision log keeps `action_required` either way, so
-`report` and the `gate` output are unchanged.
+`report` and the `gate` output are unchanged. With the hosted App's Approve button, the
+check run is completed as `action_required` instead, because GitHub shows a check run's
+button only once it has completed; the commit status is still `pending`.
 
 Before each request the orchestrator leaves a short comment (no mention) for the commit; it
 counts them to enforce `max_per_head` and to keep concurrent runs from requesting the same

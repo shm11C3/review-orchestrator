@@ -161,6 +161,26 @@ triage:
   require_human: true
 ```
 
+A rule's `require_human` can be lifted for a bot's version bumps with `waive_human`. It
+applies only when every matched rule that asks for a maintainer has a waiver listing the
+author (bot logins only), every checker in `requires` passes, and every commit is the
+author's own with a signature GitHub verified. The strategy's `require_human` and triage
+still apply. `stage: shadow` (the default) records the result in the check run without
+lifting anything; `trusted` lifts it. `action_ref_only` passes when every changed line
+moves an existing action to another ref, in workflow files and in `actions.lock`.
+
+```yaml
+rules:
+  - name: workflows
+    paths: [".github/workflows/**", ".github/actions/**"]
+    level: L1
+    require_human: true
+    waive_human:
+      authors: ["dependabot[bot]"]
+      requires: [action_ref_only]
+      stage: shadow
+```
+
 ### Claude decides, a maintainer merges
 
 The `self` reviewer also returns a verdict, `approve` or `request_changes`, with a short reason, shown at the top of its review. A verdict that is not exactly `approve` counts as `request_changes`. Once the required reviews are done, the gate is `action_required` (neutral in shadow mode) if any of them requested changes; in a cascade every completed step counts. Reviewers without a verdict (CodeRabbit) are not held by this, and `block_on` keeps working beside it. `approval.bot: when_gate_passes` approves when the gate passes, so the bot approval follows Claude's verdict.
@@ -451,6 +471,21 @@ release-and-security)`, `L4: Needs maintainer approval (coderabbit requested cha
 `L3: claude requested changes`, `L4: Passed, approved by alice`. In shadow mode the status
 starts with `Not enforced (shadow mode):`.
 
+A gate that waits is shown as waiting, not as failed. While the required reviewers run,
+the check run stays in progress and the commit status is `pending`. When the only thing
+left is a maintainer's approval (`require_human`, or a `block_on` hold that an approval
+clears), the check run also stays in progress and the commit status is `pending`, both
+with the line above (`L1: Needs maintainer approval (rule release-and-security)`). A
+required check that is pending still blocks the merge; the approval turns both into
+`success`, so auto-merge goes ahead. The line tells this apart from `Reviewing`, which a
+run leaves when it stops before it decides. What an approval does not clear stays a
+failure: a reviewer's request for changes, an unavailable required reviewer, a fallback
+that does not satisfy the level, or a hold that a maintainer decides at merge
+(`approval.human: [merge]`). The decision log keeps `action_required` either way, so
+`report` and the `gate` output are unchanged. With the hosted App's Approve button, the
+check run is completed as `action_required` instead, because GitHub shows a check run's
+button only once it has completed; the commit status is still `pending`.
+
 Before each request the orchestrator leaves a short comment (no mention) for the commit; it
 counts them to enforce `max_per_head` and to keep concurrent runs from requesting the same
 review twice. With `trigger: comment` the `@coderabbitai review` comment follows it.
@@ -461,7 +496,8 @@ the pull request, so a step already waiting completes too. A review CodeRabbit s
 the head is followed as before.
 
 When a new commit arrives, the `review-gate` left open on earlier commits (a pending gate,
-or the placeholder of a run the push cancelled) is completed as `cancelled`, titled
+a gate waiting for a maintainer's approval, or the placeholder of a run the push cancelled)
+is completed as `cancelled`, titled
 `Superseded by <commit>`, with the commit status set to `error`. Gates that had finished are
 left as they were.
 

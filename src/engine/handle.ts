@@ -158,7 +158,10 @@ async function findCarryable(
         d.patchKey === key &&
         d.policyHash === loaded.hash &&
         d.steps.some((s) => s.state === "completed") &&
-        !hasLlmReviewWithoutVerdict(d, loaded.policy)
+        !hasLlmReviewWithoutVerdict(d, loaded.policy) &&
+        // A waiver depends on this head's commits (author and signature), which carrying
+        // over would not check again.
+        d.humanWaiver === undefined
       ) {
         return d;
       }

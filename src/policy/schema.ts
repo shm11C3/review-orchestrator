@@ -14,8 +14,25 @@ export const CHECKER_IDS = [
   "whitespace_only",
   "test_only",
   "small_diff",
+  "action_ref_only",
 ] as const;
 export type CheckerId = (typeof CHECKER_IDS)[number];
+
+/**
+ * Lift this rule's `require_human` for pull requests opened by one of the listed bots, when
+ * every listed checker passes and every commit is the bot's own, signed and verified by
+ * GitHub. It removes only this rule's requirement: another rule, the strategy or triage can
+ * still ask for a maintainer. `shadow` records what it would have done without applying it.
+ */
+const waiveHumanSchema = v.strictObject({
+  authors: v.pipe(
+    v.array(v.pipe(nonEmpty, v.endsWith("[bot]", "waive_human.authors: only bot logins"))),
+    v.minLength(1),
+  ),
+  requires: v.pipe(v.array(v.picklist(CHECKER_IDS)), v.minLength(1)),
+  stage: v.optional(v.picklist(["off", "shadow", "trusted"]), "shadow"),
+});
+export type WaiveHuman = v.InferOutput<typeof waiveHumanSchema>;
 
 const ruleSchema = v.strictObject({
   name: nonEmpty,
@@ -23,6 +40,7 @@ const ruleSchema = v.strictObject({
   level,
   floor: v.optional(level),
   require_human: v.optional(v.boolean(), false),
+  waive_human: v.optional(waiveHumanSchema),
 });
 
 /**
@@ -341,6 +359,11 @@ function crossFieldIssues(p: PolicyShape): string[] {
     issues.push(
       "approval.bot_approves_policy_changes: has no effect unless approval.bot is when_gate_passes",
     );
+  }
+  for (const r of p.rules) {
+    if (r.waive_human && !r.require_human) {
+      issues.push(`rules.${r.name}: waive_human needs require_human: true`);
+    }
   }
   const names = new Set<string>();
   for (const c of p.downgrade?.classes ?? []) {

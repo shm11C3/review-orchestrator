@@ -65,26 +65,31 @@ const coderabbitReview = (id: number, userLogin: string, state: string) => ({
 describe("review-gate commit status", () => {
   // Protects: a deciding run publishes `pending` first and then the state of the gate it
   // wrote, on the head sha, so a branch rule sees the gate whichever check suite the check
-  // run was filed in.
-  it("sets pending at the start and failure for action_required at the end", async () => {
+  // run was filed in. A gate that only waits for a maintainer's approval is waiting, not
+  // failed: the status stays pending, says so (and is told apart from a stalled run's
+  // "Reviewing"), and the check run stays in progress.
+  it("sets pending at the start and keeps it pending while a maintainer approval is missing", async () => {
     const { gh, run } = world();
     const pr = gh.addPr(1, WORKFLOW);
     pr.reviews.push(coderabbitReview(1, "coderabbitai[bot]", "COMMENTED"));
     const r = await run();
     if ("skipped" in r) throw new Error("skipped");
     expect(r.decision.gate.conclusion).toBe("action_required");
+    expect(r.decision.gate.awaitingMaintainer).toBe(true);
     expect(gh.statusWrites.map((s) => [s.sha, s.context, s.state])).toEqual([
       ["head1", "review-gate", "pending"],
-      ["head1", "review-gate", "failure"],
+      ["head1", "review-gate", "pending"],
     ]);
     expect(gh.statusWrites[0]?.description).toBe("Reviewing");
     // Says what a maintainer must clear and why, the same line as the check run's title.
     expect(gh.statusOf("head1", "review-gate")?.description).toBe(
       "Needs maintainer approval (rule release; L4 strategy)",
     );
-    expect(gh.checkRuns.at(-1)?.title).toBe(
-      "L4: Needs maintainer approval (rule release; L4 strategy)",
-    );
+    expect(gh.checkRuns.at(-1)).toMatchObject({
+      status: "in_progress",
+      title: "L4: Needs maintainer approval (rule release; L4 strategy)",
+    });
+    expect(gh.checkRuns.at(-1)).not.toHaveProperty("conclusion");
   });
 
   // Protects: a passing gate is `success`, matching the successful check run.
@@ -119,7 +124,7 @@ describe("review-gate commit status", () => {
     const pr = gh.addPr(1, WORKFLOW);
     pr.reviews.push(coderabbitReview(1, "coderabbitai[bot]", "COMMENTED"));
     await run();
-    expect(gh.statusOf("head1", "review-gate")?.state).toBe("failure");
+    expect(gh.statusOf("head1", "review-gate")?.state).toBe("pending");
     pr.reviews.push(coderabbitReview(2, "boss", "APPROVED"));
     const r = await run({
       existingOnly: true,
@@ -130,6 +135,7 @@ describe("review-gate commit status", () => {
     if ("skipped" in r) throw new Error("skipped");
     expect(r.decision.gate.conclusion).toBe("success");
     expect(gh.statusOf("head1", "review-gate")?.state).toBe("success");
+    expect(gh.checkRuns.at(-1)).toMatchObject({ status: "completed", conclusion: "success" });
   });
 
   // Protects: a run that throws after the placeholder leaves `error`, never a pending or
@@ -163,7 +169,7 @@ describe("review-gate commit status", () => {
     gh.statusError = new Error("Resource not accessible by integration");
     const r = await run();
     if ("skipped" in r) throw new Error("skipped");
-    expect(gh.checkRuns.at(-1)).toMatchObject({ conclusion: "action_required" });
+    expect(gh.checkRuns.at(-1)).toMatchObject({ status: "in_progress" });
     const warnings = logs.filter((l) => l.includes("review-gate commit status"));
     expect(warnings).toEqual([
       "could not set the review-gate commit status: Resource not accessible by integration; grant statuses: write so branch rules can see the gate",

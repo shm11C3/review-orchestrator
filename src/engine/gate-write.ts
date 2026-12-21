@@ -13,10 +13,27 @@ export interface GateStatus {
 }
 
 /**
+ * Whether the gate is a final result: the check run is then `completed`. A gate that waits,
+ * for reviewers or for a maintainer's approval, stays `in_progress`, so the pull request
+ * shows it as waiting rather than failed. Both still hold a required check.
+ */
+export function gateCompleted(gate: GateState): boolean {
+  return gate.conclusion !== "pending" && !awaitsApproval(gate);
+}
+
+function awaitsApproval(gate: GateState): boolean {
+  return gate.conclusion === "action_required" && gate.awaitingMaintainer === true;
+}
+
+/**
  * The status that says the same as a gate state. Its description is the gate's headline
- * (who it waits for, what a maintainer must clear); older decisions have none.
+ * (who it waits for, what a maintainer must clear); older decisions have none. A gate that
+ * only waits for a maintainer's approval is `pending`, not `failure`.
  */
 export function statusForGate(gate: GateState): GateStatus {
+  if (awaitsApproval(gate)) {
+    return { state: "pending", description: gate.headline ?? "Waiting for maintainer approval" };
+  }
   if (gate.headline) {
     const state = {
       pending: "pending",

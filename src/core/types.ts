@@ -32,6 +32,14 @@ export type AuthorAssociation =
   | "MANNEQUIN"
   | "NONE";
 
+export interface CommitInfo {
+  sha: string;
+  /** GitHub login the commit's author email maps to, or null when it maps to none. */
+  authorLogin: string | null;
+  /** GitHub verified the commit's signature. */
+  verified: boolean;
+}
+
 export interface PullRequestContext {
   repo: { owner: string; name: string };
   number: number;
@@ -138,6 +146,26 @@ export interface Resolution {
   downgrade: DowngradeOutcome;
 }
 
+/** Why a rule's `waive_human` did or did not lift the maintainer requirement. */
+export type HumanWaiverReason =
+  | "applied"
+  | "shadow"
+  | "stage_off"
+  | "rule_without_waiver"
+  | "author_not_listed"
+  | "checker_failed"
+  | "commits_not_verified";
+
+export interface HumanWaiver {
+  /** Matched rules with `require_human` that the waiver would lift. */
+  rules: string[];
+  /** The lowest stage among those rules' waivers. */
+  stage: "off" | "shadow" | "trusted";
+  /** True when the requirement was lifted (`trusted` and every condition held). */
+  applied: boolean;
+  reason: HumanWaiverReason;
+}
+
 export type ReviewVerdict = "approve" | "request_changes";
 
 export type StepRole = "primary" | "cascade" | "fallback" | "audit" | "sample";
@@ -210,6 +238,14 @@ export interface GateState {
    * approval. Absent otherwise.
    */
   humanAtMerge?: boolean;
+  /**
+   * The enforced gate is `action_required` only because a maintainer has not approved this
+   * head yet: an approval would pass it. The check run then stays `in_progress` and the
+   * commit status `pending`, since the gate is waiting rather than failed. Absent when
+   * anything else holds the gate (a request for changes, an unavailable reviewer, a hold
+   * that waits for the merge) and in decisions written before this field existed.
+   */
+  awaitingMaintainer?: boolean;
 }
 
 /** Appended to the decision when the pull request is merged (ADR 0016). */
@@ -248,6 +284,11 @@ export interface Decision {
   rule: RuleResult;
   triage: TriageResult;
   checkers: Record<string, boolean>;
+  /**
+   * Set when a matched rule with `require_human` has `waive_human`. When `applied`, `rule`
+   * already has `requireHuman: false`; otherwise it is the record of what was checked.
+   */
+  humanWaiver?: HumanWaiver;
   resolution: Resolution;
   strategyLevel: Level;
   /** Meaning of the final level as the policy described it (`triage.prompt.levels`, else the built-in guide); display only. */

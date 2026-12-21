@@ -1,5 +1,5 @@
 import { matchesAny, pathsOf } from "../core/glob.js";
-import type { PullRequestContext } from "../core/types.js";
+import type { ChangedFile, PullRequestContext } from "../core/types.js";
 import type { CheckerId, Policy } from "../policy/schema.js";
 
 /**
@@ -30,6 +30,44 @@ export function splitPatch(patch: string): { added: string[]; removed: string[] 
 
 const stripWs = (s: string) => s.replace(/\s+/g, "");
 
+/** `uses: owner/repo[/path]@ref`, as a step key or a list item, with an optional comment. */
+const USES_LINE = /^\s*(?:-\s+)?uses:\s*(["']?)([^\s"'@]+)@([^\s"'#]+)\1\s*(?:#.*)?$/;
+/** An `actions.lock` (gh actions-lock) entry: a list item or a map key naming `action@ref`. */
+const LOCK_ENTRY = /^\s*-\s+(["']?)([^\s"'@]+)@([^\s"']+)\1\s*$/;
+const LOCK_KEY = /^\s*(["']?)([^\s"'@]+)@([^\s"']+)\1:\s*$/;
+/** An `actions.lock` field that changes with the ref. */
+const LOCK_FIELD = /^\s*(ref|commit):\s*(["']?)[^\s"']+\2\s*$/;
+
+/** What a changed line pins: the action name for an entry, the field name for a field. */
+function refLineKey(line: string, inLock: boolean): string | null {
+  if (!inLock) {
+    const m = USES_LINE.exec(line);
+    return m && !m[2]!.startsWith(".") ? `uses:${m[2]}` : null;
+  }
+  const entry = LOCK_ENTRY.exec(line) ?? LOCK_KEY.exec(line);
+  if (entry) return `${LOCK_ENTRY.test(line) ? "entry" : "key"}:${entry[2]}`;
+  const field = LOCK_FIELD.exec(line);
+  return field ? `field:${field[1]}` : null;
+}
+
+/**
+ * Every changed line moves an existing action to another ref and nothing else: each
+ * removed line pairs, in order, with an added line that pins the same action (or the same
+ * `actions.lock` field) to a different ref. No action is added or removed, and no other
+ * line changes.
+ */
+function refBumpOnly(f: ChangedFile): boolean {
+  if (f.status !== "modified" || f.patch === undefined) return false;
+  const inLock = f.path.split("/").at(-1) === "actions.lock";
+  const { added, removed } = splitPatch(f.patch);
+  if (added.length === 0 || added.length !== removed.length) return false;
+  return removed.every((line, i) => {
+    const next = added[i]!;
+    const key = refLineKey(line, inLock);
+    return key !== null && key === refLineKey(next, inLock) && line !== next;
+  });
+}
+
 export const checkers: Record<CheckerId, Checker> = {
   docs_only: (ctx, p) => allPathsMatch(ctx, p.paths.docs_paths),
 
@@ -49,6 +87,8 @@ export const checkers: Record<CheckerId, Checker> = {
       if (added.length === 0 && removed.length === 0) return false;
       return stripWs(added.join("")) === stripWs(removed.join(""));
     }),
+
+  action_ref_only: (ctx) => nonEmpty(ctx) && ctx.files.every(refBumpOnly),
 
   small_diff: (ctx, p) =>
     nonEmpty(ctx) &&

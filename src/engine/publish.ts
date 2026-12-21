@@ -6,7 +6,7 @@ import { strategyFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
 import type { CheckRunAction, GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
-import { CHECK_NAME, statusForGate, writeGate } from "./gate-write.js";
+import { CHECK_NAME, gateCompleted, statusForGate, writeGate } from "./gate-write.js";
 import { syncApprovalGuidanceComment } from "./approval-guidance.js";
 import { syncLevelRaisedComment } from "./level-raised.js";
 
@@ -180,8 +180,12 @@ export async function publish(
   );
 
   const g = decision.gate;
-  const completed = g.conclusion !== "pending";
   const buttons = opts.buttonsAvailable ?? false;
+  const approveButton = needsApproveButton(decision, opts.policy, buttons);
+  // GitHub shows a check run's action button only once the run has completed, so a gate
+  // that waits for the Approve button keeps its completed action_required check run. The
+  // commit status still says pending.
+  const completed = gateCompleted(g) || approveButton;
   const id = await writeGate(
     gh,
     repo,
@@ -196,9 +200,7 @@ export async function publish(
       title: checkTitle(decision),
       summary: renderSummary(decision),
       // Always send the list when buttons are in use, so an approved check loses its button.
-      ...(buttons
-        ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] }
-        : {}),
+      ...(buttons ? { actions: approveButton ? [APPROVE_ACTION] : [] } : {}),
     },
     statusForGate(g),
     opts.log,

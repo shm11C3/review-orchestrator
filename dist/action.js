@@ -51320,6 +51320,22 @@ function getDotPath(issue) {
 	return null;
 }
 /* @__NO_SIDE_EFFECTS__ */
+function endsWith(requirement, message$1) {
+	return {
+		kind: "validation",
+		type: "ends_with",
+		reference: endsWith,
+		async: false,
+		expects: `"${requirement}"`,
+		requirement,
+		message: message$1,
+		"~run"(dataset, config$1) {
+			if (dataset.typed && !dataset.value.endsWith(this.requirement)) _addIssue(this, "end", dataset, config$1, { received: `"${dataset.value.slice(-this.requirement.length)}"` });
+			return dataset;
+		}
+	};
+}
+/* @__NO_SIDE_EFFECTS__ */
 function integer(message$1) {
 	return {
 		kind: "validation",
@@ -94865,7 +94881,8 @@ function maintainerRequirement(policy, rule, strategy, triage) {
 	};
 }
 function maintainerSources(policy, d) {
-	const matched = new Set(d.rule.matched);
+	const waived = new Set(d.humanWaiver?.applied ? d.humanWaiver.rules : []);
+	const matched = new Set(d.rule.matched.filter((r) => !waived.has(r)));
 	const strategy = policy.strategies[d.strategyLevel];
 	const byStrategy = strategy !== void 0 && "require_human" in strategy && strategy.require_human === true;
 	return {
@@ -94931,6 +94948,10 @@ function renderSummary(d) {
 	lines.push(`| Checkers passed | ${verified.join(", ") || "none"} |`);
 	lines.push(`| Downgrade | ${dg.reason}${dg.className ? ` (class ${dg.className}, stage ${dg.effectiveStage}${dg.effectiveStage !== dg.stage ? `, configured ${dg.stage}` : ""})` : ""}${dg.targetLevel && dg.reason === "shadow" ? ` would be ${dg.targetLevel}` : ""} |`);
 	lines.push(`| Audit | ${r.audit ? "yes" : "no"} |`);
+	if (d.humanWaiver) {
+		const w = d.humanWaiver;
+		lines.push(`| Maintainer waiver | ${w.reason} (${w.rules.join(", ")}, stage ${w.stage}${w.reason === "shadow" ? ", would lift the requirement" : ""}) |`);
+	}
 	lines.push(`| Maintainer approval | ${d.gate.humanRequired ? d.gate.humanApproved ? "approved" : d.gate.humanAtMerge ? "decided at merge" : "required" : "not required"} |`);
 	lines.push("");
 	if (d.steps.length) {
@@ -101734,14 +101755,31 @@ const CHECKER_IDS = [
 	"rename_only",
 	"whitespace_only",
 	"test_only",
-	"small_diff"
+	"small_diff",
+	"action_ref_only"
 ];
+/**
+* Lift this rule's `require_human` for pull requests opened by one of the listed bots, when
+* every listed checker passes and every commit is the bot's own, signed and verified by
+* GitHub. It removes only this rule's requirement: another rule, the strategy or triage can
+* still ask for a maintainer. `shadow` records what it would have done without applying it.
+*/
+const waiveHumanSchema = strictObject({
+	authors: pipe(array(pipe(nonEmpty$1, endsWith("[bot]", "waive_human.authors: only bot logins"))), minLength(1)),
+	requires: pipe(array(picklist(CHECKER_IDS)), minLength(1)),
+	stage: optional(picklist([
+		"off",
+		"shadow",
+		"trusted"
+	]), "shadow")
+});
 const ruleSchema = strictObject({
 	name: nonEmpty$1,
 	paths: pipe(array(nonEmpty$1), minLength(1)),
 	level,
 	floor: optional(level),
-	require_human: optional(boolean(), false)
+	require_human: optional(boolean(), false),
+	waive_human: optional(waiveHumanSchema)
 });
 /**
 * With `block_on`, a completed review that reports a finding at or above `min_severity`
@@ -102040,6 +102078,7 @@ function crossFieldIssues(p) {
 	const hasHuman = Object.values(p.reviewers).some((r) => r.adapter === "human");
 	if ((p.rules.some((r) => r.require_human) || Object.values(p.strategies).some((s) => s?.require_human) || p.triage?.require_human === true) && !hasHuman && !p.approval.human.includes("merge")) issues.push("reviewers: require_human is used but no reviewer with adapter: human is configured");
 	if (p.approval.bot_approves_policy_changes && p.approval.bot !== "when_gate_passes") issues.push("approval.bot_approves_policy_changes: has no effect unless approval.bot is when_gate_passes");
+	for (const r of p.rules) if (r.waive_human && !r.require_human) issues.push(`rules.${r.name}: waive_human needs require_human: true`);
 	const names = /* @__PURE__ */ new Set();
 	for (const c of p.downgrade?.classes ?? []) {
 		if (names.has(c.name)) issues.push(`downgrade.classes: duplicate class "${c.name}"`);
@@ -102378,6 +102417,41 @@ function splitPatch(patch) {
 	};
 }
 const stripWs = (s) => s.replace(/\s+/g, "");
+/** `uses: owner/repo[/path]@ref`, as a step key or a list item, with an optional comment. */
+const USES_LINE = /^\s*(?:-\s+)?uses:\s*(["']?)([^\s"'@]+)@([^\s"'#]+)\1\s*(?:#.*)?$/;
+/** An `actions.lock` (gh actions-lock) entry: a list item or a map key naming `action@ref`. */
+const LOCK_ENTRY = /^\s*-\s+(["']?)([^\s"'@]+)@([^\s"']+)\1\s*$/;
+const LOCK_KEY = /^\s*(["']?)([^\s"'@]+)@([^\s"']+)\1:\s*$/;
+/** An `actions.lock` field that changes with the ref. */
+const LOCK_FIELD = /^\s*(ref|commit):\s*(["']?)[^\s"']+\2\s*$/;
+/** What a changed line pins: the action name for an entry, the field name for a field. */
+function refLineKey(line, inLock) {
+	if (!inLock) {
+		const m = USES_LINE.exec(line);
+		return m && !m[2].startsWith(".") ? `uses:${m[2]}` : null;
+	}
+	const entry = LOCK_ENTRY.exec(line) ?? LOCK_KEY.exec(line);
+	if (entry) return `${LOCK_ENTRY.test(line) ? "entry" : "key"}:${entry[2]}`;
+	const field = LOCK_FIELD.exec(line);
+	return field ? `field:${field[1]}` : null;
+}
+/**
+* Every changed line moves an existing action to another ref and nothing else: each
+* removed line pairs, in order, with an added line that pins the same action (or the same
+* `actions.lock` field) to a different ref. No action is added or removed, and no other
+* line changes.
+*/
+function refBumpOnly(f) {
+	if (f.status !== "modified" || f.patch === void 0) return false;
+	const inLock = f.path.split("/").at(-1) === "actions.lock";
+	const { added, removed } = splitPatch(f.patch);
+	if (added.length === 0 || added.length !== removed.length) return false;
+	return removed.every((line, i) => {
+		const next = added[i];
+		const key = refLineKey(line, inLock);
+		return key !== null && key === refLineKey(next, inLock) && line !== next;
+	});
+}
 const checkers = {
 	docs_only: (ctx, p) => allPathsMatch(ctx, p.paths.docs_paths),
 	test_only: (ctx, p) => allPathsMatch(ctx, p.paths.test_paths),
@@ -102389,6 +102463,7 @@ const checkers = {
 		if (added.length === 0 && removed.length === 0) return false;
 		return stripWs(added.join("")) === stripWs(removed.join(""));
 	}),
+	action_ref_only: (ctx) => nonEmpty(ctx) && ctx.files.every(refBumpOnly),
 	small_diff: (ctx, p) => nonEmpty(ctx) && ctx.files.reduce((n, f) => n + f.additions + f.deletions, 0) <= (p.downgrade?.small_diff_lines ?? 20)
 };
 function runCheckers(ctx, policy) {
@@ -102753,6 +102828,7 @@ function evaluateGate(input) {
 	const reasons = [];
 	let pending = false;
 	let blocked = false;
+	let awaitingApproval = false;
 	if (strategy.type !== "skip") {
 		const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
 		const fb = steps.find((s) => s.role === "fallback");
@@ -102794,19 +102870,23 @@ function evaluateGate(input) {
 	const atMerge = Boolean(input.humanAtMerge) && !input.humanApproved;
 	if (input.blockReason) {
 		if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
-		else {
+		else if (atMerge) {
 			blocked = true;
+			reasons.push(input.blockReason);
+		} else {
+			awaitingApproval = true;
 			reasons.push(input.blockReason);
 		}
 	}
 	if (input.humanRequired && !input.humanApproved) {
 		if (atMerge) reasons.push(AT_MERGE_REASON);
 		else {
-			blocked = true;
+			awaitingApproval = true;
 			reasons.push(input.humanReason ?? "maintainer approval required");
 		}
 	}
-	const enforced = pending ? "pending" : blocked ? "action_required" : "success";
+	const enforced = pending ? "pending" : blocked || awaitingApproval ? "action_required" : "success";
+	const awaitingMaintainer = enforced === "action_required" && !blocked;
 	if (enforced === "success" && reasons.length === 0) reasons.push("all requirements met");
 	return {
 		conclusion: input.mode === "shadow" ? "neutral" : enforced,
@@ -102815,7 +102895,8 @@ function evaluateGate(input) {
 		humanRequired: input.humanRequired,
 		humanApproved: input.humanApproved,
 		...input.approvals?.length ? { approvals: input.approvals } : {},
-		...atMerge ? { humanAtMerge: true } : {}
+		...atMerge ? { humanAtMerge: true } : {},
+		...awaitingMaintainer ? { awaitingMaintainer: true } : {}
 	};
 }
 /** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
@@ -102871,6 +102952,56 @@ function isMissCandidate(downgradeReason, audit, steps) {
 	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen$1) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
 }
 
+// src/core/waiver.ts
+const STAGE_ORDER = [
+	"off",
+	"shadow",
+	"trusted"
+];
+const lowest = (a, b) => STAGE_ORDER.indexOf(a) <= STAGE_ORDER.indexOf(b) ? a : b;
+/** Matched rules that ask for a maintainer, in policy order. */
+function humanRules(policy, rule) {
+	const matched = new Set(rule.matched);
+	return policy.rules.filter((r) => r.require_human && matched.has(r.name));
+}
+/**
+* Whether `waive_human` can apply at all, from the policy and the pull request only: some
+* matched rule asks for a maintainer and has a waiver. Callers fetch commits only then.
+*/
+function waiverCandidate(policy, rule) {
+	return rule.requireHuman && humanRules(policy, rule).some((r) => r.waive_human);
+}
+/**
+* Decide whether the rules' maintainer requirement is lifted for this pull request. Every
+* matched rule with `require_human` must have a waiver that lists the author and whose
+* checkers all pass, and every commit must be the author's own with a signature GitHub
+* verified. Anything missing keeps the requirement (fail closed). It never touches the
+* strategy's or triage's `require_human`, and implicit rules (policy and prompt files)
+* have no waiver.
+*/
+function evaluateHumanWaiver(input) {
+	const { policy, ctx, rule, checkers, commits } = input;
+	if (!waiverCandidate(policy, rule)) return void 0;
+	const rules = humanRules(policy, rule);
+	const implicit = implicitRules(policy).some((r) => ctx.files.some((f) => pathsOf(f).some((p) => matchesAny(p, r.paths))));
+	const names = rules.map((r) => r.name);
+	let stage = "trusted";
+	for (const r of rules) stage = lowest(stage, r.waive_human?.stage ?? "off");
+	const out = (reason) => ({
+		rules: names,
+		stage,
+		applied: reason === "applied",
+		reason
+	});
+	if (implicit || rules.some((r) => !r.waive_human)) return out("rule_without_waiver");
+	if (stage === "off") return out("stage_off");
+	const login = ctx.author.login;
+	if (!ctx.author.isBot || rules.some((r) => !r.waive_human.authors.includes(login))) return out("author_not_listed");
+	if (rules.some((r) => r.waive_human.requires.some((c) => checkers[c] !== true))) return out("checker_failed");
+	if (!commits || commits.truncated || commits.commits.length === 0 || commits.commits.some((c) => c.authorLogin !== login || !c.verified)) return out("commits_not_verified");
+	return out(stage === "trusted" ? "applied" : "shadow");
+}
+
 // src/engine/decide.ts
 function missQuery(repo, className, since) {
 	const day = since.toISOString().slice(0, 10);
@@ -102898,7 +103029,7 @@ async function decide(opts) {
 	const { policy, hash } = loaded;
 	const now = opts.now ?? (() => /* @__PURE__ */ new Date());
 	const log = opts.log ?? (() => {});
-	const rule = evaluateRules(ctx, policy);
+	let rule = evaluateRules(ctx, policy);
 	let client = null;
 	let clientError = null;
 	if (policy.triage && !opts.noLlm) try {
@@ -102919,6 +103050,23 @@ async function decide(opts) {
 	if (!policy.triage?.require_human) delete triage.requiresMaintainer;
 	if (opts.noLlm && policy.triage) triage.error = "triage skipped (--no-llm)";
 	const checkers = runCheckers(ctx, policy);
+	let commits = null;
+	if (waiverCandidate(policy, rule)) try {
+		commits = await gh.listCommits(repo, ctx.number);
+	} catch (e) {
+		log(`could not list commits for waive_human: ${e.message}`);
+	}
+	const humanWaiver = evaluateHumanWaiver({
+		policy,
+		ctx,
+		rule,
+		checkers,
+		commits
+	});
+	if (humanWaiver?.applied) rule = {
+		...rule,
+		requireHuman: false
+	};
 	const missCounts = await countMisses(gh, repo, policy, now(), log);
 	const resolution = resolveLevel({
 		ctx,
@@ -102959,6 +103107,7 @@ async function decide(opts) {
 		rule,
 		triage,
 		checkers,
+		...humanWaiver ? { humanWaiver } : {},
 		resolution,
 		strategyLevel: resolution.finalLevel,
 		levelMeaning: policy.triage?.prompt?.levels?.[resolution.finalLevel] ?? DEFAULT_LEVEL_GUIDE[resolution.finalLevel],
@@ -103231,10 +103380,26 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 const CHECK_NAME = "review-gate";
 const MAX_DESCRIPTION = 140;
 /**
+* Whether the gate is a final result: the check run is then `completed`. A gate that waits,
+* for reviewers or for a maintainer's approval, stays `in_progress`, so the pull request
+* shows it as waiting rather than failed. Both still hold a required check.
+*/
+function gateCompleted(gate) {
+	return gate.conclusion !== "pending" && !awaitsApproval(gate);
+}
+function awaitsApproval(gate) {
+	return gate.conclusion === "action_required" && gate.awaitingMaintainer === true;
+}
+/**
 * The status that says the same as a gate state. Its description is the gate's headline
-* (who it waits for, what a maintainer must clear); older decisions have none.
+* (who it waits for, what a maintainer must clear); older decisions have none. A gate that
+* only waits for a maintainer's approval is `pending`, not `failure`.
 */
 function statusForGate(gate) {
+	if (awaitsApproval(gate)) return {
+		state: "pending",
+		description: gate.headline ?? "Waiting for maintainer approval"
+	};
 	if (gate.headline) return {
 		state: {
 			pending: "pending",
@@ -103535,8 +103700,9 @@ async function publish(gh, repo, ctx, decision, opts) {
 	await syncLevelRaisedComment(gh, repo, ctx.number, decision, opts.botLogin, opts.log);
 	await syncApprovalGuidanceComment(gh, repo, ctx.number, decision, opts.policy, opts.botLogin, opts.buttonsAvailable ?? false, opts.log);
 	const g = decision.gate;
-	const completed = g.conclusion !== "pending";
 	const buttons = opts.buttonsAvailable ?? false;
+	const approveButton = needsApproveButton(decision, opts.policy, buttons);
+	const completed = gateCompleted(g) || approveButton;
 	const id = await writeGate(gh, repo, {
 		...opts.existingCheckId ? { id: opts.existingCheckId } : {},
 		headSha: decision.headSha,
@@ -103545,7 +103711,7 @@ async function publish(gh, repo, ctx, decision, opts) {
 		...completed ? { conclusion: g.conclusion } : {},
 		title: checkTitle(decision),
 		summary: renderSummary(decision),
-		...buttons ? { actions: needsApproveButton(decision, opts.policy, buttons) ? [APPROVE_ACTION] : [] } : {}
+		...buttons ? { actions: approveButton ? [APPROVE_ACTION] : [] } : {}
 	}, statusForGate(g), opts.log);
 	if (opts.botLogin) await syncBotApproval(gh, repo, decision, opts.policy, opts.botLogin, opts.log);
 	return id;
@@ -103660,7 +103826,7 @@ async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
 		const heads = (await gh.listEarlierHeads(repo, number, 6)).filter((h) => h !== headSha).slice(0, MAX_EARLIER_HEADS);
 		for (const h of heads) {
 			const d = extractDecision((await gh.findCheckRun(repo, h, CHECK_NAME))?.summary);
-			if (d !== null && d.pr === number && d.headSha === h && d.patchKey === key && d.policyHash === loaded.hash && d.steps.some((s) => s.state === "completed") && !hasLlmReviewWithoutVerdict(d, loaded.policy)) return d;
+			if (d !== null && d.pr === number && d.headSha === h && d.patchKey === key && d.policyHash === loaded.hash && d.steps.some((s) => s.state === "completed") && !hasLlmReviewWithoutVerdict(d, loaded.policy) && d.humanWaiver === void 0) return d;
 		}
 	} catch (e) {
 		log(`could not look for an earlier review of the same change: ${e.message}`);
@@ -103871,7 +104037,7 @@ async function recordMerge(opts) {
 		...previous,
 		merge
 	};
-	const completed = updated.gate.conclusion !== "pending";
+	const completed = gateCompleted(updated.gate);
 	await gh.writeCheckRun(repo, {
 		id: existing.id,
 		headSha: updated.headSha,
@@ -106663,6 +106829,8 @@ const Octokit = Octokit$1.plugin(requestLog, legacyRestEndpointMethods, paginate
 // src/github/octokit.ts
 /** GitHub caps the files endpoint at 3000 files. */
 const MAX_FILES = 3e3;
+/** Commits read for `listCommits`; more than this is reported as truncated. */
+const MAX_COMMITS = 100;
 /** Check run summaries are limited to 65535 characters. */
 const MAX_SUMMARY = 65e3;
 function isNotFound(e) {
@@ -107022,6 +107190,22 @@ var OctokitPort = class {
 			status: run.status,
 			title: run.output.title
 		} : null;
+	}
+	async listCommits(r, number) {
+		const { data } = await this.octokit.pulls.listCommits({
+			...r,
+			pull_number: number,
+			per_page: MAX_COMMITS
+		});
+		const commits = data.map((c) => ({
+			sha: c.sha,
+			authorLogin: c.author?.login ?? null,
+			verified: c.commit.verification?.verified === true
+		}));
+		return {
+			commits,
+			truncated: commits.length >= MAX_COMMITS
+		};
 	}
 	async listEarlierHeads(r, number, limit) {
 		const { data } = await this.octokit.request("POST /graphql", {

@@ -86008,7 +86008,7 @@ function evaluateHumanWaiver(input) {
 	const { policy, ctx, rule, checkers, commits } = input;
 	if (!waiverCandidate(policy, rule)) return void 0;
 	const rules = humanRules(policy, rule);
-	const implicit = rule.matched.some((m) => !policy.rules.some((r) => r.name === m));
+	const implicit = implicitRules(policy).some((r) => ctx.files.some((f) => pathsOf(f).some((p) => matchesAny(p, r.paths))));
 	const names = rules.map((r) => r.name);
 	let stage = "trusted";
 	for (const r of rules) stage = lowest(stage, r.waive_human?.stage ?? "off");
@@ -86509,7 +86509,7 @@ async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
 		const heads = (await gh.listEarlierHeads(repo, number, 6)).filter((h) => h !== headSha).slice(0, MAX_EARLIER_HEADS);
 		for (const h of heads) {
 			const d = extractDecision((await gh.findCheckRun(repo, h, CHECK_NAME))?.summary);
-			if (d !== null && d.pr === number && d.headSha === h && d.patchKey === key && d.policyHash === loaded.hash && d.steps.some((s) => s.state === "completed") && !hasLlmReviewWithoutVerdict(d, loaded.policy)) return d;
+			if (d !== null && d.pr === number && d.headSha === h && d.patchKey === key && d.policyHash === loaded.hash && d.steps.some((s) => s.state === "completed") && !hasLlmReviewWithoutVerdict(d, loaded.policy) && d.humanWaiver === void 0) return d;
 		}
 	} catch (e) {
 		log(`could not look for an earlier review of the same change: ${e.message}`);

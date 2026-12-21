@@ -1,4 +1,6 @@
 import type { Policy } from "../policy/schema.js";
+import { matchesAny, pathsOf } from "./glob.js";
+import { implicitRules } from "./rules.js";
 import type { CommitInfo, HumanWaiver, PullRequestContext, RuleResult } from "./types.js";
 
 const STAGE_ORDER = ["off", "shadow", "trusted"] as const;
@@ -30,8 +32,8 @@ export function waiverCandidate(policy: Pick<Policy, "rules">, rule: RuleResult)
  * have no waiver.
  */
 export function evaluateHumanWaiver(input: {
-  policy: Pick<Policy, "rules">;
-  ctx: Pick<PullRequestContext, "author">;
+  policy: Policy;
+  ctx: Pick<PullRequestContext, "author" | "files">;
   rule: RuleResult;
   checkers: Record<string, boolean>;
   commits: { commits: CommitInfo[]; truncated: boolean } | null;
@@ -39,9 +41,11 @@ export function evaluateHumanWaiver(input: {
   const { policy, ctx, rule, checkers, commits } = input;
   if (!waiverCandidate(policy, rule)) return undefined;
   const rules = humanRules(policy, rule);
-  // Implicit rules (policy and prompt files) are not in `policy.rules`; if one matched, the
-  // requirement does not come from waivable rules only.
-  const implicit = rule.matched.some((m) => !policy.rules.some((r) => r.name === m));
+  // Implicit rules (triage and reviewer instruction files) are never waived. They are found
+  // by path, not by name, so a configured rule that reuses their name cannot stand in.
+  const implicit = implicitRules(policy).some((r) =>
+    ctx.files.some((f) => pathsOf(f).some((p) => matchesAny(p, r.paths))),
+  );
   const names = rules.map((r) => r.name);
   let stage: WaiverStage = "trusted";
   for (const r of rules) stage = lowest(stage, r.waive_human?.stage ?? "off");

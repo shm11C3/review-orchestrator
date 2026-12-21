@@ -3,9 +3,10 @@ import { runCheckers } from "../src/checkers/index.js";
 import { evaluateRules } from "../src/core/rules.js";
 import type { CommitInfo, PullRequestContext } from "../src/core/types.js";
 import { evaluateHumanWaiver } from "../src/core/waiver.js";
+import { SelfReviewer } from "../src/adapters/self.js";
 import { handlePullRequest } from "../src/engine/handle.js";
 import { loadPolicy } from "../src/policy/load.js";
-import { FakeGitHub, file, prContext, REPO } from "./fakes.js";
+import { FakeGitHub, FakeLlm, file, prContext, REPO } from "./fakes.js";
 
 const NOW = () => new Date("2026-11-29T00:00:00Z");
 
@@ -279,5 +280,96 @@ describe("decide with waive_human", () => {
       adapters: new Map(),
     });
     expect(gh.commitCalls).toBe(0);
+  });
+});
+
+describe("waive_human cannot be borrowed", () => {
+  // Protects: a configured rule named like an implicit rule (instruction files) cannot
+  // waive the implicit rule's maintainer requirement.
+  it("keeps the requirement for an instruction file even when a rule reuses its name", () => {
+    const yaml = POLICY(
+      "trusted",
+      `  - name: triage-instructions
+    paths: ["docs/**"]
+    level: L1
+    require_human: true
+    waive_human:
+      authors: ["dependabot[bot]"]
+      requires: [docs_only]
+      stage: trusted`,
+    ).replace(
+      "reviewers:\n",
+      `triage:
+  adapter: openai-compatible
+  base_url: https://llm.example.test/v1
+  model: tiny
+  api_key_secret: TRIAGE_API_KEY
+  prompt:
+    instructions_path: docs/triage.md
+reviewers:
+`,
+    );
+    const { policy } = loadPolicy(yaml, {});
+    const ctx = prContext([file("docs/triage.md")], { author: DEPENDABOT });
+    const rule = evaluateRules(ctx, policy);
+    expect(rule.requireHuman).toBe(true);
+    expect(
+      evaluateHumanWaiver({
+        policy,
+        ctx,
+        rule,
+        checkers: runCheckers(ctx, policy),
+        commits: { commits: [botCommit()], truncated: false },
+      }),
+    ).toMatchObject({ applied: false, reason: "rule_without_waiver" });
+  });
+
+  // Protects: a rebase that keeps the patch does not carry an applied waiver to a head whose
+  // commits were never checked.
+  it("decides again instead of carrying a waiver to a rebased head", async () => {
+    const yaml = POLICY()
+      .replace("  L1: { type: skip }", "  L1: { type: review, reviewers: [self] }")
+      .replace(
+        "reviewers:\n",
+        "reviewers:\n  self:\n    adapter: anthropic\n    model: claude-opus-5-5\n",
+      );
+    const gh = new FakeGitHub();
+    gh.files.set("base:.review-policy.yaml", yaml);
+    const pr = gh.addPr(1, [{ ...WORKFLOW_BUMP, blobSha: "blob-ci" }], {
+      authorLogin: "dependabot[bot]",
+      authorType: "Bot",
+      association: "CONTRIBUTOR",
+    });
+    gh.commits.set(1, [botCommit()]);
+    const review = new FakeLlm({
+      review: { summary: "ok", verdict: "approve", verdict_reason: "fine", findings: [] },
+    });
+    const run = () =>
+      handlePullRequest({
+        gh,
+        repo: REPO,
+        number: 1,
+        env: {},
+        now: NOW,
+        sleep: async () => {},
+        noLlm: true,
+        adapters: new Map([["self", new SelfReviewer("self", review, 50_000)]]),
+      });
+    const first = await run();
+    if ("skipped" in first) throw new Error(String(first.skipped));
+    expect(first.decision.humanWaiver?.applied).toBe(true);
+    expect(first.decision.steps[0]?.state).toBe("completed");
+
+    pr.pull.headSha = "rebased1";
+    gh.earlierHeads.set(1, ["rebased1", "head1"]);
+    gh.commits.set(1, [botCommit({ sha: "c9", verified: false })]);
+    const second = await run();
+    if ("skipped" in second) throw new Error(String(second.skipped));
+    expect(second.decision.carriedFrom).toBeUndefined();
+    expect(second.decision.humanWaiver).toMatchObject({
+      applied: false,
+      reason: "commits_not_verified",
+    });
+    expect(second.decision.gate.humanRequired).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { Octokit } from "@octokit/rest";
-import type { AuthorAssociation, ChangedFile, FileStatus } from "../core/types.js";
+import type { AuthorAssociation, ChangedFile, CommitInfo, FileStatus } from "../core/types.js";
 import type {
   CheckRunInfo,
   CheckRunWrite,
@@ -19,6 +19,8 @@ import type {
 
 /** GitHub caps the files endpoint at 3000 files. */
 const MAX_FILES = 3000;
+/** Commits read for `listCommits`; more than this is reported as truncated. */
+const MAX_COMMITS = 100;
 /** Check run summaries are limited to 65535 characters. */
 const MAX_SUMMARY = 65_000;
 
@@ -423,6 +425,21 @@ export class OctokitPort implements GitHubPort {
           title: run.output.title,
         }
       : null;
+  }
+
+  async listCommits(r: RepoRef, number: number) {
+    // One page: a pull request with more commits is treated as not listed (fail closed).
+    const { data } = await this.octokit.pulls.listCommits({
+      ...r,
+      pull_number: number,
+      per_page: MAX_COMMITS,
+    });
+    const commits: CommitInfo[] = data.map((c) => ({
+      sha: c.sha,
+      authorLogin: c.author?.login ?? null,
+      verified: c.commit.verification?.verified === true,
+    }));
+    return { commits, truncated: commits.length >= MAX_COMMITS };
   }
 
   async listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]> {

@@ -1,4 +1,4 @@
-import type { ChangedFile, PullRequestContext, TokenUsage } from "../src/core/types.js";
+import type { ChangedFile, CommitInfo, PullRequestContext, TokenUsage } from "../src/core/types.js";
 import type {
   CheckRunInfo,
   CheckRunWrite,
@@ -242,6 +242,13 @@ export class FakeGitHub implements GitHubPort {
   async findCheckRun(_r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null> {
     const run = this.checkRuns.toReversed().find((c) => c.headSha === headSha && c.name === name);
     return run ? { id: run.id, summary: run.summary, status: run.status, title: run.title } : null;
+  }
+  /** Commits per pull request, for listCommits; `commitCalls` counts the calls. */
+  commits = new Map<number, CommitInfo[]>();
+  commitCalls = 0;
+  async listCommits(_r: RepoRef, number: number) {
+    this.commitCalls++;
+    return { commits: this.commits.get(number) ?? [], truncated: false };
   }
   /** Earlier head commits per pull request, newest first (rebased away or older commits). */
   earlierHeads = new Map<number, string[]>();

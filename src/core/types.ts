@@ -32,6 +32,14 @@ export type AuthorAssociation =
   | "MANNEQUIN"
   | "NONE";
 
+export interface CommitInfo {
+  sha: string;
+  /** GitHub login the commit's author email maps to, or null when it maps to none. */
+  authorLogin: string | null;
+  /** GitHub verified the commit's signature. */
+  verified: boolean;
+}
+
 export interface PullRequestContext {
   repo: { owner: string; name: string };
   number: number;
@@ -136,6 +144,26 @@ export interface Resolution {
   applied: boolean;
   audit: boolean;
   downgrade: DowngradeOutcome;
+}
+
+/** Why a rule's `waive_human` did or did not lift the maintainer requirement. */
+export type HumanWaiverReason =
+  | "applied"
+  | "shadow"
+  | "stage_off"
+  | "rule_without_waiver"
+  | "author_not_listed"
+  | "checker_failed"
+  | "commits_not_verified";
+
+export interface HumanWaiver {
+  /** Matched rules with `require_human` that the waiver would lift. */
+  rules: string[];
+  /** The lowest stage among those rules' waivers. */
+  stage: "off" | "shadow" | "trusted";
+  /** True when the requirement was lifted (`trusted` and every condition held). */
+  applied: boolean;
+  reason: HumanWaiverReason;
 }
 
 export type ReviewVerdict = "approve" | "request_changes";
@@ -248,6 +276,11 @@ export interface Decision {
   rule: RuleResult;
   triage: TriageResult;
   checkers: Record<string, boolean>;
+  /**
+   * Set when a matched rule with `require_human` has `waive_human`. When `applied`, `rule`
+   * already has `requireHuman: false`; otherwise it is the record of what was checked.
+   */
+  humanWaiver?: HumanWaiver;
   resolution: Resolution;
   strategyLevel: Level;
   /** Meaning of the final level as the policy described it (`triage.prompt.levels`, else the built-in guide); display only. */

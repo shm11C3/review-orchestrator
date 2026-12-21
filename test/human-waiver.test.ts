@@ -344,7 +344,7 @@ reviewers:
     const review = new FakeLlm({
       review: { summary: "ok", verdict: "approve", verdict_reason: "fine", findings: [] },
     });
-    const run = () =>
+    const runPr = () =>
       handlePullRequest({
         gh,
         repo: REPO,
@@ -355,7 +355,7 @@ reviewers:
         noLlm: true,
         adapters: new Map([["self", new SelfReviewer("self", review, 50_000)]]),
       });
-    const first = await run();
+    const first = await runPr();
     if ("skipped" in first) throw new Error(String(first.skipped));
     expect(first.decision.humanWaiver?.applied).toBe(true);
     expect(first.decision.steps[0]?.state).toBe("completed");
@@ -363,7 +363,7 @@ reviewers:
     pr.pull.headSha = "rebased1";
     gh.earlierHeads.set(1, ["rebased1", "head1"]);
     gh.commits.set(1, [botCommit({ sha: "c9", verified: false })]);
-    const second = await run();
+    const second = await runPr();
     if ("skipped" in second) throw new Error(String(second.skipped));
     expect(second.decision.carriedFrom).toBeUndefined();
     expect(second.decision.humanWaiver).toMatchObject({

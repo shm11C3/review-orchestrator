@@ -238,6 +238,14 @@ export interface GateState {
    * approval. Absent otherwise.
    */
   humanAtMerge?: boolean;
+  /**
+   * The enforced gate is `action_required` only because a maintainer has not approved this
+   * head yet: an approval would pass it. The check run then stays `in_progress` and the
+   * commit status `pending`, since the gate is waiting rather than failed. Absent when
+   * anything else holds the gate (a request for changes, an unavailable reviewer, a hold
+   * that waits for the merge) and in decisions written before this field existed.
+   */
+  awaitingMaintainer?: boolean;
 }
 
 /** Appended to the decision when the pull request is merged (ADR 0016). */

@@ -266,10 +266,14 @@ describe("processPullRequest", () => {
       NOW,
     );
     await processPullRequest(state, deps(gh, NOW));
+    // GitHub shows the button only on a completed check run, so this one stays completed;
+    // the commit status still says the gate waits.
     expect(gh.checkRuns[0]).toMatchObject({
+      status: "completed",
       conclusion: "action_required",
       actions: [{ identifier: "approve" }],
     });
+    expect(gh.statusOf("h8", "review-gate")?.state).toBe("pending");
     expect(gh.checkRuns[0]?.summary).toContain("use the Approve button");
 
     state = applyJob(

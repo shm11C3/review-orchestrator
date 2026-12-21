@@ -398,10 +398,12 @@ PRを承認することもできます（`approval.bot`）。手順は [docs/sel
 
 チェックランのタイトルとコミットステータスには、ゲートがその状態にある理由を1行で書きます。ポリシーの名前、レビュアー名、ログイン名だけで組み立て、モデルの出力は入れません。例: `L4: Waiting for coderabbit, then maintainer approval (rule release)`、`L1: Needs maintainer approval (rule release-and-security)`、`L4: Needs maintainer approval (coderabbit requested changes)`、`L3: claude requested changes`、`L4: Passed, approved by alice`。shadow モードではステータスの先頭が `Not enforced (shadow mode):` になります。
 
+待っているゲートは、失敗ではなく待ちとして表示します。必要なレビュアーが動いている間、チェックランは進行中のままで、コミットステータスは `pending` です。残っているのがメンテナの承認だけのとき（`require_human` や、承認で解除できる `block_on` の保留）も、チェックランは進行中のままで、コミットステータスは `pending` です。どちらにも上の1行（`L1: Needs maintainer approval (rule release-and-security)` など）が出ます。必須チェックが `pending` の間はマージできず、承認されると両方が `success` になるので、自動マージがそのまま進みます。この1行により、決定の前に止まった実行が残す `Reviewing` と区別できます。承認では解除できないもの（レビュアーの `request_changes`、使えない必須レビュアー、レベルを満たさないfallback、マージで判断する保留（`approval.human: [merge]`））は、これまでどおり失敗です。判断ログはどちらの場合も `action_required` のままなので、`report` と `gate` の出力は変わりません。ホスト型のGitHub AppでApproveボタンを使うときは、GitHubがボタンを完了したチェックランにしか出さないため、チェックランは `action_required` で完了させます。コミットステータスはその場合も `pending` です。
+
 依頼の前に、そのコミット用の短いコメント（メンションなし）を残します。`max_per_head` を数え、並行して動く実行が同じレビューを二重に依頼しないようにするためです。`trigger: comment` では、その後に `@coderabbitai review` のコメントを続けます。
 書き込み権限のあるメンテナが `@coderabbitai approve` でCodeRabbitを承認すると（作成者自身も、`approval.self` が `never` でなければ含みます）、そのPRの以降のコミットではCodeRabbitに再依頼せず、その承認でステップを完了にします。このコマンドの投稿で再評価が走るので、待っているステップもその場で完了します。CodeRabbitがheadにレビューを投稿した場合は、これまでどおりそれに従います。
 
-新しいコミットが来ると、それより前のコミットに開いたまま残った `review-gate`（pendingのゲートや、pushでキャンセルされた実行の仮チェック）を `cancelled` で完了させ、タイトルを `Superseded by <commit>`、コミットステータスを `error` にします。完了済みのゲートはそのままです。
+新しいコミットが来ると、それより前のコミットに開いたまま残った `review-gate`（pendingのゲート、メンテナの承認待ちのゲート、pushでキャンセルされた実行の仮チェック）を `cancelled` で完了させ、タイトルを `Superseded by <commit>`、コミットステータスを `error` にします。完了済みのゲートはそのままです。
 
 ワークフローは `pull_request_target` を使うので、フォークからのPRでも動きます。これが安全なのは、
 PRの内容をチェックアウトも実行もしないからです。ポリシーは常にベースコミットから読むので、PRが

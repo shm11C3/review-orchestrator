@@ -244,14 +244,15 @@ switch stage:
 
 すべて、GitHub APIから得られる情報だけで判定する。PRのコードは実行しない。
 
-| ID                | 真になる条件                                                                                                     |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `docs_only`       | 変更ファイルがすべてポリシーの `docs_paths` に一致する                                                           |
-| `lockfile_only`   | 変更ファイルがすべてロックファイル（`Cargo.lock`、`package-lock.json`、`pnpm-lock.yaml` など、設定で指定）である |
-| `rename_only`     | すべてのファイルが `status: renamed` で、`changes: 0` である                                                     |
-| `whitespace_only` | パッチの追加行と削除行が、空白を正規化すると一致する                                                             |
-| `test_only`       | 変更ファイルがすべてポリシーの `test_paths` に一致する                                                           |
-| `small_diff`      | 追加行と削除行の合計が `small_diff_lines`（初期値は20）以下                                                      |
+| ID                | 真になる条件                                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docs_only`       | 変更ファイルがすべてポリシーの `docs_paths` に一致する                                                                                      |
+| `lockfile_only`   | 変更ファイルがすべてロックファイル（`Cargo.lock`、`package-lock.json`、`pnpm-lock.yaml` など、設定で指定）である                            |
+| `rename_only`     | すべてのファイルが `status: renamed` で、`changes: 0` である                                                                                |
+| `whitespace_only` | パッチの追加行と削除行が、空白を正規化すると一致する                                                                                        |
+| `test_only`       | 変更ファイルがすべてポリシーの `test_paths` に一致する                                                                                      |
+| `small_diff`      | 追加行と削除行の合計が `small_diff_lines`（初期値は20）以下                                                                                 |
+| `action_ref_only` | 削除行と追加行が順に対になり、どの対も同じアクションの `uses:`（または `actions.lock` の同じ項目、`ref`・`commit`）の参照先だけを変えている |
 
 `small_diff` は単独では根拠にしない。ほかのcheckerと組み合わせるための補助として使う。
 
@@ -319,6 +320,12 @@ PRに `review-miss` ラベルが付き、かつ `rv:class:<name>` ラベルも�
 
 - 戦略とは独立したフラグ。ルールか戦略のどちらかで真になれば、メンテナの承認を必須にする。`triage.require_human: true` のときは、トリアージの `requires_maintainer`（§6.1）も加わる。どれか1つでも真なら必須で、どれも他を外せない。
 - レベルは「どれだけレビューが要るか」（たとえば設計判断の重さ）を表し、誰が承認するかは `require_human` で別に決められる。
+
+**`waive_human`（ルール、任意）**
+
+- ルールの `require_human` を、指定したボット（`authors`、`[bot]` で終わるログインだけ）のPRに限って外す。外すのは、そのPRで一致した `require_human` 付きのルールすべてに `waive_human` があり、作者がどれにも含まれ、各ルールの `requires` のcheckerがすべて真で、PRのコミットがすべてその作者のもので、GitHubが署名を検証しているときだけ。
+- 外すのはルールの要求だけで、戦略の `require_human` とトリアージの `requires_maintainer` は残る。ポリシーと指示ファイルの暗黙のルールには付けられない。
+- `stage` は `off`・`shadow`（既定）・`trusted`。`shadow` では外さずに、外せたかどうかを判断の記録（`humanWaiver`）とチェックランの表に残す。どれかの条件を確かめられないときは外さない。
 
 **`sample`（任意）**
 

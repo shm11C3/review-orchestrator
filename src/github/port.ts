@@ -1,4 +1,4 @@
-import type { AuthorAssociation, ChangedFile } from "../core/types.js";
+import type { AuthorAssociation, ChangedFile, CommitInfo } from "../core/types.js";
 
 export interface RepoRef {
   owner: string;
@@ -200,6 +200,11 @@ export interface GitHubPort {
    * by a force push (a rebase) and earlier commits of the branch. At most `limit`.
    */
   listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]>;
+  /**
+   * Who wrote each commit of the pull request and whether GitHub verified its signature.
+   * `truncated` is true when the pull request has more commits than were listed.
+   */
+  listCommits(r: RepoRef, number: number): Promise<{ commits: CommitInfo[]; truncated: boolean }>;
   writeCheckRun(r: RepoRef, run: CheckRunWrite): Promise<number>;
   /**
    * Sets a commit status. Unlike a check run it belongs to no check suite and is matched

@@ -79,6 +79,12 @@ export function renderSummary(d: Decision): string {
     `| Downgrade | ${dg.reason}${dg.className ? ` (class ${dg.className}, stage ${dg.effectiveStage}${dg.effectiveStage !== dg.stage ? `, configured ${dg.stage}` : ""})` : ""}${dg.targetLevel && dg.reason === "shadow" ? ` would be ${dg.targetLevel}` : ""} |`,
   );
   lines.push(`| Audit | ${r.audit ? "yes" : "no"} |`);
+  if (d.humanWaiver) {
+    const w = d.humanWaiver;
+    lines.push(
+      `| Maintainer waiver | ${w.reason} (${w.rules.join(", ")}, stage ${w.stage}${w.reason === "shadow" ? ", would lift the requirement" : ""}) |`,
+    );
+  }
   lines.push(
     `| Maintainer approval | ${d.gate.humanRequired ? (d.gate.humanApproved ? "approved" : d.gate.humanAtMerge ? "decided at merge" : "required") : "not required"} |`,
   );

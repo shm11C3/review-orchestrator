@@ -1,6 +1,6 @@
 import type { Policy, StrategyConfig } from "../policy/schema.js";
 import type { Level } from "./levels.js";
-import type { RuleResult, TriageResult } from "./types.js";
+import type { HumanWaiver, RuleResult, TriageResult } from "./types.js";
 
 /** Gate reason when only triage asked for a maintainer. */
 export const TRIAGE_MAINTAINER_REASON = "maintainer required by triage";
@@ -53,9 +53,15 @@ export interface MaintainerSources {
 
 export function maintainerSources(
   policy: Pick<Policy, "rules" | "strategies" | "triage">,
-  d: { rule: Pick<RuleResult, "matched">; strategyLevel: Level; triage: TriageResult },
+  d: {
+    rule: Pick<RuleResult, "matched">;
+    strategyLevel: Level;
+    triage: TriageResult;
+    humanWaiver?: HumanWaiver;
+  },
 ): MaintainerSources {
-  const matched = new Set(d.rule.matched);
+  const waived = new Set(d.humanWaiver?.applied ? d.humanWaiver.rules : []);
+  const matched = new Set(d.rule.matched.filter((r) => !waived.has(r)));
   const strategy = policy.strategies[d.strategyLevel];
   const byStrategy =
     strategy !== undefined && "require_human" in strategy && strategy.require_human === true;

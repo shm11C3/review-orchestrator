@@ -154,6 +154,26 @@ triage:
   require_human: true
 ```
 
+A rule's `require_human` can be lifted for a bot's version bumps with `waive_human`. It
+applies only when every matched rule that asks for a maintainer has a waiver listing the
+author (bot logins only), every checker in `requires` passes, and every commit is the
+author's own with a signature GitHub verified. The strategy's `require_human` and triage
+still apply. `stage: shadow` (the default) records the result in the check run without
+lifting anything; `trusted` lifts it. `action_ref_only` passes when every changed line
+moves an existing action to another ref, in workflow files and in `actions.lock`.
+
+```yaml
+rules:
+  - name: workflows
+    paths: [".github/workflows/**", ".github/actions/**"]
+    level: L1
+    require_human: true
+    waive_human:
+      authors: ["dependabot[bot]"]
+      requires: [action_ref_only]
+      stage: shadow
+```
+
 ### Claude decides, a maintainer merges
 
 The `self` reviewer also returns a verdict, `approve` or `request_changes`, with a short reason, shown at the top of its review. A verdict that is not exactly `approve` counts as `request_changes`. Once the required reviews are done, the gate is `action_required` (neutral in shadow mode) if any of them requested changes; in a cascade every completed step counts. Reviewers without a verdict (CodeRabbit) are not held by this, and `block_on` keeps working beside it. `approval.bot: when_gate_passes` approves when the gate passes, so the bot approval follows Claude's verdict.

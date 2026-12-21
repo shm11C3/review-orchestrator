@@ -4,6 +4,7 @@ import { auditLevel, resolveLevel } from "../core/resolve.js";
 import { evaluateRules } from "../core/rules.js";
 import { planSteps, sampleFor } from "../core/strategy.js";
 import type { Decision, PullRequestContext } from "../core/types.js";
+import { evaluateHumanWaiver, waiverCandidate } from "../core/waiver.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
 import { createLlmClient } from "../llm/index.js";
@@ -62,7 +63,7 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
   const now = opts.now ?? (() => new Date());
   const log = opts.log ?? (() => {});
 
-  const rule = evaluateRules(ctx, policy);
+  let rule = evaluateRules(ctx, policy);
 
   let client: LlmClient | null = null;
   let clientError: string | null = null;
@@ -94,6 +95,17 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
   if (opts.noLlm && policy.triage) triage.error = "triage skipped (--no-llm)";
 
   const checkers = runCheckers(ctx, policy);
+  let commits = null;
+  if (waiverCandidate(policy, rule)) {
+    try {
+      commits = await gh.listCommits(repo, ctx.number);
+    } catch (e) {
+      // Fail closed: without the commits the waiver does not apply.
+      log(`could not list commits for waive_human: ${(e as Error).message}`);
+    }
+  }
+  const humanWaiver = evaluateHumanWaiver({ policy, ctx, rule, checkers, commits });
+  if (humanWaiver?.applied) rule = { ...rule, requireHuman: false };
   const missCounts = await countMisses(gh, repo, policy, now(), log);
   const resolution = resolveLevel({
     ctx,
@@ -127,6 +139,7 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
     rule,
     triage,
     checkers,
+    ...(humanWaiver ? { humanWaiver } : {}),
     resolution,
     strategyLevel: resolution.finalLevel,
     levelMeaning:

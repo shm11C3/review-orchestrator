@@ -214,6 +214,22 @@ describe("isMissCandidate", () => {
     expect(isMissCandidate("applied", true, steps)).toBe(true);
     expect(isMissCandidate("applied", false, steps)).toBe(false);
   });
+
+  // Protects: a review of an earlier head, carried over, is not counted as a miss against
+  // reviews of the current code.
+  it("ignores a carried review", () => {
+    const steps: ReviewStep[] = [
+      {
+        reviewer: "coderabbit",
+        role: "audit",
+        state: "completed",
+        findingsCount: 2,
+        severityUnknown: true,
+        reviewedHead: "old",
+      },
+    ];
+    expect(isMissCandidate("applied", true, steps)).toBe(false);
+  });
 });
 
 const strategyOf = (strategyLine: string) =>

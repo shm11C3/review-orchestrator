@@ -292,3 +292,42 @@ describe("issue_comment events from bots", () => {
     ).toMatchObject({ number: 3 });
   });
 });
+
+const blockingPolicy = (self = "always") =>
+  loadPolicy(
+    `${POLICY_YAML.replace(
+      "L3: { type: review, reviewers: [coderabbit], fallback: self }",
+      "L3: { type: review, reviewers: [coderabbit], fallback: self, block_on: {} }",
+    )}\napproval:\n  human: [review, comment]\n  self: ${self}\n`,
+    {},
+  ).policy;
+const heldByCodeRabbit = (matched: string[], author = "alice"): Decision => {
+  const d = decision({ matched, author });
+  return {
+    ...d,
+    strategyLevel: "L3",
+    triage: { ...d.triage, requiresMaintainer: false },
+    steps: [
+      { reviewer: "coderabbit", role: "primary", state: "completed", changesRequested: true },
+    ],
+  };
+};
+const renderHeld = (d: Decision, self?: string) =>
+  renderApprovalGuidance(d, blockingPolicy(self), { buttonsAvailable: false });
+
+describe("approval guidance with a CodeRabbit change request", () => {
+  // Protects: the command is offered without a raw mention CodeRabbit could act on, and
+  // says an approval is still needed only when something else asks for one.
+  it("offers the approve command, and keeps the rest of the requirement", () => {
+    const only = renderHeld(heldByCodeRabbit([]));
+    expect(only).toContain("<code>&#64;coderabbitai approve</code>");
+    expect(only).not.toContain("@coderabbitai");
+    expect(only).not.toContain("still needed");
+    expect(renderHeld(heldByCodeRabbit(["release"]))).toContain("still needed for the rest");
+  });
+
+  // Protects: a command that would not count is not offered.
+  it("is not offered to a sole-maintainer author under never", () => {
+    expect(renderHeld(heldByCodeRabbit([], "boss"), "never")).not.toContain("coderabbitai");
+  });
+});

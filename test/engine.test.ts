@@ -1345,3 +1345,141 @@ describe("approval.bot_approves_policy_changes", () => {
     ).toThrow("approval.bot_approves_policy_changes");
   });
 });
+
+const crRequests = (pr: { comments: { body: string }[] }) =>
+  pr.comments.filter((c) => c.body.startsWith("@coderabbitai review"));
+const crReviewOf = (id: number, commitId: string, state: string, minute: number) => ({
+  id,
+  userLogin: "coderabbitai[bot]",
+  state,
+  commitId,
+  submittedAt: `2026-11-29T00:0${minute}:00Z`,
+  body: "",
+});
+const crApproveAt = (minute: number) => ({
+  userLogin: "boss",
+  body: "@coderabbitai approve",
+  createdAt: `2026-11-29T00:0${minute}:00Z`,
+});
+
+describe("CodeRabbit is requested once per pull request", () => {
+  const BLOCKING = POLICY_YAML.replace(
+    "L3: { type: review, reviewers: [coderabbit], fallback: self }",
+    "L3: { type: review, reviewers: [coderabbit], fallback: self, block_on: {} }",
+  ).concat("approval:\n  human: [review]\n");
+
+  const open = async () => {
+    const s = setup(BLOCKING);
+    const pr = s.gh.addPr(40, [file("apps/api/src/server.ts")]);
+    const run = () => s.run(40, { botLogin: s.gh.botLogin });
+    await run();
+    const push = () => {
+      pr.pull.headSha = "head40b";
+      return run();
+    };
+    return { gh: s.gh, pr, run, push };
+  };
+
+  // Protects: pushing a fix does not request another review; the change request still holds
+  // the gate, the comment says how to clear it without mentioning CodeRabbit, and a
+  // maintainer's later approve command clears it.
+  it("carries a change request to later heads until a maintainer approves CodeRabbit", async () => {
+    const { gh, pr, run, push } = await open();
+    pr.reviews.push(crReviewOf(77, "head40", "CHANGES_REQUESTED", 5));
+    pr.reviewComments[77] = 3;
+    await run();
+
+    const held = await push();
+    expect(crRequests(pr)).toHaveLength(1);
+    expect(held.decision.steps[0]).toMatchObject({
+      state: "completed",
+      changesRequested: true,
+      reviewedHead: "head40",
+      findingsCount: 3,
+    });
+    expect(held.decision.gate.conclusion).toBe("action_required");
+    expect(gh.checkRuns.at(-1)?.summary).toContain("review of `head40`, not requested again");
+    const guidance = pr.comments.find((c) => c.body.includes("approval-needed"))?.body ?? "";
+    expect(guidance).toContain("<code>&#64;coderabbitai approve</code>");
+    expect(guidance).not.toContain("@coderabbitai");
+
+    pr.comments.push(crApproveAt(9));
+    const cleared = await run();
+    expect(cleared.decision.steps[0]).toMatchObject({ changesRequested: false });
+    expect(cleared.decision.steps[0]?.findingsCount).toBeUndefined();
+    expect(cleared.decision.gate.conclusion).toBe("success");
+    expect(crRequests(pr)).toHaveLength(1);
+  });
+
+  // Protects: an approval answers only what CodeRabbit had said before it.
+  it("does not clear a change request newer than the approval", async () => {
+    const { pr, push } = await open();
+    pr.comments.push(crApproveAt(3));
+    pr.reviews.push(crReviewOf(77, "head40", "CHANGES_REQUESTED", 5));
+    const r = await push();
+    expect(r.decision.steps[0]).toMatchObject({ changesRequested: true });
+    expect(r.decision.gate.conclusion).toBe("action_required");
+  });
+
+  // Protects: the check run does not say "approved" about a change request that came after
+  // the approval and holds the gate.
+  it("drops the approval note when a newer change request arrives", async () => {
+    const { pr, run } = await open();
+    pr.comments.push(crApproveAt(3));
+    expect((await run()).decision.steps[0]?.note).toContain("approved by @boss");
+    pr.reviews.push(crReviewOf(77, "head40", "CHANGES_REQUESTED", 5));
+    const held = await run();
+    expect(held.decision.gate.conclusion).toBe("action_required");
+    expect(held.decision.steps[0]?.note).toBeUndefined();
+  });
+
+  // Protects: a clean first review is the result for later heads, and a newer review on the
+  // current head replaces it.
+  it("carries a clean review to a later head, until CodeRabbit reviews again", async () => {
+    const { pr, run, push } = await open();
+    pr.reviews.push(crReviewOf(77, "head40", "COMMENTED", 5));
+    await run();
+    const later = await push();
+    expect(crRequests(pr)).toHaveLength(1);
+    expect(later.decision.steps[0]).toMatchObject({ state: "completed", reviewedHead: "head40" });
+    expect(later.decision.gate.conclusion).toBe("success");
+
+    pr.reviews.push(crReviewOf(78, "head40b", "CHANGES_REQUESTED", 7));
+    const again = await run();
+    expect(again.decision.steps[0]?.reviewedHead).toBeUndefined();
+    expect(again.decision.gate.conclusion).toBe("action_required");
+  });
+
+  // Protects: a CodeRabbit reply in a thread is not a review of the new head, so it neither
+  // completes a waiting step nor clears a change request.
+  it("ignores thread replies", async () => {
+    const reply = (pr: ReturnType<FakeGitHub["addPr"]>, commitId: string) => {
+      pr.reviews.push(crReviewOf(80, commitId, "COMMENTED", 8));
+      pr.lineComments.push({ id: 800, nodeId: "RC_800", reviewId: 80, inReplyToId: 1 });
+    };
+    const waiting = await open();
+    reply(waiting.pr, "head40");
+    const still = await waiting.run();
+    expect(still.decision.steps[0]?.state).toBe("triggered");
+    expect(still.decision.gate.conclusion).toBe("pending");
+
+    const carried = await open();
+    carried.pr.reviews.push(crReviewOf(77, "head40", "CHANGES_REQUESTED", 5));
+    await carried.run();
+    await carried.push();
+    reply(carried.pr, "head40b");
+    const held = await carried.run();
+    expect(held.decision.steps[0]).toMatchObject({
+      changesRequested: true,
+      reviewedHead: "head40",
+    });
+    expect(held.decision.gate.conclusion).toBe("action_required");
+  });
+
+  // Protects: until CodeRabbit has reviewed once, a new head still gets a request.
+  it("requests again when no review has arrived yet", async () => {
+    const { pr, push } = await open();
+    await push();
+    expect(crRequests(pr)).toHaveLength(2);
+  });
+});

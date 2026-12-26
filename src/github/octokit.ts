@@ -173,7 +173,11 @@ export class OctokitPort implements GitHubPort {
       review_id: reviewId,
       per_page: 100,
     });
-    return raw.map((c): ReviewCommentRef => ({ id: c.id, nodeId: c.node_id }));
+    return raw.map((c): ReviewCommentRef => ({
+      id: c.id,
+      nodeId: c.node_id,
+      ...(c.in_reply_to_id ? { inReplyToId: c.in_reply_to_id } : {}),
+    }));
   }
 
   async listReviewThreads(r: RepoRef, number: number): Promise<ReviewThreadInfo[]> {

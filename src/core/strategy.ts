@@ -390,6 +390,8 @@ export function isMissCandidate(
   audit: boolean,
   steps: ReviewStep[],
 ): boolean {
+  // A carried review is of older code: comparing it with a review of this head misleads.
+  steps = steps.filter((s) => !s.reviewedHead);
   if (downgradeReason === "shadow") {
     if (steps.some((s) => s.role !== "audit" && foundSomething(s, "high"))) return true;
   } else if (downgradeReason === "applied" && audit) {

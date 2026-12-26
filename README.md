@@ -237,7 +237,7 @@ for the new head. A file without a patch, or a truncated file list, always gets 
 
 ### Holding the gate on serious findings
 
-By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh review, which clears the block too. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.
+By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh LLM review, which can clear the block too. CodeRabbit is not asked again once it has reviewed: its change request carries to later commits until it posts a newer review or a maintainer comments `@coderabbitai approve`. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.
 
 ```yaml
 strategies:
@@ -263,7 +263,7 @@ strategies:
 - The sample is optional: if it ends unavailable or failed, it is ignored. It never blocks the gate, starts a fallback or asks for a maintainer.
 - A completed sample counts for `block_on` and for a `request_changes` verdict like any required review, so a `high` finding holds the gate until a maintainer approves.
 - When the sample reviewer finds a `high` (or worse) problem and none of the first reviewers did, the decision is flagged `review-miss:candidate`.
-- If the sample reviewer is also the cascade or fallback reviewer (as `coderabbit` above), it is requested once per head: the cascade or fallback step follows the sample step instead of starting the reviewer again.
+- If the sample reviewer is also the cascade or fallback reviewer (as `coderabbit` above), it is started once per head: the cascade or fallback step follows the sample step instead of starting the reviewer again.
 - In shadow mode a sample reviewer behaves like any other step (a service that costs quota is only observed).
 
 ### Withholding files from the model
@@ -486,14 +486,22 @@ that does not satisfy the level, or a hold that a maintainer decides at merge
 check run is completed as `action_required` instead, because GitHub shows a check run's
 button only once it has completed; the commit status is still `pending`.
 
+CodeRabbit is requested until it has reviewed the pull request once. From then on its latest
+review, on whichever commit, is the result for every later commit, until it posts a newer one;
+the check run says `review of abc1234, not requested again`. Replies in inline threads are not
+reviews. Once a maintainer with write access comments `@coderabbitai approve` (the author too,
+unless `approval.self` is `never`), that answers the reviews posted before it: a change request
+no longer holds the gate and CodeRabbit is not asked again. A newer change request holds it
+again. Posting the command re-evaluates the pull request, so a step already waiting completes
+too. In shadow mode only the current commit's review counts.
+
+So code pushed after a clean CodeRabbit review is not reviewed by CodeRabbit again unless a
+maintainer comments `@coderabbitai review`. The LLM reviewers still review every commit; a
+strategy that relies on CodeRabbit alone has no review of later commits.
+
 Before each request the orchestrator leaves a short comment (no mention) for the commit; it
 counts them to enforce `max_per_head` and to keep concurrent runs from requesting the same
 review twice. With `trigger: comment` the `@coderabbitai review` comment follows it.
-Once a maintainer with write access approves CodeRabbit with `@coderabbitai approve` (the
-author too, unless `approval.self` is `never`), later commits of the pull request do not
-ask CodeRabbit again: its step completes with that approval. Posting the command re-evaluates
-the pull request, so a step already waiting completes too. A review CodeRabbit still posts on
-the head is followed as before.
 
 When a new commit arrives, the `review-gate` left open on earlier commits (a pending gate,
 a gate waiting for a maintainer's approval, or the placeholder of a run the push cancelled)

@@ -113,7 +113,9 @@ export async function progress(
   }
 
   // A serious finding (`block_on`) is cleared the same way as `require_human`: a maintainer
-  // approves this head commit. A new commit gets a fresh review, so it clears naturally.
+  // approves this head commit. A new commit gets a fresh LLM review, so theirs clear
+  // naturally; a CodeRabbit change request stays until CodeRabbit reviews again or a
+  // maintainer approves it (see CodeRabbitReviewer).
   // With `approval.human: [merge]` nobody is waited for: the maintainer who merges is the
   // approval, so the gate only records that it is left to them (`humanAtMerge`).
   const methods = run.policy.approval.human;

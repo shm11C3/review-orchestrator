@@ -209,7 +209,8 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
   for (const { decision: d } of latest.values()) {
     const verdicts = new Map<string, Verdict>();
     for (const s of d.steps) {
-      if (s.state !== "completed") continue;
+      // Pairs compare reviews of the same head, which a carried review is not.
+      if (s.state !== "completed" || s.reviewedHead) continue;
       const v = verdict(s);
       const prev = verdicts.get(s.reviewer);
       if (!prev || WORSE[v] > WORSE[prev]) verdicts.set(s.reviewer, v);

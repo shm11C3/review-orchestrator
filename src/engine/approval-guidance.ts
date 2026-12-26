@@ -5,6 +5,7 @@ import {
   NO_COMMENT_APPROVAL_RULES,
 } from "../adapters/human.js";
 import { maintainerSources } from "../core/maintainer.js";
+import { blockingFinding, strategyFor } from "../core/strategy.js";
 import type { Decision } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
@@ -43,6 +44,43 @@ function whyNeeded(d: Decision, policy: Policy): string {
   if (src.triage) parts.push("triage asked for a maintainer");
   if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
   return `${parts.join("; ")}.`;
+}
+
+/**
+ * How to clear a CodeRabbit change request that holds the gate, or null when none does.
+ * The command is written with an HTML entity for the `@`: CodeRabbit reads comments and
+ * could act on ours, so the raw body must never contain its mention. It still renders and
+ * copies as the command.
+ */
+function codeRabbitHint(d: Decision, policy: Policy): string | null {
+  const strategy = strategyFor(policy, d.strategyLevel);
+  if (strategy.type === "skip" || !strategy.block_on?.change_requests) return null;
+  const isCodeRabbit = (name: string) => policy.reviewers[name]?.adapter === "coderabbit";
+  const holds = d.steps.some(
+    (s) =>
+      s.role !== "audit" &&
+      s.state === "completed" &&
+      s.changesRequested &&
+      isCodeRabbit(s.reviewer),
+  );
+  if (!holds) return null;
+  // Nobody's command would count (see CodeRabbitReviewer.maintainerApproval).
+  if (maintainersOf(policy).length === 0) return null;
+  if (policy.approval.self === "never" && authorIsOnlyMaintainer(policy, d.author.login)) {
+    return null;
+  }
+  const hint =
+    "Once CodeRabbit's findings are fixed or answered, a maintainer can comment <code>&#64;coderabbitai approve</code>, which clears its change request for this and later commits.";
+  const src = maintainerSources(policy, d);
+  const others = d.steps.map((s) =>
+    isCodeRabbit(s.reviewer) ? { ...s, changesRequested: false } : s,
+  );
+  const more =
+    src.rules.length > 0 ||
+    src.strategy !== undefined ||
+    src.triage ||
+    blockingFinding(strategy, others) !== undefined;
+  return more ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 
 export interface GuidanceOptions {
@@ -128,6 +166,8 @@ export function renderApprovalGuidance(d: Decision, policy: Policy, opts: Guidan
         : `Comments do not count for changes to the review policy or its instruction files${instead.length > 0 ? `; approve with ${instead.join(" or ")}` : ""}.`,
     );
   }
+  const hint = codeRabbitHint(d, policy);
+  if (hint) lines.push("", hint);
   lines.push("", approvalHeadMarker(d.headSha));
   return lines.join("\n");
 }

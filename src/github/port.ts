@@ -49,6 +49,8 @@ export interface ReviewCommentRef {
   id: number;
   /** GraphQL node id, needed to minimize the comment. */
   nodeId: string;
+  /** REST id of the comment this one replies to; absent when it opens a thread. */
+  inReplyToId?: number;
 }
 
 /** One comment of a review thread. */

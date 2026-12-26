@@ -208,3 +208,39 @@ describe("CodeRabbitReviewer.trigger: claim and reconcile", () => {
     expect(pr.comments).toHaveLength(0);
   });
 });
+
+const OLD_REVIEW = {
+  id: 5,
+  userLogin: "coderabbitai[bot]",
+  state: "COMMENTED",
+  commitId: "old1234567",
+  submittedAt: "2026-12-13T00:00:00Z",
+};
+
+describe("CodeRabbitReviewer: earlier reviews", () => {
+  it("does not request when a review of the previous head arrives during the debounce", async () => {
+    // Protects: the review is looked for again after the sleep, so no paid request follows it.
+    const { pr, run } = setup();
+    const out = await reviewer("comment").trigger(
+      run(async () => {
+        pr.reviews.push(OLD_REVIEW);
+        return "ready";
+      }),
+      STEP,
+    );
+    expect(out).toMatchObject({ state: "completed", reviewedHead: "old1234567" });
+    expect(pr.comments).toHaveLength(0);
+  });
+
+  it("counts only the current head for a passive step", async () => {
+    // Protects: shadow mode observes the service's own review of each head.
+    const { pr, run } = setup();
+    pr.reviews.push(OLD_REVIEW);
+    const out = await reviewer("comment").observe(run(), {
+      ...STEP,
+      state: "triggered",
+      passive: true,
+    });
+    expect(out).toEqual({});
+  });
+});

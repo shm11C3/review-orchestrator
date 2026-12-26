@@ -172,7 +172,7 @@ reviewers:
 
 ### 重大な指摘でゲートを止める
 
-既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、レビューがやり直されて解除されます。重大度を報告するレビュアー（LLMの `self` など）は `min_severity` で止めます。CodeRabbitの結果は重大度を解析しませんが、レビューの状態が `CHANGES_REQUESTED` なら止めます（`block_on: { change_requests: false }` で無効にできます）。それ以外の指摘では止めません。`block_on` は `escalate_on` とは独立です。
+既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、LLMのレビューはやり直され、解除されることがあります。CodeRabbitは、一度レビューした後は再依頼しません。変更要求は、CodeRabbitが新しいレビューを投稿するか、メンテナが `@coderabbitai approve` をコメントするまで、後のコミットに引き継がれます。重大度を報告するレビュアー（LLMの `self` など）は `min_severity` で止めます。CodeRabbitの結果は重大度を解析しませんが、レビューの状態が `CHANGES_REQUESTED` なら止めます（`block_on: { change_requests: false }` で無効にできます）。それ以外の指摘では止めません。`block_on` は `escalate_on` とは独立です。
 
 ```yaml
 strategies:
@@ -198,7 +198,7 @@ strategies:
 - `sample` は任意です。unavailable や failed で終わった場合は無視され、ゲートを止めず、fallback も起動せず、メンテナも求めません。
 - 完了した `sample` は、必須のレビューと同じく `block_on` と `request_changes` の判定に数えます。`high` の指摘が出れば、メンテナが承認するまでゲートが止まります。
 - `sample` のレビュアーが `high` 以上の指摘を出し、最初のレビュアーが出していないときは、`review-miss:candidate` を付けます。
-- `sample` のレビュアーがcascadeやfallbackのレビュアーでもある場合（上の `coderabbit`）は、headごとに1回だけ依頼します。cascadeやfallbackのステップは、レビュアーをもう一度起動せず、`sample` のステップの結果に従います。
+- `sample` のレビュアーがcascadeやfallbackのレビュアーでもある場合（上の `coderabbit`）は、headごとに1回だけ起動します。cascadeやfallbackのステップは、レビュアーをもう一度起動せず、`sample` のステップの結果に従います。
 - shadow では、ほかのステップと同じ扱いです（利用枠を使うサービスは観察だけ）。
 
 ### Claudeが判断し、人はマージで承認する
@@ -400,8 +400,11 @@ PRを承認することもできます（`approval.bot`）。手順は [docs/sel
 
 待っているゲートは、失敗ではなく待ちとして表示します。必要なレビュアーが動いている間、チェックランは進行中のままで、コミットステータスは `pending` です。残っているのがメンテナの承認だけのとき（`require_human` や、承認で解除できる `block_on` の保留）も、チェックランは進行中のままで、コミットステータスは `pending` です。どちらにも上の1行（`L1: Needs maintainer approval (rule release-and-security)` など）が出ます。必須チェックが `pending` の間はマージできず、承認されると両方が `success` になるので、自動マージがそのまま進みます。この1行により、決定の前に止まった実行が残す `Reviewing` と区別できます。承認では解除できないもの（レビュアーの `request_changes`、使えない必須レビュアー、レベルを満たさないfallback、マージで判断する保留（`approval.human: [merge]`））は、これまでどおり失敗です。判断ログはどちらの場合も `action_required` のままなので、`report` と `gate` の出力は変わりません。ホスト型のGitHub AppでApproveボタンを使うときは、GitHubがボタンを完了したチェックランにしか出さないため、チェックランは `action_required` で完了させます。コミットステータスはその場合も `pending` です。
 
+CodeRabbitには、そのPRを一度レビューするまで依頼します。その後は、どのコミットのものでも最新のレビューを、後のすべてのコミットの結果にします（新しいレビューが投稿されるまで）。チェックランには `review of abc1234, not requested again` と出ます。行コメントのスレッドへの返信は、レビューとして数えません。書き込み権限のあるメンテナが `@coderabbitai approve` をコメントすると（作成者自身も、`approval.self` が `never` でなければ含みます）、それより前のレビューへの回答になります。変更要求はゲートを止めなくなり、CodeRabbitには再依頼しません。それより新しい変更要求は、もう一度ゲートを止めます。このコマンドの投稿で再評価が走るので、待っているステップもその場で完了します。shadow では、現在のコミットのレビューだけを数えます。
+
+このため、CodeRabbitの指摘なしのレビューの後に push したコードは、メンテナが `@coderabbitai review` をコメントしない限り、CodeRabbitは再びレビューしません。LLMレビュアーは毎回のコミットをレビューします。CodeRabbitだけに頼る戦略では、後のコミットはレビューされません。
+
 依頼の前に、そのコミット用の短いコメント（メンションなし）を残します。`max_per_head` を数え、並行して動く実行が同じレビューを二重に依頼しないようにするためです。`trigger: comment` では、その後に `@coderabbitai review` のコメントを続けます。
-書き込み権限のあるメンテナが `@coderabbitai approve` でCodeRabbitを承認すると（作成者自身も、`approval.self` が `never` でなければ含みます）、そのPRの以降のコミットではCodeRabbitに再依頼せず、その承認でステップを完了にします。このコマンドの投稿で再評価が走るので、待っているステップもその場で完了します。CodeRabbitがheadにレビューを投稿した場合は、これまでどおりそれに従います。
 
 新しいコミットが来ると、それより前のコミットに開いたまま残った `review-gate`（pendingのゲート、メンテナの承認待ちのゲート、pushでキャンセルされた実行の仮チェック）を `cancelled` で完了させ、タイトルを `Superseded by <commit>`、コミットステータスを `error` にします。完了済みのゲートはそのままです。
 

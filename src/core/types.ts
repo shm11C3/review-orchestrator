@@ -190,6 +190,11 @@ export interface ReviewStep {
   /** True when the reviewer's GitHub review requested changes (state CHANGES_REQUESTED). */
   changesRequested?: boolean;
   /**
+   * Set when the result is a review of an earlier head commit (that commit's sha), carried
+   * to this one instead of requesting another review (CodeRabbit).
+   */
+  reviewedHead?: string;
+  /**
    * The LLM reviewer's own judgment of the change (ADR 0016). Absent for reviewers that give
    * none (CodeRabbit) and for a step that did not complete.
    */

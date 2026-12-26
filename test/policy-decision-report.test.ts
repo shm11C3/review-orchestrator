@@ -253,6 +253,20 @@ describe("reviewer quality in the report", () => {
     });
   });
 
+  // Protects: a carried review is of other code, so it is not paired, but the run is counted.
+  it("leaves a carried review out of the agreement table", () => {
+    const q = buildReport([
+      rec({
+        steps: [
+          step("self", { findingsCount: 0 }),
+          step("coderabbit", { findingsCount: 1, severityUnknown: true, reviewedHead: "old" }),
+        ],
+      }),
+    ]).quality;
+    expect(q.pairs).toEqual([]);
+    expect(q.reviewers.find((r) => r.name === "coderabbit")?.completed).toBe(1);
+  });
+
   it("treats any finding from a reviewer without severity as flagged", () => {
     const q = buildReport([
       rec({

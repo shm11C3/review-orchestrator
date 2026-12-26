@@ -97,8 +97,12 @@ export function renderSummary(d: Decision): string {
         s.findingsCount === undefined
           ? "-"
           : `${s.findingsCount}${s.maxSeverity ? ` (max ${s.maxSeverity})` : ""}`;
+      const carried = s.reviewedHead
+        ? `review of \`${s.reviewedHead.slice(0, 7)}\`, not requested again`
+        : "";
+      const note = [carried, s.note].filter(Boolean).join("; ");
       lines.push(
-        `| ${s.reviewer} | ${s.role} | ${s.state}${s.note ? ` – ${esc(s.note)}` : ""} | ${f} | ${s.verdict ? `${s.verdict}${s.verdictReason ? ` – ${esc(s.verdictReason)}` : ""}` : "-"} |`,
+        `| ${s.reviewer} | ${s.role} | ${s.state}${note ? ` – ${esc(note)}` : ""} | ${f} | ${s.verdict ? `${s.verdict}${s.verdictReason ? ` – ${esc(s.verdictReason)}` : ""}` : "-"} |`,
       );
     }
     lines.push("");

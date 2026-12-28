@@ -1,0 +1,26 @@
+name: zz-t1-same
+
+on:
+  push:
+    branches: [feature/project-thread-k882yf]
+
+permissions: {}
+
+jobs:
+  review:
+    # This repository is public: a pull request from a fork must not spend the review budget.
+    # A maintainer can still review one with workflow_dispatch and its number.
+    if: >-
+      github.event_name != 'pull_request_target'
+      || github.event.pull_request.head.repo.full_name == github.repository
+    uses: shm11C3/review-orchestrator/.github/workflows/review.yml@150274c2cb629cd724205636d9be7db2e9a0027b # main after v0.13.1
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      issues: write
+      statuses: write
+      id-token: write
+    with:
+      environment: review-orchestrator
+      check-claude-auth: false

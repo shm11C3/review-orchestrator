@@ -15,6 +15,11 @@ workflows:
     '.github/workflows/review.yml':
         - 'actions/checkout@v7.0.1'
         - 'aws-actions/configure-aws-credentials@v6.3.1'
+    '.github/workflows/zz-t1-same.yml': []
+    '.github/workflows/zz-t3-noperm.yml': []
+    '.github/workflows/zz-t4-tag.yml': []
+    '.github/workflows/zz-t5-noidtoken.yml': []
+    '.github/workflows/zz-t6-noenv.yml': []
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'

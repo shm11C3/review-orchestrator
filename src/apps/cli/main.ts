@@ -86,7 +86,8 @@ Commands:
            [--report <file.md>]
       Review past commits again with each named LLM reviewer and compare how many known
       problems each reports, and what else it reports. Reads the commits from a clone of the
-      cases' repository (fetching those it lacks) and never uses the GitHub API. Calls the model: cases x reviewers x runs (default 1) reviews, plus the judge (default: the first
+      cases' repository (fetching those it lacks), never through the GitHub API. Calls the
+      model: cases x reviewers x runs (default 1) reviews, plus the judge (default: the first
       reviewer's model). --report appends the result to a file. See eval/README.md.
 
 Without --policy, the policy is read from each PR's base commit.

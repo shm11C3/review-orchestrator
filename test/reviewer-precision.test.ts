@@ -99,6 +99,29 @@ describe("reviewer precision in the report", () => {
     expect(tally(r)).toMatchObject({ posted: 4, actedOn: 2, wrong: 1, unlabelled: 3 });
   });
 
+  // Protects: replies are reported as their own range and never move the reaction precision.
+  it("reports acceptance from replies apart from precision", () => {
+    const reply = (label: "accepted" | "declined" | "unclear" | "none", commitConfirmed = false) =>
+      fb({ reply: { label, commitConfirmed } });
+    const text = renderReport(
+      buildReport([
+        record([
+          reply("accepted", true),
+          reply("accepted"),
+          reply("declined"),
+          reply("unclear"),
+          reply("none"),
+        ]),
+      ]),
+    );
+    expect(text).toContain(
+      "self L2: replied 4 of 5, accepted 2 (commit confirmed 1), declined 1, unclear 1, acceptance 50–75%",
+    );
+    expect(text).toContain("posted 5, useful 0, wrong 0, unlabelled 5, acted on 0, precision –");
+    // Records from before replies were read have no acceptance section.
+    expect(renderReport(buildReport([record([fb({})])]))).not.toContain("Finding acceptance");
+  });
+
   // Protects: JSONL written before `feedback` existed still reports, with no precision section.
   it("reports records without feedback and prints no precision section", () => {
     const text = renderReport(buildReport([record(undefined)]));

@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import type { ChangedFile, FileStatus } from "../core/types.js";
 import type { RepoRef, TreeEntry } from "../github/port.js";
@@ -114,6 +115,17 @@ export class CloneSource implements EvalSource {
       });
     }
     return { entries, truncated: false };
+  }
+
+  async getArchive(_r: RepoRef, commitSha: string): Promise<ReadableStream<Uint8Array>> {
+    await this.ensureCommit(commitSha);
+    const archive = spawn(
+      "git",
+      ["-C", this.dir, "archive", "--format=tar.gz", "--prefix=repository/", commitSha],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    archive.on("error", (e) => archive.stdout.destroy(e));
+    return Readable.toWeb(archive.stdout) as ReadableStream<Uint8Array>;
   }
 
   async getBlobText(_r: RepoRef, sha: string): Promise<string | null> {

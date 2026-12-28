@@ -25,3 +25,4 @@ CodeRabbitのアダプターは、新しいheadコミットのたびに、ラベ
 - 返らない再依頼と、そのためのコメントやラベル操作がなくなる。
 - 指摘を直したPRは、メンテナの `@coderabbitai approve` か承認で進む。
 - 指摘なしのCodeRabbitのレビューの後に push したコードは、メンテナが `@coderabbitai review` をコメントしない限り、CodeRabbitは再びレビューしない。LLMレビュアーは毎回のheadをレビューするが、CodeRabbitだけに頼る戦略では、後のコミットはレビューされない。
+- 必要なLLMレビュアーが使えないときは、引き継いだレビューだけではゲートを通さない（[ADR 0021](0021-unreadable-code-is-not-a-review.md)）。

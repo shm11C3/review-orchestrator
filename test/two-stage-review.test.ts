@@ -128,4 +128,31 @@ describe("two-stage review", () => {
     expect(t.usage()).toMatchObject({ calls: 2, exhausted: true });
     expect(gh.treeCalls).toHaveLength(1);
   });
+
+  // Protects: ADR 0021 for both passes. The verification may never ask again for the file the
+  // first pass could not read.
+  it("does not count an approval when the first pass could not read something", async () => {
+    const gh = new FakeGitHub();
+    gh.addHeadFile("src/b.ts", "export const b = 1;\n");
+    gh.getBlobText = async () => Promise.reject(new Error("API rate limit exceeded"));
+    let passes = 0;
+    const llm = new FakeToolLlm([], () => {
+      passes++;
+      return passes === 1 ? CANDIDATES : { ...REVIEW, verdict: "approve", findings: [] };
+    });
+    const ask = llm.generateJsonWithTools.bind(llm);
+    llm.generateJsonWithTools = async (request, tools, handlers, options) => {
+      if (passes === 0) await handlers.read_file?.({ path: "src/b.ts" });
+      return ask(request, tools, handlers, options);
+    };
+    const r = new SelfReviewer("self", llm, 10_000, [], {
+      twoStage: true,
+      tools: { repository: true, maxCalls: 5 },
+    });
+    const step = await r.trigger(run(gh));
+    expect(passes).toBe(2);
+    expect(step.state).toBe("unavailable");
+    expect(step.verdict).toBeUndefined();
+    expect(await gh.listReviews(REPO, 1)).toEqual([]);
+  });
 });

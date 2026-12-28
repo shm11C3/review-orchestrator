@@ -6,12 +6,14 @@ import {
   maintainerSources,
   TRIAGE_MAINTAINER_REASON,
 } from "../core/maintainer.js";
+import { requestReason } from "../core/request-reason.js";
 import {
   advance,
   blockingFinding,
   evaluateGate,
   isMissCandidate,
   strategyFor,
+  unreviewedHead,
 } from "../core/strategy.js";
 import type { Decision, ReviewStep } from "../core/types.js";
 
@@ -102,7 +104,7 @@ export async function progress(
         try {
           const { note, ...rest } = s;
           const base = note === NEEDS_CREDENTIALED_RUN ? rest : s;
-          const update = await adapter.trigger(run, base);
+          const update = await adapter.trigger(run, base, requestReason(decision, steps, i));
           steps[i] = { ...base, ...update };
           if ((steps[i] as ReviewStep).state === "planned") deferred.add(i);
         } catch (e) {
@@ -120,7 +122,11 @@ export async function progress(
   // approval, so the gate only records that it is left to them (`humanAtMerge`).
   const methods = run.policy.approval.human;
   const atMerge = methods.includes("merge");
-  const blockReason = blockingFinding(strategy, steps, atMerge);
+  // So is a head that no reviewer has read because the one that should have was unavailable.
+  const blockReason =
+    [blockingFinding(strategy, steps, atMerge), unreviewedHead(strategy, steps, atMerge)]
+      .filter(Boolean)
+      .join("; ") || undefined;
   const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage);
   const humanRequired = requirement.required || blockReason !== undefined;
   // `merge` alone has nothing to look up; combined with other methods an explicit approval

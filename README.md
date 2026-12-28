@@ -224,7 +224,12 @@ also read the repository read-only at the PR head (`list_files`, `read_file`, `s
 claiming something is missing outside the diff, within 20 tool calls and 200 KB per review
 (`tools: { repository: false }` turns it off, `tools: { max_calls: N }` changes the budget; an
 `openai-compatible` reviewer has no tool loop and ignores `tools`). Paths matching
-`model_input.exclude` are invisible to the tools. On a re-review the reviewer is given its
+`model_input.exclude` are invisible to the tools. `search` covers every file up to 1 MB: the head
+is downloaded once as an archive and read in memory, never unpacked or run. When GitHub does not
+return code the reviewer asked for (for example at the API rate limit), its approval does not
+count: the step is unavailable and the next reviewer or the fallback takes over. If that only
+has a CodeRabbit review of an earlier commit, the gate waits for a maintainer
+([ADR 0021](docs/adr/0021-unreadable-code-is-not-a-review.md)). On a re-review the reviewer is given its
 earlier findings and the author's replies (fenced as untrusted): an answered or resolved
 finding is not repeated without new evidence, severity does not rise without it, and a finding
 still open on the same line is posted as a reply in its thread. See
@@ -470,6 +475,17 @@ posted, useful, wrong, unlabelled, acted on and precision (useful / (useful + wr
 without labels). Findings in a review body cannot be labelled, and older `replay` files
 without feedback still report.
 
+`report` also prints an acceptance line per reviewer and level, from the replies to the same
+findings: how many were answered, accepted, declined or unclear. Acceptance is not precision
+and never changes it. A reply tells you what was done about a finding, not whether the finding
+was right, and AI agents write many replies. Only the PR author's and collaborators' replies
+count, and bots are ignored. The first two sentences are matched against fixed English and
+Japanese phrases, such as "Fixed in <commit>", "Declined", 「修正しました」 or 「対応不要」.
+Anything else is "unclear", so the rate is a range: unclear replies count as declined at the
+low end and as accepted at the high end. "Commit confirmed" means the reply names a commit of
+the pull request that changed the file after the finding. Reply text is never sent to a model
+and is not written to the `replay` file.
+
 ### 4. Or run your own GitHub App
 
 The Action cannot receive clicks on check-run buttons or re-evaluate fork PRs when reviews
@@ -516,6 +532,10 @@ that does not satisfy the level, or a hold that a maintainer decides at merge
 `report` and the `gate` output are unchanged. With the hosted App's Approve button, the
 check run is completed as `action_required` instead, because GitHub shows a check run's
 button only once it has completed; the commit status is still `pending`.
+
+The comment that records a CodeRabbit request says why it was made: the strategy includes it, an
+earlier reviewer's finding escalated a cascade, it stands in for a reviewer that could not
+complete, it was picked by `sample`, or it audits a lowered level.
 
 CodeRabbit is requested until it has reviewed the pull request once. From then on its latest
 review, on whichever commit, is the result for every later commit, until it posts a newer one;

@@ -3,6 +3,7 @@ import type { AuthorAssociation, ChangedFile, CommitInfo, FileStatus } from "../
 import type {
   CheckRunInfo,
   CheckRunWrite,
+  CommitChange,
   CommitStatusWrite,
   CommentInfo,
   GitHubPort,
@@ -13,6 +14,7 @@ import type {
   ReviewInfo,
   ReviewLineComment,
   ReviewThreadInfo,
+  ReviewCommentInfo,
   ReviewThreadState,
   TreeEntry,
 } from "./port.js";
@@ -21,11 +23,28 @@ import type {
 const MAX_FILES = 3000;
 /** Commits read for `listCommits`; more than this is reported as truncated. */
 const MAX_COMMITS = 100;
+/** Time to download a repository archive, body included. */
+const ARCHIVE_TIMEOUT_MS = 60_000;
 /** Check run summaries are limited to 65535 characters. */
 const MAX_SUMMARY = 65_000;
 
 function isNotFound(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as { status?: number }).status === 404;
+}
+
+interface GraphqlActor {
+  __typename: string;
+  login: string;
+}
+
+/**
+ * An actor's login as the REST API gives it. GraphQL leaves the "[bot]" suffix off a bot's
+ * login, so the type decides: a user who has a bot's bare name never becomes that bot.
+ */
+function restLogin(actor: GraphqlActor | null): string {
+  if (!actor) return "ghost";
+  const { __typename: type, login } = actor;
+  return type === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
 }
 
 interface ThreadsResponse {
@@ -133,6 +152,19 @@ export class OctokitPort implements GitHubPort {
     return { entries, truncated: Boolean(data.truncated) };
   }
 
+  async getArchive(r: RepoRef, commitSha: string): Promise<ReadableStream<Uint8Array>> {
+    const { data } = await this.octokit.repos.downloadTarballArchive({
+      ...r,
+      ref: commitSha,
+      // The body as a stream: the reader stops at its limits instead of buffering it whole.
+      request: {
+        parseSuccessResponseBody: false,
+        signal: AbortSignal.timeout(ARCHIVE_TIMEOUT_MS),
+      },
+    });
+    return data as ReadableStream<Uint8Array>;
+  }
+
   async getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }> {
     const { data: repo } = await this.octokit.repos.get({ ...r });
     const { data } = await this.octokit.repos.getBranch({ ...r, branch: repo.default_branch });
@@ -199,7 +231,7 @@ export class OctokitPort implements GitHubPort {
                   id: string;
                   body: string;
                   createdAt: string;
-                  author: { login: string } | null;
+                  author: GraphqlActor | null;
                 }[];
               };
             }[];
@@ -219,7 +251,7 @@ export class OctokitPort implements GitHubPort {
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   id isResolved isOutdated path line originalLine
-                  comments(first: 30) { nodes { databaseId id body createdAt author { login } } }
+                  comments(first: 30) { nodes { databaseId id body createdAt author { __typename login } } }
                 }
               }
             }
@@ -249,7 +281,7 @@ export class OctokitPort implements GitHubPort {
                   {
                     id: c.databaseId,
                     nodeId: c.id,
-                    userLogin: c.author?.login ?? "ghost",
+                    userLogin: restLogin(c.author),
                     body: c.body,
                     createdAt: c.createdAt,
                   },
@@ -310,6 +342,23 @@ export class OctokitPort implements GitHubPort {
       userLogin: x.user?.login ?? "ghost",
       userType: x.user?.type ?? "User",
       content: x.content,
+    }));
+  }
+
+  async listPullReviewComments(r: RepoRef, number: number): Promise<ReviewCommentInfo[]> {
+    const raw = await this.octokit.paginate(this.octokit.pulls.listReviewComments, {
+      ...r,
+      pull_number: number,
+      per_page: 100,
+    });
+    return raw.map((c) => ({
+      id: c.id,
+      ...(c.in_reply_to_id ? { inReplyToId: c.in_reply_to_id } : {}),
+      userLogin: c.user?.login ?? "ghost",
+      userType: c.user?.type ?? "User",
+      path: c.path,
+      body: c.body,
+      createdAt: c.created_at,
     }));
   }
 
@@ -444,6 +493,16 @@ export class OctokitPort implements GitHubPort {
       verified: c.commit.verification?.verified === true,
     }));
     return { commits, truncated: commits.length >= MAX_COMMITS };
+  }
+
+  async getCommitChange(r: RepoRef, sha: string): Promise<CommitChange> {
+    const { data } = await this.octokit.repos.getCommit({ ...r, ref: sha });
+    return {
+      committedAt: data.commit.committer?.date ?? "",
+      paths: (data.files ?? []).flatMap((f) =>
+        f.previous_filename ? [f.filename, f.previous_filename] : [f.filename],
+      ),
+    };
   }
 
   async listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]> {

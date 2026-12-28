@@ -165,7 +165,11 @@ reviewers:
 `bedrock`）は、差分の外に「ない」と主張する前に、PRのheadをリポジトリから読み取り専用で調べられます
 （`list_files`、`read_file`、`search`。1回のレビューで呼び出し20回、200 KBまで）。`tools: { repository: false }`
 で止め、`tools: { max_calls: N }` で予算を変えます（`openai-compatible` にはツールのループがないので、`tools`
-は無視されます）。`model_input.exclude` に一致するパスは、ツールからは見えません。再レビューでは、前回の指摘と作者の返信を
+は無視されます）。`model_input.exclude` に一致するパスは、ツールからは見えません。
+`search` は、headのアーカイブを1回だけ取得してメモリ上で読み（展開も実行もしません）、1 MB以下の全ファイルを調べます。
+レビュアーが求めたコードをGitHubが返さなかったとき（APIの上限など）は、承認を数えません。ステップは unavailable になり、
+次のレビュアーか fallback に進みます。そこに古いコミットへのCodeRabbitのレビューしかなければ、ゲートはメンテナを待ちます
+（[ADR 0021](docs/adr/0021-unreadable-code-is-not-a-review.md)）。再レビューでは、前回の指摘と作者の返信を
 （信頼しないデータとして区切って）渡します。答えた・解決した指摘は新しい根拠なしには繰り返さず、根拠なしに
 重大度を上げず、同じ行でまだ開いている指摘は、そのスレッドに返信します。詳しくは
 [ADR 0017](docs/adr/0017-verified-findings-with-repository-tools.md) を参照してください。
@@ -406,6 +410,15 @@ Anthropic APIを通り、リポジトリのツールを使うレビューは自�
 ラベルがなければ「–」）を出します。レビュー本文の指摘にはラベルを付けられません。`feedback` のない古い
 `replay` ファイルも、そのまま読めます。
 
+`report` は、同じ指摘への返信から、受け入れ率（acceptance）の行もレビュアーとレベルごとに出します。返信のあった数、
+受け入れ、退けた、判定不能の件数です。受け入れ率は適合率とは別の指標で、適合率の計算には影響しません。返信で分かるのは
+指摘をどう扱ったかであり、指摘が正しかったかではないためです。返信の多くをAIが書いている場合もあります。数えるのは
+PR作者とコラボレーターの返信だけで、botは無視します。冒頭の2文を、「Fixed in <commit>」「Declined」「修正しました」
+「対応不要」などの固定の語句で判定し、当てはまらないものは判定不能とします。率は範囲で示し、下限は判定不能をすべて
+退けたとみなした値、上限はすべて受け入れたとみなした値です。「commit confirmed」は、返信が挙げたコミットがそのPRにあり、
+指摘より後に、指摘されたファイルを変更していることを表します。返信の本文はモデルに送らず、`replay` のファイルにも
+書きません。
+
 ### 4. 自分の GitHub App を動かす
 
 Action では、Check run のボタンのクリックを受け取れず、フォークからのPRにレビューが付いたときの
@@ -427,6 +440,8 @@ PRを承認することもできます（`approval.bot`）。手順は [docs/sel
 チェックランのタイトルとコミットステータスには、ゲートがその状態にある理由を1行で書きます。ポリシーの名前、レビュアー名、ログイン名だけで組み立て、モデルの出力は入れません。例: `L4: Waiting for coderabbit, then maintainer approval (rule release)`、`L1: Needs maintainer approval (rule release-and-security)`、`L4: Needs maintainer approval (coderabbit requested changes)`、`L3: claude requested changes`、`L4: Passed, approved by alice`。shadow モードではステータスの先頭が `Not enforced (shadow mode):` になります。
 
 待っているゲートは、失敗ではなく待ちとして表示します。必要なレビュアーが動いている間、チェックランは進行中のままで、コミットステータスは `pending` です。残っているのがメンテナの承認だけのとき（`require_human` や、承認で解除できる `block_on` の保留）も、チェックランは進行中のままで、コミットステータスは `pending` です。どちらにも上の1行（`L1: Needs maintainer approval (rule release-and-security)` など）が出ます。必須チェックが `pending` の間はマージできず、承認されると両方が `success` になるので、自動マージがそのまま進みます。この1行により、決定の前に止まった実行が残す `Reviewing` と区別できます。承認では解除できないもの（レビュアーの `request_changes`、使えない必須レビュアー、レベルを満たさないfallback、マージで判断する保留（`approval.human: [merge]`））は、これまでどおり失敗です。判断ログはどちらの場合も `action_required` のままなので、`report` と `gate` の出力は変わりません。ホスト型のGitHub AppでApproveボタンを使うときは、GitHubがボタンを完了したチェックランにしか出さないため、チェックランは `action_required` で完了させます。コミットステータスはその場合も `pending` です。
+
+CodeRabbitへの依頼を記録するコメントには、依頼した理由も書きます。理由は、strategyに含まれている、前のレビュアーの指摘でcascadeが進んだ、完了できなかったレビュアーの代わり、`sample` で選ばれた、下げたレベルの監査、のいずれかです。
 
 CodeRabbitには、そのPRを一度レビューするまで依頼します。その後は、どのコミットのものでも最新のレビューを、後のすべてのコミットの結果にします（新しいレビューが投稿されるまで）。チェックランには `review of abc1234, not requested again` と出ます。行コメントのスレッドへの返信は、レビューとして数えません。書き込み権限のあるメンテナが `@coderabbitai approve` をコメントすると（作成者自身も、`approval.self` が `never` でなければ含みます）、それより前のレビューへの回答になります。変更要求はゲートを止めなくなり、CodeRabbitには再依頼しません。それより新しい変更要求は、もう一度ゲートを止めます。このコマンドの投稿で再評価が走るので、待っているステップもその場で完了します。shadow では、現在のコミットのレビューだけを数えます。
 

@@ -9,7 +9,7 @@ import { fence } from "../triage/index.js";
 import type { EvalCase, ExpectedProblem } from "./cases.js";
 
 /** What an evaluation reads of the repository. Nothing here can write. */
-export interface EvalSource extends Pick<GitHubPort, "getTree" | "getBlobText"> {
+export interface EvalSource extends Pick<GitHubPort, "getTree" | "getBlobText" | "getArchive"> {
   compareFiles(
     r: RepoRef,
     base: string,
@@ -23,6 +23,7 @@ export interface EvalRecord {
   run: number;
   /** Set when the review or its judging failed; the run then counts in no rate. */
   error?: string;
+  /** Absent when code could not be read, so the approval does not count (ADR 0021). */
   verdict?: ReviewVerdict;
   findings: Finding[];
   /** Expected problems of the case, with the finding (index) that reports each, or null. */
@@ -77,6 +78,7 @@ function readOnlyPort(source: EvalSource): GitHubPort {
   const allowed: Partial<GitHubPort> = {
     getTree: (r, sha) => source.getTree(r, sha),
     getBlobText: (r, sha) => source.getBlobText(r, sha),
+    getArchive: (r, sha) => source.getArchive(r, sha),
     listReviews: async () => [],
     listIssueComments: async () => [],
     listReviewThreads: async () => [],
@@ -168,10 +170,10 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
       );
       return {
         ...head,
-        verdict: a.verdict,
+        ...(a.verdict === null ? {} : { verdict: a.verdict }),
         findings: a.findings,
         expected: await judge(o.judge, c.expected, a.findings),
-        notes: a.notes,
+        notes: a.verdict === null ? [a.reason, ...a.notes] : a.notes,
         ...withUsage(),
       };
     } catch (e) {

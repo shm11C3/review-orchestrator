@@ -41,8 +41,12 @@ export function renderEvaluation(records: readonly EvalRecord[]): string {
     row("Findings per run, cases without", (rs) =>
       avg(sum(clean(rs).map(other)), clean(rs).length),
     ),
-    row("Request changes, cases without", (rs) =>
-      pct(clean(rs).filter((r) => r.verdict === "request_changes").length, clean(rs).length),
+    row("Request changes, cases without", (rs) => {
+      const decided = clean(rs).filter((r) => r.verdict !== undefined);
+      return pct(decided.filter((r) => r.verdict === "request_changes").length, decided.length);
+    }),
+    row("No verdict (code could not be read)", (rs) =>
+      String(rs.filter((r) => r.verdict === undefined).length),
     ),
     row("Output tokens per run", (rs) =>
       avg(sum(rs.map((r) => r.usage?.outputTokens ?? 0)), rs.length),

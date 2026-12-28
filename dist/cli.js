@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
 import * as child_process from "node:child_process";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import * as fs$4 from "node:fs";
 import { ReadStream, appendFileSync, createReadStream, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as path$2 from "node:path";
@@ -41956,10 +41956,10 @@ var init_Crc32Node = __esmMin((() => {
 }));
 
 // node_modules/@smithy/core/dist-es/submodules/checksum/sha256/Sha256Js.js
-var BLOCK, DIGEST_LENGTH, MAX_HASHABLE_LENGTH, Sha256Js, INIT, K;
+var BLOCK$1, DIGEST_LENGTH, MAX_HASHABLE_LENGTH, Sha256Js, INIT, K;
 var init_Sha256Js = __esmMin((() => {
 	init_serde();
-	BLOCK = 64;
+	BLOCK$1 = 64;
 	DIGEST_LENGTH = 32;
 	MAX_HASHABLE_LENGTH = 2 ** 53 - 1;
 	Sha256Js = class Sha256Js {
@@ -41979,12 +41979,12 @@ var init_Sha256Js = __esmMin((() => {
 				this.outer = new Sha256Js();
 				const { inner, outer } = this;
 				const pad = /* @__PURE__ */ new Uint8Array(128);
-				for (let i = 0; i < BLOCK; ++i) {
+				for (let i = 0; i < BLOCK$1; ++i) {
 					pad[i] = 54 ^ key[i];
-					pad[i + BLOCK] = 92 ^ key[i];
+					pad[i + BLOCK$1] = 92 ^ key[i];
 				}
-				inner.update(pad.subarray(0, BLOCK));
-				outer.update(pad.subarray(BLOCK));
+				inner.update(pad.subarray(0, BLOCK$1));
+				outer.update(pad.subarray(BLOCK$1));
 			}
 		}
 		update(data) {
@@ -42001,7 +42001,7 @@ var init_Sha256Js = __esmMin((() => {
 			while (byteLength > 0) {
 				this.buffer[this.bufferLength++] = chunk[position++];
 				byteLength--;
-				if (this.bufferLength === BLOCK) {
+				if (this.bufferLength === BLOCK$1) {
 					this.hashBuffer();
 					this.bufferLength = 0;
 				}
@@ -42031,8 +42031,8 @@ var init_Sha256Js = __esmMin((() => {
 			const bitsHashed = this.bytesHashed * 8;
 			const bufferView = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
 			bufferView.setUint8(bufferLength++, 128);
-			if ((bufferLength - 1) % BLOCK >= 56) {
-				for (let i = bufferLength; i < BLOCK; ++i) bufferView.setUint8(i, 0);
+			if ((bufferLength - 1) % BLOCK$1 >= 56) {
+				for (let i = bufferLength; i < BLOCK$1; ++i) bufferView.setUint8(i, 0);
 				this.hashBufferWith(state, buffer);
 				bufferLength = 0;
 			}
@@ -42051,16 +42051,16 @@ var init_Sha256Js = __esmMin((() => {
 		}
 		static normalizeKey(secret) {
 			const key = toUint8Array(secret);
-			if (key.byteLength > BLOCK) {
+			if (key.byteLength > BLOCK$1) {
 				const h = new Sha256Js();
 				h.update(key);
 				const out = h.digestSync();
-				const padded = new Uint8Array(BLOCK);
+				const padded = new Uint8Array(BLOCK$1);
 				padded.set(out);
 				return padded;
 			}
-			if (key.byteLength < BLOCK) {
-				const padded = new Uint8Array(BLOCK);
+			if (key.byteLength < BLOCK$1) {
+				const padded = new Uint8Array(BLOCK$1);
 				padded.set(key);
 				return padded;
 			}
@@ -42072,7 +42072,7 @@ var init_Sha256Js = __esmMin((() => {
 		hashBufferWith(state, buffer) {
 			const w = this.w ??= /* @__PURE__ */ new Int32Array(64);
 			let s0 = state[0], s1 = state[1], s2 = state[2], s3 = state[3], s4 = state[4], s5 = state[5], s6 = state[6], s7 = state[7];
-			for (let i = 0; i < BLOCK; ++i) {
+			for (let i = 0; i < BLOCK$1; ++i) {
 				if (i < 16) w[i] = (buffer[i * 4] & 255) << 24 | (buffer[i * 4 + 1] & 255) << 16 | (buffer[i * 4 + 2] & 255) << 8 | buffer[i * 4 + 3] & 255;
 				else {
 					let u = w[i - 2];
@@ -73533,6 +73533,7 @@ var CodeRabbitReviewer = class {
 			severityUnknown: true,
 			changesRequested: false,
 			reviewedHead,
+			approvalOnly: review ? void 0 : true,
 			...review ? { findingsCount: onHead ? await count() : void 0 } : {},
 			note: `approved by @${approval.by} with \`@coderabbitai approve\`; not requested again for this pull request`
 		};
@@ -73541,6 +73542,7 @@ var CodeRabbitReviewer = class {
 			completedAt: review?.submittedAt ?? run.now().toISOString(),
 			severityUnknown: true,
 			reviewedHead,
+			approvalOnly: void 0,
 			findingsCount: await count(),
 			...review?.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
 		};
@@ -73549,7 +73551,7 @@ var CodeRabbitReviewer = class {
 		const approval = await this.maintainerApproval(run);
 		return this.resultOf(run, await this.latestReview(run, step), approval);
 	}
-	async trigger(run, step) {
+	async trigger(run, step, why) {
 		const { gh, repo, ctx } = run;
 		const now = run.now().toISOString();
 		if (run.dryRun) return {
@@ -73589,7 +73591,11 @@ var CodeRabbitReviewer = class {
 			};
 		}
 		const marker = this.marker(ctx.headSha);
-		const claimBody = `Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
+		const claimBody = [
+			`Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.`,
+			...why ? [`Why: ${why}`] : [],
+			marker
+		].join("\n\n");
 		const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
 		if (!(await this.markerComments(run)).slice(0, this.config.budget.max_per_head).map((c) => c.id).includes(claimId)) {
 			try {
@@ -75691,7 +75697,7 @@ const INLINE_MARKER = "review-orchestrator:self-finding";
 const inlineMarker = (reviewer) => `<!-- ${INLINE_MARKER}:${reviewer} -->`;
 const MAX_PREVIOUS = 30;
 const MAX_BODY_CHARS = 600;
-const MAX_REPLY_CHARS = 500;
+const MAX_REPLY_CHARS$1 = 500;
 const MAX_REPLIES = 4;
 const MAX_PROMPT_CHARS = 14e3;
 /** Findings this close on the same file may be the same one, when their titles are alike. */
@@ -75753,7 +75759,7 @@ function previousFromThread(t, reviewer, prAuthor) {
 			replies: t.comments.slice(1).filter((c) => c.userLogin !== root.userLogin).map((c) => ({
 				author: c.userLogin,
 				fromAuthor: prAuthor !== void 0 && c.userLogin.toLowerCase() === prAuthor.toLowerCase(),
-				text: cut(c.body.trim(), MAX_REPLY_CHARS)
+				text: cut(c.body.trim(), MAX_REPLY_CHARS$1)
 			}))
 		}
 	};
@@ -75926,17 +75932,115 @@ async function loadGuidelines(o) {
 	return result;
 }
 
+// src/adapters/repository-snapshot.ts
+/** Bytes unpacked before giving up on the rest of an archive (a decompression bomb guard). */
+const MAX_UNPACKED_BYTES = 5e8;
+/** Bytes of file content kept in memory. */
+const MAX_KEPT_BYTES = 48e6;
+const BLOCK = 512;
+const REGULAR_FILE = /* @__PURE__ */ new Set([
+	"0",
+	"\0",
+	""
+]);
+/** Reads exact amounts from a stream of chunks. */
+var ByteReader = class {
+	chunks;
+	rest = /* @__PURE__ */ new Uint8Array(0);
+	/** Bytes taken from the stream so far. */
+	total = 0;
+	constructor(source) {
+		this.chunks = source[Symbol.asyncIterator]();
+	}
+	/** The next `n` bytes, or null at the end of the stream; `keep: false` only skips them. */
+	async take(n, keep = true) {
+		const parts = [];
+		let missing = n;
+		while (missing > 0) {
+			if (this.rest.length === 0) {
+				const next = await this.chunks.next();
+				if (next.done) {
+					if (missing === n) return null;
+					throw new Error("the archive ended in the middle of an entry");
+				}
+				this.rest = next.value;
+				this.total += next.value.length;
+				continue;
+			}
+			const part = this.rest.subarray(0, missing);
+			if (keep) parts.push(part);
+			this.rest = this.rest.subarray(part.length);
+			missing -= part.length;
+		}
+		return Buffer.concat(parts);
+	}
+	async close() {
+		await this.chunks.return?.();
+	}
+};
+/** The git object id of a blob with this content, in the hash the wanted id is written in. */
+function gitBlobSha(content, algorithm = "sha1") {
+	return createHash(algorithm).update(`blob ${content.length}\0`).update(content).digest("hex");
+}
+/**
+* The contents of the wanted blobs found in a gzipped tar archive of a commit, by git blob
+* sha. Entries are matched by the hash of their content, never by the path the archive gives
+* them: the pull request's own .gitattributes can leave files out of an archive or rewrite
+* them (export-ignore, export-subst), and such a file is then simply not in the result. The
+* caller asks for the blobs it may show, so nothing else is kept. Nothing is written to disk
+* or run. An archive over the limits yields what was read up to there.
+*/
+async function readSnapshot(archive, wanted, limits = {}) {
+	const maxUnpacked = limits.maxUnpackedBytes ?? 5e8;
+	const maxKept = limits.maxKeptBytes ?? 48e6;
+	const algorithm = [...wanted].some((s) => s.length === 64) ? "sha256" : "sha1";
+	const unzipped = archive.pipeThrough(new DecompressionStream("gzip"));
+	const reader = new ByteReader(unzipped);
+	const found = /* @__PURE__ */ new Map();
+	let kept = 0;
+	try {
+		while (found.size < wanted.size) {
+			const header = await reader.take(BLOCK);
+			if (header === null || header[0] === 0) break;
+			const sizeField = header.toString("latin1", 124, 136).replace(/[\0 ]+$/, "").trim();
+			if (!/^[0-7]+$/.test(sizeField)) throw new Error("the archive has an unreadable entry size");
+			const size = Number.parseInt(sizeField, 8);
+			const padding = (BLOCK - size % BLOCK) % BLOCK;
+			if (reader.total + size > maxUnpacked) break;
+			const keep = REGULAR_FILE.has(header.toString("latin1", 156, 157)) && kept + size <= maxKept;
+			const content = await reader.take(size, keep);
+			if (content === null && size > 0) throw new Error("the archive ended in the middle of an entry");
+			if (padding > 0) await reader.take(padding, false);
+			if (!keep || content === null) continue;
+			const sha = gitBlobSha(content, algorithm);
+			if (!wanted.has(sha) || found.has(sha)) continue;
+			found.set(sha, content);
+			kept += size;
+		}
+	} finally {
+		await reader.close();
+	}
+	return found;
+}
+
 // src/adapters/repository-tools.ts
 /** Calls and bytes a review may use, unless the policy sets `tools.max_calls`. */
 const DEFAULT_MAX_TOOL_CALLS = 20;
 const DEFAULT_MAX_TOOL_BYTES = 2e5;
-/** Longest file read_file fetches (larger blobs are not read, whole or in part). */
-const MAX_READ_FILE_BYTES = 1e6;
+/** Longest file read_file and search look at (larger blobs are not read, whole or in part). */
+const MAX_FILE_BYTES = 1e6;
 const MAX_READ_LINES = 400;
 const MAX_LISTED = 300;
-/** search looks at no more than this many files, and none larger than the size limit. */
-const MAX_SEARCH_FILES = 150;
-const MAX_SEARCH_FILE_BYTES = 2e5;
+/**
+* search reads files from the head commit's archive. Files that are not in it (it could not
+* be downloaded, is too large, or .gitattributes left them out) cost one API request each, so
+* no more than this many of them are fetched per search.
+*/
+const MAX_FETCHED_PER_SEARCH = 150;
+/** Downloads of the archive tried per review. */
+const MAX_ARCHIVE_ATTEMPTS = 2;
+/** Files named as having more matches than were shown. */
+const MAX_MORE_FILES = 20;
 const MAX_MATCHES = 60;
 const MAX_MATCH_LINE_CHARS = 240;
 /** A longer line is cut before it is matched, which also bounds a regex's work. */
@@ -75944,6 +76048,7 @@ const MAX_MATCHED_LINE_CHARS = 2e3;
 const MAX_PATTERN_CHARS = 200;
 const SYMLINK_MODE = "120000";
 const FETCH_CONCURRENCY = 8;
+const RETRY_DELAY_MS$1 = 1e3;
 const budgetMessage = (what) => `The ${what} budget for this review is used up. Do not call any more tools; give your final answer now, using only what you have already read.`;
 const listInput = object({ prefix: optional(string()) });
 const readInput = object({
@@ -75986,7 +76091,7 @@ const REPOSITORY_TOOLS = [
 	},
 	{
 		name: "search",
-		description: "Search file contents at the pull request's head commit for a literal string (no regular expressions), optionally under `path_prefix`. Returns matching lines as path:line: text. Searches a bounded set of files, nearest the root first.",
+		description: "Search file contents at the pull request's head commit for a literal string (no regular expressions), optionally under `path_prefix`. Returns matching lines as path:line: text. Covers every file under the prefix unless the output says that some were not searched.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -75998,13 +76103,19 @@ const REPOSITORY_TOOLS = [
 		}
 	}
 ];
+/** Another request right away cannot succeed: the limit resets later. */
+function isRateLimit(e) {
+	const { status, message } = e;
+	return status === 429 || /rate limit/i.test(message ?? "");
+}
 const lineNumber = (n, text) => `${n}| ${text}`;
 /**
 * Read-only repository tools for a review, at the head commit and through GitHubPort only.
 * Excluded paths are invisible (not listed, not readable, not searched), reads are git
 * blobs (a symlink yields its target path, never the target's content), and one budget of
 * calls and bytes covers the whole review. What the model read is kept so the post-filter
-* can accept quotes from it (ADR 0017).
+* can accept quotes from it (ADR 0017). What GitHub failed to deliver is kept too: a review
+* that could not read what it asked for must not approve (ADR 0021).
 */
 var RepositoryTools = class {
 	o;
@@ -76017,6 +76128,10 @@ var RepositoryTools = class {
 	exhausted = false;
 	tree;
 	blobs = /* @__PURE__ */ new Map();
+	snapshot;
+	archiveAttempts = 0;
+	/** Reads that failed and have not succeeded since: "tree", or a blob's sha. */
+	failed = /* @__PURE__ */ new Set();
 	read = /* @__PURE__ */ new Map();
 	constructor(o) {
 		this.o = o;
@@ -76046,13 +76161,18 @@ var RepositoryTools = class {
 	}
 	/**
 	* A fresh budget for the next pass of the same review. Files already fetched stay cached,
-	* and text already shown stays valid evidence.
+	* and text already shown stays valid evidence. A failed read stays failed too: the
+	* verdict rests on both passes (ADR 0021).
 	*/
 	startNextPass() {
 		this.earlier = this.usage();
 		this.calls = 0;
 		this.bytes = 0;
 		this.exhausted = false;
+	}
+	/** Whether something the model asked for could not be read, and still has not been. */
+	hasUnreadable() {
+		return [...this.failed].some((key) => !this.snapshot?.has(key));
 	}
 	async run(name, raw, schema, fn) {
 		if (this.calls >= this.maxCalls) {
@@ -76085,21 +76205,70 @@ var RepositoryTools = class {
 			};
 		}
 	}
-	/** Every readable file at the head commit, loaded once per review. */
-	files() {
-		this.tree ??= this.o.gh.getTree(this.o.repo, this.o.headSha).then(({ entries, truncated }) => ({
+	/** One more try after a short wait, except when only waiting for a rate limit would help. */
+	async withRetry(fn) {
+		try {
+			return await fn();
+		} catch (e) {
+			if (isRateLimit(e)) throw e;
+			await new Promise((r) => setTimeout(r, this.o.retryDelayMs ?? RETRY_DELAY_MS$1));
+			return await fn();
+		}
+	}
+	/** Every readable file at the head commit, loaded once per review; a failure is not kept. */
+	async files() {
+		this.tree ??= this.loadFiles();
+		try {
+			const loaded = await this.tree;
+			this.failed.delete("tree");
+			return loaded;
+		} catch (e) {
+			this.tree = void 0;
+			this.failed.add("tree");
+			throw e;
+		}
+	}
+	async loadFiles() {
+		const { entries, truncated } = await this.withRetry(() => this.o.gh.getTree(this.o.repo, this.o.headSha));
+		return {
 			files: entries.filter((e) => e.type === "blob" && !matchesAny(e.path, this.o.exclude)).toSorted((a, b) => a.path.split("/").length - b.path.split("/").length || (a.path < b.path ? -1 : 1)),
 			truncated
-		}));
-		return this.tree;
+		};
 	}
-	blob(sha) {
+	/** The text of a listed file. A listed blob GitHub does not return is a failed read. */
+	async blob(sha) {
+		const local = this.snapshot?.get(sha);
+		if (local) return local.toString("utf8");
 		let p = this.blobs.get(sha);
 		if (!p) {
-			p = this.o.gh.getBlobText(this.o.repo, sha);
+			p = this.withRetry(() => this.o.gh.getBlobText(this.o.repo, sha));
 			this.blobs.set(sha, p);
 		}
-		return p;
+		try {
+			const text = await p;
+			if (text === null) throw new Error(`blob ${sha} was not found`);
+			this.failed.delete(sha);
+			return text;
+		} catch (e) {
+			this.blobs.delete(sha);
+			this.failed.add(sha);
+			throw e;
+		}
+	}
+	/**
+	* Loads the head commit's files with one request instead of one per file. Best effort:
+	* without it, search falls back to fetching a bounded number of files.
+	*/
+	async loadSnapshot(files) {
+		if (this.snapshot || this.archiveAttempts >= MAX_ARCHIVE_ATTEMPTS) return;
+		this.archiveAttempts++;
+		const wanted = new Set(files.filter((f) => f.mode !== SYMLINK_MODE && (f.size ?? 0) <= MAX_FILE_BYTES).map((f) => f.sha));
+		try {
+			this.snapshot = await readSnapshot(await this.o.gh.getArchive(this.o.repo, this.o.headSha), wanted);
+			this.o.log?.(`repository archive: ${this.snapshot.size} of ${wanted.size} distinct file(s) loaded`);
+		} catch (e) {
+			this.o.log?.(`could not load the repository archive: ${e.message || String(e)}`);
+		}
 	}
 	/**
 	* Fits items into what is left of the byte budget, remembers what was shown as evidence,
@@ -76151,15 +76320,11 @@ var RepositoryTools = class {
 			text: truncated ? `${path} is not in the repository listing, but GitHub truncated that listing, so the file may still exist. Do not conclude it is absent.` : `No such file: ${path}`,
 			isError: true
 		};
-		if ((entry.size ?? 0) > MAX_READ_FILE_BYTES) return {
-			text: `${path} is too large to read (${entry.size} bytes); use search.`,
+		if ((entry.size ?? 0) > MAX_FILE_BYTES) return {
+			text: `${path} is too large to read (${entry.size} bytes).`,
 			isError: true
 		};
 		const text = await this.blob(entry.sha);
-		if (text === null) return {
-			text: `No such file: ${path}`,
-			isError: true
-		};
 		if (text.includes("\0")) return {
 			text: `${path} is a binary file.`,
 			isError: true
@@ -76199,20 +76364,37 @@ var RepositoryTools = class {
 		const needle = ignoreCase ? input.pattern.toLowerCase() : input.pattern;
 		const test = (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
 		const { files, truncated } = await this.files();
-		const candidates = files.filter((f) => f.path.startsWith(prefix) && f.mode !== SYMLINK_MODE && (f.size ?? 0) <= MAX_SEARCH_FILE_BYTES);
-		const searched = candidates.slice(0, MAX_SEARCH_FILES);
+		await this.loadSnapshot(files);
+		const inPrefix = files.filter((f) => f.path.startsWith(prefix) && f.mode !== SYMLINK_MODE);
+		const candidates = inPrefix.filter((f) => (f.size ?? 0) <= MAX_FILE_BYTES);
 		const items = [];
+		/** Matches beyond the shown ones, by file. */
+		const more = /* @__PURE__ */ new Map();
 		let matches = 0;
-		for (let i = 0; i < searched.length && matches < MAX_MATCHES; i += FETCH_CONCURRENCY) {
-			const batch = searched.slice(i, i + FETCH_CONCURRENCY);
+		let fetched = 0;
+		let notSearched = 0;
+		for (let i = 0; i < candidates.length; i += FETCH_CONCURRENCY) {
+			const batch = candidates.slice(i, i + FETCH_CONCURRENCY).filter((f) => {
+				if (this.snapshot?.has(f.sha)) return true;
+				if (matches >= MAX_MATCHES || fetched >= MAX_FETCHED_PER_SEARCH) {
+					notSearched++;
+					return false;
+				}
+				fetched++;
+				return true;
+			});
 			const texts = await Promise.all(batch.map((f) => this.blob(f.sha)));
 			for (const [j, f] of batch.entries()) {
 				const text = texts[j];
-				if (text === null || text === void 0 || text.includes("\0")) continue;
+				if (text.includes("\0")) continue;
+				if (!ignoreCase && !text.includes(needle)) continue;
 				for (const [n, line] of text.split("\n").entries()) {
-					if (matches >= MAX_MATCHES) break;
 					if (!test(line.slice(0, MAX_MATCHED_LINE_CHARS))) continue;
 					matches++;
+					if (items.length >= MAX_MATCHES) {
+						more.set(f.path, (more.get(f.path) ?? 0) + 1);
+						continue;
+					}
 					const shown = line.trim().slice(0, MAX_MATCH_LINE_CHARS);
 					items.push({
 						out: `${f.path}:${n + 1}: ${shown}`,
@@ -76224,10 +76406,13 @@ var RepositoryTools = class {
 				}
 			}
 		}
+		const tooLarge = inPrefix.length - candidates.length;
+		const moreFiles = [...more].slice(0, MAX_MORE_FILES).map(([path, n]) => `${path} (${n})`);
 		const tail = [
 			...truncated ? ["[GitHub truncated the repository listing, so some files were not searched: no match is not evidence of absence]"] : [],
-			...matches >= MAX_MATCHES ? [`[stopped at ${MAX_MATCHES} matches; narrow the search]`] : [],
-			...candidates.length > searched.length ? [`[searched the first ${searched.length} of ${candidates.length} files, nearest the root first; narrow with path_prefix]`] : []
+			...moreFiles.length > 0 ? [`[showing the first ${MAX_MATCHES} matches; narrow the search. More matches in: ${moreFiles.join(", ")}${more.size > moreFiles.length ? `, and ${more.size - moreFiles.length} more file(s)` : ""}]`] : [],
+			...notSearched > 0 ? [`[searched ${candidates.length - notSearched} of ${candidates.length} files, nearest the root first, so no match is not evidence of absence; narrow with path_prefix]`] : [],
+			...tooLarge > 0 ? [`[${tooLarge} file(s) too large to search]`] : []
 		];
 		return { text: this.emit(`${matches} match(es)`, items, tail).text };
 	}
@@ -76675,6 +76860,7 @@ const TURNS_TO_CONCLUDE = 4;
 /** Most files fetched for context, whatever the budget. */
 const MAX_CONTEXT_FILES = 50;
 const MAX_LISTED_WITHHELD = 20;
+const UNREADABLE = "GitHub did not return all of the code this review asked for";
 const SELF_REVIEW_MARKER = "review-orchestrator:self-review";
 /** Footer of a self review with inline comments: the reaction convention `report` reads. */
 const FEEDBACK_FOOTER = "React 👍 if a finding was useful, 👎 if it was wrong — review-orchestrator measures reviewer precision from this.";
@@ -76697,7 +76883,7 @@ function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = 
 		`<!-- ${SELF_REVIEW_MARKER}:${reviewer}:${headSha} -->`,
 		`#### Automated review (\`${reviewer}\`, ${headSha.slice(0, 7)})`,
 		"",
-		...verdict ? [`**Verdict: ${verdict.verdict === "approve" ? "approve" : "request changes"}**${verdict.reason ? ` – ${verdict.reason}` : ""}`, ""] : [],
+		...verdict ? [`**${verdict.verdict === null ? "No verdict" : `Verdict: ${verdict.verdict === "approve" ? "approve" : "request changes"}`}**${verdict.reason ? ` – ${verdict.reason}` : ""}`, ""] : [],
 		summary.trim() || "_No summary._",
 		""
 	];
@@ -76816,12 +77002,30 @@ var SelfReviewer = class {
 		};
 		try {
 			const a = await this.analyze(run, usage);
+			const sev = maxSeverity(a.findings);
+			if (a.verdict === null) {
+				run.log(`self review ${this.id}: ${a.reason}; its approval does not count`);
+				if (a.findings.length > 0) {
+					const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
+						verdict: null,
+						reason: a.reason
+					});
+					await this.supersedeEarlier(run, continued);
+				}
+				return {
+					state: "unavailable",
+					triggeredAt: startedAt,
+					note: [a.reason, ...a.notes].join("; "),
+					...a.findings.length > 0 ? { findingsCount: a.findings.length } : {},
+					...sev ? { maxSeverity: sev } : {},
+					...usageInfo()
+				};
+			}
 			const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
 				verdict: a.verdict,
 				...a.reason ? { reason: a.reason } : {}
 			});
 			await this.supersedeEarlier(run, continued);
-			const sev = maxSeverity(a.findings);
 			return {
 				state: "completed",
 				triggeredAt: startedAt,
@@ -76934,12 +77138,13 @@ var SelfReviewer = class {
 		const findings = guard.kept.map((g) => g.finding);
 		const verdict = truncated ? "request_changes" : toVerdict(out.verdict);
 		const reason = truncated ? "the diff was truncated for review, so part of it was not reviewed" : out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
+		const unreadable = verdict === "approve" && repoTools?.hasUnreadable() === true;
 		return {
 			summary: out.summary.slice(0, 2e3),
 			guarded: guard.kept,
 			findings,
-			verdict,
-			reason,
+			verdict: unreadable ? null : verdict,
+			reason: unreadable ? UNREADABLE : reason,
 			withheldPaths,
 			notes
 		};
@@ -77010,6 +77215,7 @@ var SelfReviewer = class {
 				content = await run.gh.getBlobText(run.repo, f.blobSha);
 			} catch (e) {
 				run.log(`self review ${this.id}: could not read ${f.path}: ${e.message}`);
+				truncated = true;
 				continue;
 			}
 			if (content === null || content.includes("\0")) continue;
@@ -77314,6 +77520,90 @@ function precision(useful, wrong) {
 	return useful + wrong === 0 ? null : Math.round(100 * useful / (useful + wrong));
 }
 
+// src/core/reply.ts
+/** Longest part of a reply that is read. */
+const MAX_REPLY_CHARS = 4e3;
+/** The decision is stated up front; later sentences explain it and mention other fixes. */
+const HEAD_SENTENCES = 2;
+/** Most commits looked up for one reply. */
+const MAX_SHAS = 5;
+/** Openers that agree with the finding, alone or before the statement of the fix. */
+const AGREED = /^(?:confirmed|agreed)\b/i;
+const CHANGED = /^(?:fixed|restored|resolved|corrected|addressed|updated|added|removed|raised)\b(?! (?:a|the) (?:comment|note)\b)/i;
+const FIXED_IN = /\bfixed (?:in|by|with|across)\b/i;
+/** "Fixed in" that does not say this finding led to a fix. */
+const NOT_FIXED = /\b(?:not|never|already|be|cannot|\w+n['’]t)(?: \w+)? fixed\b/i;
+const FIXED_JA = /(?:修正|対応|変更)(?:しました|済み)/;
+const DECLINED = /^(?:declin(?:ed|ing)|not chang(?:ed|ing)|no changes? (?:is |are )?(?:needed|required|necessary)|won['’]?t fix|will not fix|wontfix|not a bug|false positive)\b/i;
+const DECLINED_WITHIN = /\b(?:leaving \w+(?: \w+)? as (?:is|it is|they are)|(?:is|are) a false positive|(?:is|are) by design)\b/i;
+const DECLINED_JA = /(?:対応|修正|変更)(?:は)?(?:不要|しません|いたしません)|誤検知|仕様(?:どおり|通り)です/;
+/** Partly done or put off: neither accepted nor declined. */
+const PARTIAL = /^(?:partly|partially|deferred|tracked in|behaviou?r (?:is )?(?:kept|unchanged))\b|一部(?:のみ|だけ)?(?:修正|対応)|見送り/i;
+/** The reply's own words: no code blocks, quotes, HTML comments or generated signature. */
+function ownWords(body) {
+	const text = body.slice(0, MAX_REPLY_CHARS).replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "");
+	const lines = [];
+	for (const line of text.split("\n")) {
+		if (/^\s*(?:-{3,}|_{3,}|\*{3,})\s*$/.test(line) && lines.some((l) => l.trim())) break;
+		if (!line.trimStart().startsWith(">")) lines.push(line);
+	}
+	return lines.join("\n").trim();
+}
+/** The label of one reply, from its first sentences. */
+function classifyReply(body) {
+	const head = ownWords(body).replace(/`[^`\n]*`/g, "``").split(/(?<=[.!?])\s+|(?<=。)|\n+/).map((s) => s.replace(/^[\s*_\-#]+/, "").trim()).filter(Boolean).slice(0, HEAD_SENTENCES);
+	if (head.some((s) => PARTIAL.test(s))) return "unclear";
+	const declined = head.some((s) => DECLINED.test(s) || DECLINED_WITHIN.test(s) || DECLINED_JA.test(s));
+	const accepted = head.some((s) => !NOT_FIXED.test(s) && (AGREED.test(s) || CHANGED.test(s) || FIXED_IN.test(s) || FIXED_JA.test(s)));
+	if (accepted === declined) return "unclear";
+	return accepted ? "accepted" : "declined";
+}
+/** Commit ids a reply names, as lowercase hex prefixes. */
+function commitsNamed(body) {
+	const found = ownWords(body).match(/(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])/gi) ?? [];
+	return [...new Set(found.map((s) => s.toLowerCase()))].slice(0, MAX_SHAS);
+}
+/**
+* The reply that decides, from the replies that count, oldest first: the latest one with a
+* plain answer, so a later "thanks" does not hide it.
+*/
+function decidingReply(bodies) {
+	for (const body of bodies.toReversed()) {
+		const label = classifyReply(body);
+		if (label !== "unclear") return {
+			label,
+			body
+		};
+	}
+	return { label: bodies.length > 0 ? "unclear" : "none" };
+}
+const zeroReplyTally = () => ({
+	read: 0,
+	accepted: 0,
+	commitConfirmed: 0,
+	declined: 0,
+	unclear: 0
+});
+function addReply(t, r) {
+	t.read++;
+	if (r.label === "none") return;
+	t[r.label]++;
+	if (r.label === "accepted" && r.commitConfirmed) t.commitConfirmed++;
+}
+/**
+* Share of answered findings that were accepted, as whole percents: `low` counts every
+* unclear reply as declined, `high` as accepted. Null when nothing was answered.
+*/
+function acceptanceRange(t) {
+	const replied = t.accepted + t.declined + t.unclear;
+	if (replied === 0) return null;
+	const percent = (n) => Math.round(100 * n / replied);
+	return {
+		low: percent(t.accepted),
+		high: percent(t.accepted + t.unclear)
+	};
+}
+
 // src/core/sampling.ts
 /**
 * Deterministic number in [0, 1) derived from the inputs, so replaying a decision
@@ -77378,9 +77668,9 @@ function planSteps(policy, level, auditLevel, sampleKey) {
 	return steps;
 }
 const isOpen$1 = (s) => s.state === "planned" || s.state === "triggered";
-const isDead = (s) => s.state === "unavailable" || s.state === "failed";
+const isDead$1 = (s) => s.state === "unavailable" || s.state === "failed";
 function escalates(s, min) {
-	if (isDead(s)) return true;
+	if (isDead$1(s)) return true;
 	if (s.state !== "completed") return false;
 	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
 	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
@@ -77419,8 +77709,8 @@ function advance(steps, strategy) {
 		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
 		const fb = next[fallbackIdx];
 		if (fb && fb.state === "planned") {
-			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen$1) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
-			else if (!required.some(isOpen$1) && !required.some(isDead)) fb.state = "skipped";
+			if (strategy.type === "review" ? required.some(isDead$1) && !required.some(isOpen$1) : lastLive !== void 0 && isDead$1(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
+			else if (!required.some(isOpen$1) && !required.some(isDead$1)) fb.state = "skipped";
 		}
 	}
 	const started = [];
@@ -77479,7 +77769,7 @@ function evaluateGate(input) {
 			reasons.push("waiting for required reviewers");
 		} else {
 			const live = required.filter((s) => s.state !== "skipped");
-			const dead = strategy.type === "review" ? live.filter(isDead) : live.slice(-1).filter(isDead);
+			const dead = strategy.type === "review" ? live.filter(isDead$1) : live.slice(-1).filter(isDead$1);
 			if (dead.length > 0) {
 				const names = dead.map((d) => d.reviewer).join(", ");
 				if (!fb) {
@@ -77544,33 +77834,65 @@ function evaluateGate(input) {
 /** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
 const BLOCK_ON_MARKER = "(block_on ";
 /**
-* The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
-* primary, cascade, fallback and sample steps count, and audit steps never block. A step blocks
+* The holds findings put on the gate (`block_on`); empty when there are none. Only completed
+* primary, cascade, fallback and sample steps count, and audit steps never block; a step
+* that ended unavailable after it had verified findings counts for those. A step blocks
 * when it reported a severity at or above the threshold, or (with `change_requests`) when
 * its review requested changes. A reviewer that cannot report severity (for example
 * CodeRabbit, whose output is not parsed for severity) and did not request changes never
 * blocks, however many findings it has.
 */
+function blockingHolds(strategy, steps) {
+	if (strategy.type === "skip" || !strategy.block_on) return [];
+	const min = strategy.block_on.min_severity;
+	const counted = steps.filter((s) => s.role !== "audit" && (s.state === "completed" || s.state === "unavailable" && s.maxSeverity !== void 0));
+	const holds = [];
+	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
+	if (hits.length > 0) {
+		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
+		holds.push({
+			reviewers: hits.map((s) => s.reviewer),
+			severity: worst
+		});
+	}
+	if (strategy.block_on.change_requests) {
+		const requested = counted.filter((s) => s.changesRequested);
+		if (requested.length > 0) holds.push({
+			reviewers: requested.map((s) => s.reviewer),
+			severity: null
+		});
+	}
+	return holds;
+}
+/** The reason the gate is blocked by findings (see `blockingHolds`), or undefined. */
 function blockingFinding(strategy, steps, atMerge = false) {
 	if (strategy.type === "skip" || !strategy.block_on) return void 0;
 	const min = strategy.block_on.min_severity;
 	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
-	const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
-	const reasons = [];
-	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
-	if (hits.length > 0) {
-		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
-		const names = hits.map((s) => s.reviewer).join(", ");
-		reasons.push(`${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); ${who}`);
-	}
-	if (strategy.block_on.change_requests) {
-		const requested = counted.filter((s) => s.changesRequested);
-		if (requested.length > 0) {
-			const names = requested.map((s) => s.reviewer).join(", ");
-			reasons.push(`${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`);
-		}
-	}
+	const reasons = blockingHolds(strategy, steps).map(({ reviewers, severity }) => {
+		const names = reviewers.join(", ");
+		return severity ? `${names} reported a ${severity} finding ${BLOCK_ON_MARKER}${min}); ${who}` : `${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`;
+	});
 	return reasons.length > 0 ? reasons.join("; ") : void 0;
+}
+/** Present in the reason that `unreviewedHead` produces. */
+const UNREVIEWED_HEAD_MARKER = "(required review unavailable)";
+/**
+* The reason the gate waits for a maintainer because nobody reviewed this head: a required
+* reviewer is unavailable, and what stands in for it is a result carried from an earlier
+* commit (ADR 0021). While the required reviewer works, a carried result is fine (ADR 0019).
+*/
+function unreviewedHead(strategy, steps, atMerge = false) {
+	if (strategy.type === "skip") return void 0;
+	const counted = steps.filter((s) => s.role !== "audit");
+	const dead = counted.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead$1(s));
+	if (dead.length === 0 || counted.some(isOpen$1)) return void 0;
+	const done = counted.filter((s) => s.state === "completed");
+	const carried = done.filter((s) => s.reviewedHead !== void 0 || s.approvalOnly);
+	if (carried.length === 0 || carried.length < done.length) return void 0;
+	const names = [...new Set(carried.map((s) => s.reviewer))].join(", ");
+	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+	return `${names} did not review this commit ${UNREVIEWED_HEAD_MARKER}, ${dead.map((s) => s.reviewer).join(", ")} could not; ${who}`;
 }
 function foundSomething(s, min) {
 	if (s.state !== "completed") return false;
@@ -77607,6 +77929,7 @@ const zeroTally = () => ({
 });
 const zeroSeverities = () => Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
 const zeroTallies = () => Object.fromEntries(LEVELS.map((l) => [l, zeroTally()]));
+const zeroReplies = () => Object.fromEntries(LEVELS.map((l) => [l, zeroReplyTally()]));
 const zeroRunUsage = () => ({
 	...zeroUsage(),
 	runs: 0
@@ -77662,6 +77985,7 @@ function buildQuality(records) {
 				mergedAfterApproval: 0,
 				candidatesByLevel: zeroLevels$1(),
 				feedbackByLevel: zeroTallies(),
+				repliesByLevel: zeroReplies(),
 				usage: zeroRunUsage(),
 				usageByLevel: zeroUsageLevels()
 			};
@@ -77695,10 +78019,13 @@ function buildQuality(records) {
 			if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
 		}
 		for (const f of feedback ?? []) {
-			const t = ensure(f.reviewer).feedbackByLevel[f.level ?? ran.get(f.reviewer) ?? d.strategyLevel];
+			const q = ensure(f.reviewer);
+			const level = f.level ?? ran.get(f.reviewer) ?? d.strategyLevel;
+			const t = q.feedbackByLevel[level];
 			t.posted++;
 			t[labelOf(f)]++;
 			if (actedOn(f)) t.actedOn++;
+			if (f.reply) addReply(q.repliesByLevel[level], f.reply);
 		}
 		if (candidate) for (const [name, level] of ran) ensure(name).candidatesByLevel[level]++;
 		for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
@@ -77767,6 +78094,7 @@ function renderQuality(q) {
 	}
 	out.push("");
 	out.push(...renderPrecision(q));
+	out.push(...renderAcceptance(q));
 	out.push(`Reviewer agreement (same PR and head, both completed; flagged = a ${FLAG_SEVERITY}+ finding, or any finding from a reviewer that cannot report severity):`);
 	if (q.pairs.length === 0) out.push("  no PR head has two completed reviewers");
 	for (const p of q.pairs) out.push(`  ${p.a} / ${p.b}: ${p.compared} compared, both flagged ${p.counts.both_flagged}, both clean ${p.counts.both_clean}, disagree ${p.counts.disagree}, other ${p.counts.other}`);
@@ -77790,6 +78118,24 @@ function renderPrecision(q) {
 	}
 	if (out.length > 0) out.push("  Convention: 👍 on a finding = useful, 👎 = wrong or noise (the PR author's or a collaborator's; bots ignored; equal votes count as unlabelled). Precision = useful / (useful + wrong). Acted on = thread resolved or the commented line changed in a later commit. Only inline comments are read; findings in a review body cannot be labelled.", "");
 	return out;
+}
+/** Per reviewer and level: what the replies say became of the findings. */
+function renderAcceptance(q) {
+	const out = [];
+	for (const r of q.reviewers) for (const l of LEVELS) {
+		const t = r.repliesByLevel[l];
+		if (t.read === 0) continue;
+		const range = acceptanceRange(t);
+		const rate = !range ? "–" : range.low === range.high ? `${range.low}%` : `${range.low}–${range.high}%`;
+		out.push(`  ${r.name} ${l}: replied ${t.accepted + t.declined + t.unclear} of ${t.read}, accepted ${t.accepted} (commit confirmed ${t.commitConfirmed}), declined ${t.declined}, unclear ${t.unclear}, acceptance ${rate}`);
+	}
+	if (out.length === 0) return [];
+	return [
+		"Finding acceptance (inline findings, from the replies to them):",
+		...out,
+		"  Acceptance is not precision: a reply says what was done about a finding, not whether it was right, and AI agents write many of them. Replies of the PR author and collaborators are matched against fixed phrases (bots ignored); a range counts the unclear ones as declined, then as accepted. Commit confirmed = the reply names a commit of the pull request that changed the file after the finding.",
+		""
+	];
 }
 const fmt = (n) => String(Math.round(n));
 function usageLine(label, u) {
@@ -78030,6 +78376,13 @@ async function writeGate(gh, repo, run, status, log = () => {}) {
 	return id;
 }
 
+// src/core/markdown.ts
+/**
+* A policy name or a login as inline code. It cannot break out of the code span, and it never
+* leaves a raw `@name` in the body: bots read raw comments and could act on a mention.
+*/
+const code = (s) => `\`${s.replace(/`/g, "'").replace(/@/g, "@​")}\``;
+
 // src/engine/approval-guidance.ts
 /** Marks the one comment per pull request that says how to approve. */
 const APPROVAL_GUIDANCE_MARKER = "<!-- review-orchestrator:approval-needed -->";
@@ -78042,20 +78395,23 @@ function waitsForMaintainer$1(d) {
 	const g = d.gate;
 	return d.mode === "enforce" && g.humanRequired && !g.humanApproved && !g.humanAtMerge;
 }
-/** Names come from the policy, but keep them from breaking out of the inline code span. */
-const code = (s) => `\`${s.replace(/`/g, "'")}\``;
 /** Logins must not notify anyone from this comment. */
 const mention = (login) => `@​${login}`;
 /** Why a maintainer is needed, from the decision and the policy only (no model text). */
 function whyNeeded(d, policy) {
 	const src = maintainerSources(policy, d);
-	const parts = [];
+	const parts = blockingHolds(strategyFor(policy, d.strategyLevel), d.steps).map((h) => {
+		const names = [...new Set(h.reviewers)].map(code).join(", ");
+		return h.severity ? `${names} reported a finding of ${h.severity} severity` : `${names} requested changes`;
+	});
 	if (src.rules.length > 0) {
 		const one = src.rules.length === 1;
 		parts.push(`${one ? "rule" : "rules"} ${src.rules.map(code).join(", ")} require${one ? "s" : ""} a maintainer`);
 	}
 	if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
 	if (src.triage) parts.push("triage asked for a maintainer");
+	const strategy = strategyFor(policy, d.strategyLevel);
+	if (unreviewedHead(strategy, d.steps)) parts.push("a required reviewer was unavailable and no other review covers this commit");
 	if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
 	return `${parts.join("; ")}.`;
 }
@@ -78078,7 +78434,7 @@ function codeRabbitHint(d, policy) {
 		...s,
 		changesRequested: false
 	} : s);
-	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || blockingFinding(strategy, others) !== void 0 ? `${hint} The approval above is still needed for the rest.` : hint;
+	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || blockingFinding(strategy, others) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 /**
 * The comment saying how to approve while the gate waits for a maintainer, or a short note
@@ -78316,7 +78672,7 @@ const LABELLERS = /* @__PURE__ */ new Set([
 /**
 * Feedback on the inline comments the self reviewers posted on one pull request. Read-only.
 * Reviews are found by the self-review marker in their body, so superseded reviews (whose
-* comments are minimized but still carry reactions) are included. Review bodies are not
+* comments are minimized but still carry reactions and replies) are included. Review bodies are not
 * read: GitHub has no REST reactions endpoint for them.
 *
 * `permissions` caches collaborator lookups across pull requests.
@@ -78341,6 +78697,7 @@ async function collectFeedback(gh, repo, number, authorLogin, permissions = /* @
 		}
 		return ok;
 	};
+	const replyOutcome = await replyReader(gh, repo, number, counts);
 	const levels = /* @__PURE__ */ new Map();
 	const levelAt = async (commitId, reviewer) => {
 		if (!commitId) return void 0;
@@ -78380,11 +78737,49 @@ async function collectFeedback(gh, repo, number, authorLogin, permissions = /* @
 				wrong,
 				resolved: t?.isResolved ?? false,
 				outdated: t?.isOutdated ?? false,
-				...level ? { level } : {}
+				...level ? { level } : {},
+				reply: await replyOutcome(c.id)
 			});
 		}
 	}
 	return out;
+}
+/**
+* Reads what the replies to a finding say became of it. Replies count under the same rule as
+* reactions: the PR author or a collaborator, never a bot. A commit is looked up only when a
+* reply names one that the pull request has, so reply text never picks what is requested.
+*/
+async function replyReader(gh, repo, number, counts) {
+	const comments = /* @__PURE__ */ new Map();
+	const replies = /* @__PURE__ */ new Map();
+	for (const c of await gh.listPullReviewComments(repo, number)) {
+		comments.set(c.id, c);
+		if (c.inReplyToId === void 0) continue;
+		replies.set(c.inReplyToId, [...replies.get(c.inReplyToId) ?? [], c]);
+	}
+	let shas;
+	const changes = /* @__PURE__ */ new Map();
+	const confirmed = async (finding, body) => {
+		for (const named of commitsNamed(body)) {
+			shas ??= (await gh.listCommits(repo, number)).commits.map((c) => c.sha);
+			const sha = shas.find((s) => s.startsWith(named));
+			if (!sha) continue;
+			const change = changes.get(sha) ?? await gh.getCommitChange(repo, sha);
+			changes.set(sha, change);
+			if (Date.parse(change.committedAt) > Date.parse(finding.createdAt) && change.paths.includes(finding.path)) return true;
+		}
+		return false;
+	};
+	return async (commentId) => {
+		const bodies = [];
+		for (const r of (replies.get(commentId) ?? []).toSorted((a, b) => a.id - b.id)) if (!isBot(r.userLogin, r.userType) && await counts(r.userLogin)) bodies.push(r.body);
+		const { label, body } = decidingReply(bodies);
+		const finding = comments.get(commentId);
+		return {
+			label,
+			commitConfirmed: label === "accepted" && body !== void 0 && finding !== void 0 ? await confirmed(finding, body) : false
+		};
+	};
 }
 
 // src/core/patch-key.ts
@@ -86548,8 +86943,8 @@ const isReviewerBlocker = (r) => r.startsWith("required reviewer") || r.includes
 */
 function maintainerWhy(i) {
 	const parts = [];
-	for (const segment of i.blockReason?.split("; ") ?? []) {
-		const at = segment.indexOf(` ${BLOCK_ON_MARKER}`);
+	for (const segment of i.blockReason?.split("; ") ?? []) for (const marker of [BLOCK_ON_MARKER, UNREVIEWED_HEAD_MARKER]) {
+		const at = segment.indexOf(` ${marker}`);
 		if (at > 0) parts.push(segment.slice(0, at));
 	}
 	if (i.sources.rules.length > 0) parts.push(`${i.sources.rules.length === 1 ? "rule" : "rules"} ${i.sources.rules.join(", ")}`);
@@ -86603,6 +86998,38 @@ function enforcedHeadline(i) {
 function gateHeadline(i) {
 	const line = enforcedHeadline(i);
 	return i.gate.conclusion === "neutral" ? `Not enforced (shadow mode): ${line}` : line;
+}
+
+// src/core/request-reason.ts
+const names = (steps) => [...new Set(steps.map((s) => s.reviewer))].map(code).join(", ");
+const isDead = (s) => s.state === "unavailable" || s.state === "failed";
+/** What the step before a cascade step did that moved the chain on (see `advance`). */
+function escalatedBy(prev) {
+	if (isDead(prev)) return `${names([prev])} could not complete its review`;
+	if (prev.maxSeverity) return `${names([prev])} reported a finding of ${prev.maxSeverity} severity`;
+	return `${names([prev])} reported findings`;
+}
+/**
+* Why the plan starts this step now, as one sentence for the pull request. Built from the
+* policy's names, levels and step states only, never from model output.
+*/
+function requestReason(d, steps, index) {
+	const step = steps[index];
+	const level = d.strategyLevel;
+	switch (step.role) {
+		case "primary": return `the ${level} strategy includes this review.`;
+		case "sample": return `picked for a sampled second review${d.sampled ? ` (${Math.round(d.sampled.rate * 1e3) / 10}% of ${level} pull requests)` : ""}, whatever the other reviews find.`;
+		case "cascade": {
+			const prev = steps.slice(0, index).findLast((s) => (s.role === "primary" || s.role === "cascade") && s.state !== "skipped");
+			const next = `the ${level} strategy asks this reviewer next`;
+			return prev ? `${escalatedBy(prev)}, so ${next}.` : `${next}.`;
+		}
+		case "fallback": {
+			const dead = steps.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead(s));
+			return dead.length > 0 ? `${names(dead)} could not complete the review, so this reviewer stands in.` : `this reviewer stands in for the ${level} review.`;
+		}
+		case "audit": return `the review level was lowered to ${level}; this audit checks what that would miss.`;
+	}
 }
 
 // src/engine/progress.ts
@@ -86680,7 +87107,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 			try {
 				const { note, ...rest } = s;
 				const base = note === "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)" ? rest : s;
-				const update = await adapter.trigger(run, base);
+				const update = await adapter.trigger(run, base, requestReason(decision, steps, i));
 				steps[i] = {
 					...base,
 					...update
@@ -86697,7 +87124,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	}
 	const methods = run.policy.approval.human;
 	const atMerge = methods.includes("merge");
-	const blockReason = blockingFinding(strategy, steps, atMerge);
+	const blockReason = [blockingFinding(strategy, steps, atMerge), unreviewedHead(strategy, steps, atMerge)].filter(Boolean).join("; ") || void 0;
 	const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage);
 	const humanRequired = requirement.required || blockReason !== void 0;
 	const human = humanRequired && methods.some((m) => m !== "merge") ? await evaluateHumanApproval({
@@ -87166,6 +87593,23 @@ var CloneSource = class {
 			truncated: false
 		};
 	}
+	async getArchive(_r, commitSha) {
+		await this.ensureCommit(commitSha);
+		const archive = spawn("git", [
+			"-C",
+			this.dir,
+			"archive",
+			"--format=tar.gz",
+			"--prefix=repository/",
+			commitSha
+		], { stdio: [
+			"ignore",
+			"pipe",
+			"ignore"
+		] });
+		archive.on("error", (e) => archive.stdout.destroy(e));
+		return Readable.toWeb(archive.stdout);
+	}
 	async getBlobText(_r, sha) {
 		return this.git("cat-file", "blob", sha);
 	}
@@ -87201,7 +87645,11 @@ function renderEvaluation(records) {
 		...causes.map((c) => row(`– ${c}`, (rs) => caught(rs, c))),
 		row("Other findings per run, cases with known problems", (rs) => avg(sum(known(rs).map(other)), known(rs).length)),
 		row("Findings per run, cases without", (rs) => avg(sum(clean(rs).map(other)), clean(rs).length)),
-		row("Request changes, cases without", (rs) => pct(clean(rs).filter((r) => r.verdict === "request_changes").length, clean(rs).length)),
+		row("Request changes, cases without", (rs) => {
+			const decided = clean(rs).filter((r) => r.verdict !== void 0);
+			return pct(decided.filter((r) => r.verdict === "request_changes").length, decided.length);
+		}),
+		row("No verdict (code could not be read)", (rs) => String(rs.filter((r) => r.verdict === void 0).length)),
 		row("Output tokens per run", (rs) => avg(sum(rs.map((r) => r.usage?.outputTokens ?? 0)), rs.length)),
 		row("Input tokens per run (cached included)", (rs) => avg(sum(rs.map((r) => r.usage ? r.usage.inputTokens + r.usage.cacheReadTokens + r.usage.cacheWriteTokens : 0)), rs.length))
 	].join("\n");
@@ -87246,6 +87694,7 @@ function readOnlyPort(source) {
 	return new Proxy({
 		getTree: (r, sha) => source.getTree(r, sha),
 		getBlobText: (r, sha) => source.getBlobText(r, sha),
+		getArchive: (r, sha) => source.getArchive(r, sha),
 		listReviews: async () => [],
 		listIssueComments: async () => [],
 		listReviewThreads: async () => []
@@ -87325,10 +87774,10 @@ async function runEvaluation(o) {
 			}, usage);
 			return {
 				...head,
-				verdict: a.verdict,
+				...a.verdict === null ? {} : { verdict: a.verdict },
 				findings: a.findings,
 				expected: await judge(o.judge, c.expected, a.findings),
-				notes: a.notes,
+				notes: a.verdict === null ? [a.reason, ...a.notes] : a.notes,
 				...withUsage()
 			};
 		} catch (e) {
@@ -90121,10 +90570,21 @@ const Octokit = Octokit$1.plugin(requestLog, legacyRestEndpointMethods, paginate
 const MAX_FILES = 3e3;
 /** Commits read for `listCommits`; more than this is reported as truncated. */
 const MAX_COMMITS = 100;
+/** Time to download a repository archive, body included. */
+const ARCHIVE_TIMEOUT_MS = 6e4;
 /** Check run summaries are limited to 65535 characters. */
 const MAX_SUMMARY = 65e3;
 function isNotFound(e) {
 	return typeof e === "object" && e !== null && e.status === 404;
+}
+/**
+* An actor's login as the REST API gives it. GraphQL leaves the "[bot]" suffix off a bot's
+* login, so the type decides: a user who has a bot's bare name never becomes that bot.
+*/
+function restLogin(actor) {
+	if (!actor) return "ghost";
+	const { __typename: type, login } = actor;
+	return type === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
 }
 var OctokitPort = class {
 	octokit;
@@ -90214,6 +90674,17 @@ var OctokitPort = class {
 			truncated: Boolean(data.truncated)
 		};
 	}
+	async getArchive(r, commitSha) {
+		const { data } = await this.octokit.repos.downloadTarballArchive({
+			...r,
+			ref: commitSha,
+			request: {
+				parseSuccessResponseBody: false,
+				signal: AbortSignal.timeout(ARCHIVE_TIMEOUT_MS)
+			}
+		});
+		return data;
+	}
 	async getDefaultBranchHead(r) {
 		const { data: repo } = await this.octokit.repos.get({ ...r });
 		const { data } = await this.octokit.repos.getBranch({
@@ -90277,7 +90748,7 @@ var OctokitPort = class {
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   id isResolved isOutdated path line originalLine
-                  comments(first: 30) { nodes { databaseId id body createdAt author { login } } }
+                  comments(first: 30) { nodes { databaseId id body createdAt author { __typename login } } }
                 }
               }
             }
@@ -90304,7 +90775,7 @@ var OctokitPort = class {
 				comments: t.comments.nodes.flatMap((c) => c.databaseId === null ? [] : [{
 					id: c.databaseId,
 					nodeId: c.id,
-					userLogin: c.author?.login ?? "ghost",
+					userLogin: restLogin(c.author),
 					body: c.body,
 					createdAt: c.createdAt
 				}])
@@ -90351,6 +90822,21 @@ var OctokitPort = class {
 			userLogin: x.user?.login ?? "ghost",
 			userType: x.user?.type ?? "User",
 			content: x.content
+		}));
+	}
+	async listPullReviewComments(r, number) {
+		return (await this.octokit.paginate(this.octokit.pulls.listReviewComments, {
+			...r,
+			pull_number: number,
+			per_page: 100
+		})).map((c) => ({
+			id: c.id,
+			...c.in_reply_to_id ? { inReplyToId: c.in_reply_to_id } : {},
+			userLogin: c.user?.login ?? "ghost",
+			userType: c.user?.type ?? "User",
+			path: c.path,
+			body: c.body,
+			createdAt: c.created_at
 		}));
 	}
 	async listReviewThreadStates(r, number) {
@@ -90496,6 +90982,16 @@ var OctokitPort = class {
 		return {
 			commits,
 			truncated: commits.length >= MAX_COMMITS
+		};
+	}
+	async getCommitChange(r, sha) {
+		const { data } = await this.octokit.repos.getCommit({
+			...r,
+			ref: sha
+		});
+		return {
+			committedAt: data.commit.committer?.date ?? "",
+			paths: (data.files ?? []).flatMap((f) => f.previous_filename ? [f.filename, f.previous_filename] : [f.filename])
 		};
 	}
 	async listEarlierHeads(r, number, limit) {

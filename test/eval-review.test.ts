@@ -49,6 +49,7 @@ function evaluate(cases: EvalCase[], review: unknown, judge: FakeLlm, runs = 1) 
     },
     getTree: async () => ({ entries: [], truncated: false }),
     getBlobText: async () => null,
+    getArchive: async () => Promise.reject(new Error("no archive")),
   };
   const llm = new FakeLlm({ review });
   return runEvaluation({
@@ -118,6 +119,14 @@ describe("renderEvaluation", () => {
     expect(text).toContain("| – behaviour | 100% (1/1) |");
     expect(text).toContain("| Other findings per run, cases with known problems | 1.0 |");
     expect(text).toContain("| Findings per run, cases without | 2.0 |");
+    expect(text).toContain("| Request changes, cases without | 100% |");
+  });
+
+  // Protects: an approval without the code it asked for is not a clean result (ADR 0021).
+  it("counts a run without a verdict apart from approvals", () => {
+    const run = { case: "c", reviewer: "one", run: 1, findings: [], expected: [], notes: [] };
+    const text = renderEvaluation([run, { ...run, verdict: "request_changes" }]);
+    expect(text).toContain("| No verdict (code could not be read) | 1 |");
     expect(text).toContain("| Request changes, cases without | 100% |");
   });
 });

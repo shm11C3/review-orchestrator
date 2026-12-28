@@ -251,7 +251,8 @@ export interface SelfReviewAnalysis {
   summary: string;
   guarded: GuardedFinding[];
   findings: Finding[];
-  verdict: ReviewVerdict;
+  /** Null when code could not be read, so the approval does not count (ADR 0021). */
+  verdict: ReviewVerdict | null;
   reason: string;
   withheldPaths: string[];
   notes: string[];
@@ -273,6 +274,8 @@ const TURNS_TO_CONCLUDE = 4;
 const MAX_CONTEXT_FILES = 50;
 
 const MAX_LISTED_WITHHELD = 20;
+
+const UNREADABLE = "GitHub did not return all of the code this review asked for";
 
 export const SELF_REVIEW_MARKER = "review-orchestrator:self-review";
 
@@ -307,7 +310,8 @@ export function renderSelfReview(
   findings: Finding[],
   withheldPaths: readonly string[] = [],
   inlineCount = 0,
-  verdict?: { verdict: ReviewVerdict; reason?: string },
+  /** `verdict: null` when the review ended without one it can stand behind. */
+  verdict?: { verdict: ReviewVerdict | null; reason?: string },
   continuedCount = 0,
 ): string {
   const lines = [
@@ -316,7 +320,7 @@ export function renderSelfReview(
     "",
     ...(verdict
       ? [
-          `**Verdict: ${verdict.verdict === "approve" ? "approve" : "request changes"}**${verdict.reason ? ` – ${verdict.reason}` : ""}`,
+          `**${verdict.verdict === null ? "No verdict" : `Verdict: ${verdict.verdict === "approve" ? "approve" : "request changes"}`}**${verdict.reason ? ` – ${verdict.reason}` : ""}`,
           "",
         ]
       : []),
@@ -467,12 +471,32 @@ export class SelfReviewer implements ReviewerAdapter {
     };
     try {
       const a = await this.analyze(run, usage);
+      const sev = maxSeverity(a.findings);
+      if (a.verdict === null) {
+        // Unavailable hands the change to the next reviewer; findings it did verify are
+        // still posted.
+        run.log(`self review ${this.id}: ${a.reason}; its approval does not count`);
+        if (a.findings.length > 0) {
+          const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
+            verdict: null,
+            reason: a.reason,
+          });
+          await this.supersedeEarlier(run, continued);
+        }
+        return {
+          state: "unavailable",
+          triggeredAt: startedAt,
+          note: [a.reason, ...a.notes].join("; "),
+          ...(a.findings.length > 0 ? { findingsCount: a.findings.length } : {}),
+          ...(sev ? { maxSeverity: sev } : {}),
+          ...usageInfo(),
+        };
+      }
       const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
         verdict: a.verdict,
         ...(a.reason ? { reason: a.reason } : {}),
       });
       await this.supersedeEarlier(run, continued);
-      const sev = maxSeverity(a.findings);
       return {
         state: "completed",
         triggeredAt: startedAt,
@@ -622,12 +646,14 @@ export class SelfReviewer implements ReviewerAdapter {
     const reason = truncated
       ? "the diff was truncated for review, so part of it was not reviewed"
       : out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
+    // An approval that rests on reads GitHub refused, in either pass, is no review (ADR 0021).
+    const unreadable = verdict === "approve" && repoTools?.hasUnreadable() === true;
     return {
       summary: out.summary.slice(0, 2000),
       guarded: guard.kept,
       findings,
-      verdict,
-      reason,
+      verdict: unreadable ? null : verdict,
+      reason: unreadable ? UNREADABLE : reason,
       withheldPaths,
       notes,
     };
@@ -711,6 +737,7 @@ export class SelfReviewer implements ReviewerAdapter {
         content = await run.gh.getBlobText(run.repo, f.blobSha);
       } catch (e) {
         run.log(`self review ${this.id}: could not read ${f.path}: ${(e as Error).message}`);
+        truncated = true;
         continue;
       }
       if (content === null || content.includes("\u0000")) continue;
@@ -738,7 +765,7 @@ export class SelfReviewer implements ReviewerAdapter {
     summary: string,
     guarded: readonly GuardedFinding[],
     withheldPaths: readonly string[],
-    verdict: { verdict: ReviewVerdict; reason?: string },
+    verdict: { verdict: ReviewVerdict | null; reason?: string },
   ): Promise<ReadonlySet<number>> {
     const findings = guarded.map((g) => g.finding);
     const { inline, rest } = splitFindings(

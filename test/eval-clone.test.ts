@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readSnapshot } from "../src/adapters/repository-snapshot.js";
 import { CloneSource } from "../src/eval/clone.js";
 
 const REPO = { owner: "acme", repo: "app" };
@@ -75,5 +76,8 @@ describe("CloneSource", () => {
     const entry = entries.find((e) => e.path === "日本語.ts");
     expect(entry).toMatchObject({ type: "blob", mode: "100644", size: 12 });
     expect(await source.getBlobText(REPO, entry?.sha ?? "")).toBe("1\n2\n3\n4\n5\n6\n");
+    const blobs = new Set(entries.filter((e) => e.type === "blob").map((e) => e.sha));
+    const snapshot = await readSnapshot(await source.getArchive(REPO, head), blobs);
+    expect(new Set(snapshot.keys())).toEqual(blobs);
   });
 });

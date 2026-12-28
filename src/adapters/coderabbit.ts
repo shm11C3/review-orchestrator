@@ -152,7 +152,7 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
     return this.resultOf(run, await this.latestReview(run, step), approval);
   }
 
-  async trigger(run: RunContext, step: ReviewStep): Promise<StepUpdate> {
+  async trigger(run: RunContext, step: ReviewStep, why?: string): Promise<StepUpdate> {
     const { gh, repo, ctx } = run;
     const now = run.now().toISOString();
     if (run.dryRun) return { state: "skipped", triggeredAt: now, note: "dry run: not triggered" };
@@ -194,7 +194,11 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
       this.config.trigger === "label"
         ? `with the \`${this.config.label}\` label`
         : "with a comment";
-    const claimBody = `Requested a CodeRabbit review ${how} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
+    const claimBody = [
+      `Requested a CodeRabbit review ${how} for \`${ctx.headSha.slice(0, 7)}\`.`,
+      ...(why ? [`Why: ${why}`] : []),
+      marker,
+    ].join("\n\n");
     const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
     const winners = (await this.markerComments(run))
       .slice(0, this.config.budget.max_per_head)

@@ -1,4 +1,6 @@
 import type { Level } from "./levels.js";
+import type { ReplyOutcome } from "./reply.js";
+
 /**
  * Reviewer precision from human labels (issue #36). The convention: a thumbs-up on a
  * reviewer's inline finding means it was useful, a thumbs-down means it was wrong or noise.
@@ -28,6 +30,8 @@ export interface FindingFeedback {
    * commit (audit steps: the rule level). Absent when that decision cannot be read.
    */
   level?: Level;
+  /** What the replies say became of the finding. Absent in records written before it was read. */
+  reply?: ReplyOutcome;
 }
 
 export type FindingLabel = "useful" | "wrong" | "unlabelled";

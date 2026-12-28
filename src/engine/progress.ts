@@ -6,6 +6,7 @@ import {
   maintainerSources,
   TRIAGE_MAINTAINER_REASON,
 } from "../core/maintainer.js";
+import { requestReason } from "../core/request-reason.js";
 import {
   advance,
   blockingFinding,
@@ -103,7 +104,7 @@ export async function progress(
         try {
           const { note, ...rest } = s;
           const base = note === NEEDS_CREDENTIALED_RUN ? rest : s;
-          const update = await adapter.trigger(run, base);
+          const update = await adapter.trigger(run, base, requestReason(decision, steps, i));
           steps[i] = { ...base, ...update };
           if ((steps[i] as ReviewStep).state === "planned") deferred.add(i);
         } catch (e) {

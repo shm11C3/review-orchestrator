@@ -63,6 +63,26 @@ export interface ReviewThreadComment {
   createdAt: string;
 }
 
+/** One inline review comment of a pull request with who wrote it (for `report`). */
+export interface ReviewCommentInfo {
+  id: number;
+  /** Absent when the comment opens a thread. */
+  inReplyToId?: number;
+  userLogin: string;
+  /** "User", "Bot", ... as GitHub reports it. */
+  userType: string;
+  path: string;
+  body: string;
+  createdAt: string;
+}
+
+/** When a commit was made and what it touched. */
+export interface CommitChange {
+  committedAt: string;
+  /** Paths it changed, with the old name of a renamed file. */
+  paths: string[];
+}
+
 /** An inline review thread: its first comment opened it, the rest are replies. */
 export interface ReviewThreadInfo {
   /** GraphQL node id. */
@@ -179,6 +199,8 @@ export interface GitHubPort {
   getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }>;
   listReviews(r: RepoRef, number: number): Promise<ReviewInfo[]>;
   listReviewComments(r: RepoRef, number: number, reviewId: number): Promise<ReviewCommentRef[]>;
+  /** Every inline review comment of the pull request, whichever review it belongs to (read-only). */
+  listPullReviewComments(r: RepoRef, number: number): Promise<ReviewCommentInfo[]>;
   /** Every inline review thread of the pull request, with its comments and state. */
   listReviewThreads(r: RepoRef, number: number): Promise<ReviewThreadInfo[]>;
   /** Replies in the thread that `commentId` (a review comment) belongs to. */
@@ -212,6 +234,8 @@ export interface GitHubPort {
    * `truncated` is true when the pull request has more commits than were listed.
    */
   listCommits(r: RepoRef, number: number): Promise<{ commits: CommitInfo[]; truncated: boolean }>;
+  /** One commit of the repository (read-only). */
+  getCommitChange(r: RepoRef, sha: string): Promise<CommitChange>;
   writeCheckRun(r: RepoRef, run: CheckRunWrite): Promise<number>;
   /**
    * Sets a commit status. Unlike a check run it belongs to no check suite and is matched

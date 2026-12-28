@@ -3,11 +3,13 @@ import type {
   CheckRunInfo,
   CheckRunWrite,
   CommentInfo,
+  CommitChange,
   CommitStatusWrite,
   GitHubPort,
   PullInfo,
   ReactionInfo,
   RepoRef,
+  ReviewCommentInfo,
   ReviewCommentRef,
   ReviewInfo,
   ReviewLineComment,
@@ -208,6 +210,20 @@ export class FakeGitHub implements GitHubPort {
   minimizeError: Error | null = null;
   async listReviewComments(_r: RepoRef, number: number, reviewId: number) {
     return this.pr(number).lineComments.filter((c) => c.reviewId === reviewId);
+  }
+  /** Every inline comment by pull request number, for listPullReviewComments. */
+  pullReviewComments = new Map<number, ReviewCommentInfo[]>();
+  async listPullReviewComments(_r: RepoRef, number: number) {
+    return this.pullReviewComments.get(number) ?? [];
+  }
+  /** Commits by sha, for getCommitChange; `commitsRead` lists the ones asked for. */
+  commitChanges = new Map<string, CommitChange>();
+  commitsRead: string[] = [];
+  async getCommitChange(_r: RepoRef, sha: string) {
+    this.commitsRead.push(sha);
+    const change = this.commitChanges.get(sha);
+    if (!change) throw new Error(`no commit ${sha}`);
+    return change;
   }
   /** Inline review threads as GitHub would return them; tests add the ones they need. */
   threads: ReviewThreadInfo[] = [];

@@ -261,6 +261,90 @@ function precision(useful, wrong) {
 	return useful + wrong === 0 ? null : Math.round(100 * useful / (useful + wrong));
 }
 
+// src/core/reply.ts
+/** Longest part of a reply that is read. */
+const MAX_REPLY_CHARS$1 = 4e3;
+/** The decision is stated up front; later sentences explain it and mention other fixes. */
+const HEAD_SENTENCES = 2;
+/** Most commits looked up for one reply. */
+const MAX_SHAS = 5;
+/** Openers that agree with the finding, alone or before the statement of the fix. */
+const AGREED = /^(?:confirmed|agreed)\b/i;
+const CHANGED = /^(?:fixed|restored|resolved|corrected|addressed|updated|added|removed|raised)\b(?! (?:a|the) (?:comment|note)\b)/i;
+const FIXED_IN = /\bfixed (?:in|by|with|across)\b/i;
+/** "Fixed in" that does not say this finding led to a fix. */
+const NOT_FIXED = /\b(?:not|never|already|be|cannot|\w+n['’]t)(?: \w+)? fixed\b/i;
+const FIXED_JA = /(?:修正|対応|変更)(?:しました|済み)/;
+const DECLINED = /^(?:declin(?:ed|ing)|not chang(?:ed|ing)|no changes? (?:is |are )?(?:needed|required|necessary)|won['’]?t fix|will not fix|wontfix|not a bug|false positive)\b/i;
+const DECLINED_WITHIN = /\b(?:leaving \w+(?: \w+)? as (?:is|it is|they are)|(?:is|are) a false positive|(?:is|are) by design)\b/i;
+const DECLINED_JA = /(?:対応|修正|変更)(?:は)?(?:不要|しません|いたしません)|誤検知|仕様(?:どおり|通り)です/;
+/** Partly done or put off: neither accepted nor declined. */
+const PARTIAL = /^(?:partly|partially|deferred|tracked in|behaviou?r (?:is )?(?:kept|unchanged))\b|一部(?:のみ|だけ)?(?:修正|対応)|見送り/i;
+/** The reply's own words: no code blocks, quotes, HTML comments or generated signature. */
+function ownWords(body) {
+	const text = body.slice(0, MAX_REPLY_CHARS$1).replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "");
+	const lines = [];
+	for (const line of text.split("\n")) {
+		if (/^\s*(?:-{3,}|_{3,}|\*{3,})\s*$/.test(line) && lines.some((l) => l.trim())) break;
+		if (!line.trimStart().startsWith(">")) lines.push(line);
+	}
+	return lines.join("\n").trim();
+}
+/** The label of one reply, from its first sentences. */
+function classifyReply(body) {
+	const head = ownWords(body).replace(/`[^`\n]*`/g, "``").split(/(?<=[.!?])\s+|(?<=。)|\n+/).map((s) => s.replace(/^[\s*_\-#]+/, "").trim()).filter(Boolean).slice(0, HEAD_SENTENCES);
+	if (head.some((s) => PARTIAL.test(s))) return "unclear";
+	const declined = head.some((s) => DECLINED.test(s) || DECLINED_WITHIN.test(s) || DECLINED_JA.test(s));
+	const accepted = head.some((s) => !NOT_FIXED.test(s) && (AGREED.test(s) || CHANGED.test(s) || FIXED_IN.test(s) || FIXED_JA.test(s)));
+	if (accepted === declined) return "unclear";
+	return accepted ? "accepted" : "declined";
+}
+/** Commit ids a reply names, as lowercase hex prefixes. */
+function commitsNamed(body) {
+	const found = ownWords(body).match(/(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])/gi) ?? [];
+	return [...new Set(found.map((s) => s.toLowerCase()))].slice(0, MAX_SHAS);
+}
+/**
+* The reply that decides, from the replies that count, oldest first: the latest one with a
+* plain answer, so a later "thanks" does not hide it.
+*/
+function decidingReply(bodies) {
+	for (const body of bodies.toReversed()) {
+		const label = classifyReply(body);
+		if (label !== "unclear") return {
+			label,
+			body
+		};
+	}
+	return { label: bodies.length > 0 ? "unclear" : "none" };
+}
+const zeroReplyTally = () => ({
+	read: 0,
+	accepted: 0,
+	commitConfirmed: 0,
+	declined: 0,
+	unclear: 0
+});
+function addReply(t, r) {
+	t.read++;
+	if (r.label === "none") return;
+	t[r.label]++;
+	if (r.label === "accepted" && r.commitConfirmed) t.commitConfirmed++;
+}
+/**
+* Share of answered findings that were accepted, as whole percents: `low` counts every
+* unclear reply as declined, `high` as accepted. Null when nothing was answered.
+*/
+function acceptanceRange(t) {
+	const replied = t.accepted + t.declined + t.unclear;
+	if (replied === 0) return null;
+	const percent = (n) => Math.round(100 * n / replied);
+	return {
+		low: percent(t.accepted),
+		high: percent(t.accepted + t.unclear)
+	};
+}
+
 // src/core/sampling.ts
 /**
 * Deterministic number in [0, 1) derived from the inputs, so replaying a decision
@@ -343,9 +427,9 @@ function planSteps(policy, level, auditLevel, sampleKey) {
 	return steps;
 }
 const isOpen$1 = (s) => s.state === "planned" || s.state === "triggered";
-const isDead = (s) => s.state === "unavailable" || s.state === "failed";
+const isDead$1 = (s) => s.state === "unavailable" || s.state === "failed";
 function escalates(s, min) {
-	if (isDead(s)) return true;
+	if (isDead$1(s)) return true;
 	if (s.state !== "completed") return false;
 	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
 	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
@@ -384,8 +468,8 @@ function advance(steps, strategy) {
 		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
 		const fb = next[fallbackIdx];
 		if (fb && fb.state === "planned") {
-			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen$1) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
-			else if (!required.some(isOpen$1) && !required.some(isDead)) fb.state = "skipped";
+			if (strategy.type === "review" ? required.some(isDead$1) && !required.some(isOpen$1) : lastLive !== void 0 && isDead$1(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
+			else if (!required.some(isOpen$1) && !required.some(isDead$1)) fb.state = "skipped";
 		}
 	}
 	const started = [];
@@ -444,7 +528,7 @@ function evaluateGate(input) {
 			reasons.push("waiting for required reviewers");
 		} else {
 			const live = required.filter((s) => s.state !== "skipped");
-			const dead = strategy.type === "review" ? live.filter(isDead) : live.slice(-1).filter(isDead);
+			const dead = strategy.type === "review" ? live.filter(isDead$1) : live.slice(-1).filter(isDead$1);
 			if (dead.length > 0) {
 				const names = dead.map((d) => d.reviewer).join(", ");
 				if (!fb) {
@@ -509,7 +593,7 @@ function evaluateGate(input) {
 /** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
 const BLOCK_ON_MARKER = "(block_on ";
 /**
-* The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
+* The holds findings put on the gate (`block_on`); empty when there are none. Only completed
 * primary, cascade, fallback and sample steps count, and audit steps never block; a step
 * that ended unavailable after it had verified findings counts for those. A step blocks
 * when it reported a severity at or above the threshold, or (with `change_requests`) when
@@ -517,25 +601,37 @@ const BLOCK_ON_MARKER = "(block_on ";
 * CodeRabbit, whose output is not parsed for severity) and did not request changes never
 * blocks, however many findings it has.
 */
+function blockingHolds(strategy, steps) {
+	if (strategy.type === "skip" || !strategy.block_on) return [];
+	const min = strategy.block_on.min_severity;
+	const counted = steps.filter((s) => s.role !== "audit" && (s.state === "completed" || s.state === "unavailable" && s.maxSeverity !== void 0));
+	const holds = [];
+	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
+	if (hits.length > 0) {
+		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
+		holds.push({
+			reviewers: hits.map((s) => s.reviewer),
+			severity: worst
+		});
+	}
+	if (strategy.block_on.change_requests) {
+		const requested = counted.filter((s) => s.changesRequested);
+		if (requested.length > 0) holds.push({
+			reviewers: requested.map((s) => s.reviewer),
+			severity: null
+		});
+	}
+	return holds;
+}
+/** The reason the gate is blocked by findings (see `blockingHolds`), or undefined. */
 function blockingFinding(strategy, steps, atMerge = false) {
 	if (strategy.type === "skip" || !strategy.block_on) return void 0;
 	const min = strategy.block_on.min_severity;
 	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
-	const counted = steps.filter((s) => s.role !== "audit" && (s.state === "completed" || s.state === "unavailable" && s.maxSeverity !== void 0));
-	const reasons = [];
-	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
-	if (hits.length > 0) {
-		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
-		const names = hits.map((s) => s.reviewer).join(", ");
-		reasons.push(`${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); ${who}`);
-	}
-	if (strategy.block_on.change_requests) {
-		const requested = counted.filter((s) => s.changesRequested);
-		if (requested.length > 0) {
-			const names = requested.map((s) => s.reviewer).join(", ");
-			reasons.push(`${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`);
-		}
-	}
+	const reasons = blockingHolds(strategy, steps).map(({ reviewers, severity }) => {
+		const names = reviewers.join(", ");
+		return severity ? `${names} reported a ${severity} finding ${BLOCK_ON_MARKER}${min}); ${who}` : `${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`;
+	});
 	return reasons.length > 0 ? reasons.join("; ") : void 0;
 }
 /** Present in the reason that `unreviewedHead` produces. */
@@ -548,7 +644,7 @@ const UNREVIEWED_HEAD_MARKER = "(required review unavailable)";
 function unreviewedHead(strategy, steps, atMerge = false) {
 	if (strategy.type === "skip") return void 0;
 	const counted = steps.filter((s) => s.role !== "audit");
-	const dead = counted.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead(s));
+	const dead = counted.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead$1(s));
 	if (dead.length === 0 || counted.some(isOpen$1)) return void 0;
 	const done = counted.filter((s) => s.state === "completed");
 	const carried = done.filter((s) => s.reviewedHead !== void 0 || s.approvalOnly);
@@ -625,6 +721,7 @@ const zeroTally = () => ({
 });
 const zeroSeverities = () => Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
 const zeroTallies = () => Object.fromEntries(LEVELS.map((l) => [l, zeroTally()]));
+const zeroReplies = () => Object.fromEntries(LEVELS.map((l) => [l, zeroReplyTally()]));
 const zeroRunUsage = () => ({
 	...zeroUsage(),
 	runs: 0
@@ -680,6 +777,7 @@ function buildQuality(records) {
 				mergedAfterApproval: 0,
 				candidatesByLevel: zeroLevels$1(),
 				feedbackByLevel: zeroTallies(),
+				repliesByLevel: zeroReplies(),
 				usage: zeroRunUsage(),
 				usageByLevel: zeroUsageLevels()
 			};
@@ -713,10 +811,13 @@ function buildQuality(records) {
 			if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
 		}
 		for (const f of feedback ?? []) {
-			const t = ensure(f.reviewer).feedbackByLevel[f.level ?? ran.get(f.reviewer) ?? d.strategyLevel];
+			const q = ensure(f.reviewer);
+			const level = f.level ?? ran.get(f.reviewer) ?? d.strategyLevel;
+			const t = q.feedbackByLevel[level];
 			t.posted++;
 			t[labelOf(f)]++;
 			if (actedOn(f)) t.actedOn++;
+			if (f.reply) addReply(q.repliesByLevel[level], f.reply);
 		}
 		if (candidate) for (const [name, level] of ran) ensure(name).candidatesByLevel[level]++;
 		for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
@@ -785,6 +886,7 @@ function renderQuality(q) {
 	}
 	out.push("");
 	out.push(...renderPrecision(q));
+	out.push(...renderAcceptance(q));
 	out.push(`Reviewer agreement (same PR and head, both completed; flagged = a ${FLAG_SEVERITY}+ finding, or any finding from a reviewer that cannot report severity):`);
 	if (q.pairs.length === 0) out.push("  no PR head has two completed reviewers");
 	for (const p of q.pairs) out.push(`  ${p.a} / ${p.b}: ${p.compared} compared, both flagged ${p.counts.both_flagged}, both clean ${p.counts.both_clean}, disagree ${p.counts.disagree}, other ${p.counts.other}`);
@@ -808,6 +910,24 @@ function renderPrecision(q) {
 	}
 	if (out.length > 0) out.push("  Convention: 👍 on a finding = useful, 👎 = wrong or noise (the PR author's or a collaborator's; bots ignored; equal votes count as unlabelled). Precision = useful / (useful + wrong). Acted on = thread resolved or the commented line changed in a later commit. Only inline comments are read; findings in a review body cannot be labelled.", "");
 	return out;
+}
+/** Per reviewer and level: what the replies say became of the findings. */
+function renderAcceptance(q) {
+	const out = [];
+	for (const r of q.reviewers) for (const l of LEVELS) {
+		const t = r.repliesByLevel[l];
+		if (t.read === 0) continue;
+		const range = acceptanceRange(t);
+		const rate = !range ? "–" : range.low === range.high ? `${range.low}%` : `${range.low}–${range.high}%`;
+		out.push(`  ${r.name} ${l}: replied ${t.accepted + t.declined + t.unclear} of ${t.read}, accepted ${t.accepted} (commit confirmed ${t.commitConfirmed}), declined ${t.declined}, unclear ${t.unclear}, acceptance ${rate}`);
+	}
+	if (out.length === 0) return [];
+	return [
+		"Finding acceptance (inline findings, from the replies to them):",
+		...out,
+		"  Acceptance is not precision: a reply says what was done about a finding, not whether it was right, and AI agents write many of them. Replies of the PR author and collaborators are matched against fixed phrases (bots ignored); a range counts the unclear ones as declined, then as accepted. Commit confirmed = the reply names a commit of the pull request that changed the file after the finding.",
+		""
+	];
 }
 const fmt = (n) => String(Math.round(n));
 function usageLine(label, u) {
@@ -5455,6 +5575,13 @@ async function writeGate(gh, repo, run, status, log = () => {}) {
 	return id;
 }
 
+// src/core/markdown.ts
+/**
+* A policy name or a login as inline code. It cannot break out of the code span, and it never
+* leaves a raw `@name` in the body: bots read raw comments and could act on a mention.
+*/
+const code = (s) => `\`${s.replace(/`/g, "'").replace(/@/g, "@​")}\``;
+
 // src/engine/approval-guidance.ts
 /** Marks the one comment per pull request that says how to approve. */
 const APPROVAL_GUIDANCE_MARKER = "<!-- review-orchestrator:approval-needed -->";
@@ -5467,14 +5594,15 @@ function waitsForMaintainer$1(d) {
 	const g = d.gate;
 	return d.mode === "enforce" && g.humanRequired && !g.humanApproved && !g.humanAtMerge;
 }
-/** Names come from the policy, but keep them from breaking out of the inline code span. */
-const code = (s) => `\`${s.replace(/`/g, "'")}\``;
 /** Logins must not notify anyone from this comment. */
 const mention = (login) => `@​${login}`;
 /** Why a maintainer is needed, from the decision and the policy only (no model text). */
 function whyNeeded(d, policy) {
 	const src = maintainerSources(policy, d);
-	const parts = [];
+	const parts = blockingHolds(strategyFor(policy, d.strategyLevel), d.steps).map((h) => {
+		const names = [...new Set(h.reviewers)].map(code).join(", ");
+		return h.severity ? `${names} reported a finding of ${h.severity} severity` : `${names} requested changes`;
+	});
 	if (src.rules.length > 0) {
 		const one = src.rules.length === 1;
 		parts.push(`${one ? "rule" : "rules"} ${src.rules.map(code).join(", ")} require${one ? "s" : ""} a maintainer`);
@@ -5743,7 +5871,7 @@ const LABELLERS = /* @__PURE__ */ new Set([
 /**
 * Feedback on the inline comments the self reviewers posted on one pull request. Read-only.
 * Reviews are found by the self-review marker in their body, so superseded reviews (whose
-* comments are minimized but still carry reactions) are included. Review bodies are not
+* comments are minimized but still carry reactions and replies) are included. Review bodies are not
 * read: GitHub has no REST reactions endpoint for them.
 *
 * `permissions` caches collaborator lookups across pull requests.
@@ -5768,6 +5896,7 @@ async function collectFeedback(gh, repo, number, authorLogin, permissions = /* @
 		}
 		return ok;
 	};
+	const replyOutcome = await replyReader(gh, repo, number, counts);
 	const levels = /* @__PURE__ */ new Map();
 	const levelAt = async (commitId, reviewer) => {
 		if (!commitId) return void 0;
@@ -5807,11 +5936,49 @@ async function collectFeedback(gh, repo, number, authorLogin, permissions = /* @
 				wrong,
 				resolved: t?.isResolved ?? false,
 				outdated: t?.isOutdated ?? false,
-				...level ? { level } : {}
+				...level ? { level } : {},
+				reply: await replyOutcome(c.id)
 			});
 		}
 	}
 	return out;
+}
+/**
+* Reads what the replies to a finding say became of it. Replies count under the same rule as
+* reactions: the PR author or a collaborator, never a bot. A commit is looked up only when a
+* reply names one that the pull request has, so reply text never picks what is requested.
+*/
+async function replyReader(gh, repo, number, counts) {
+	const comments = /* @__PURE__ */ new Map();
+	const replies = /* @__PURE__ */ new Map();
+	for (const c of await gh.listPullReviewComments(repo, number)) {
+		comments.set(c.id, c);
+		if (c.inReplyToId === void 0) continue;
+		replies.set(c.inReplyToId, [...replies.get(c.inReplyToId) ?? [], c]);
+	}
+	let shas;
+	const changes = /* @__PURE__ */ new Map();
+	const confirmed = async (finding, body) => {
+		for (const named of commitsNamed(body)) {
+			shas ??= (await gh.listCommits(repo, number)).commits.map((c) => c.sha);
+			const sha = shas.find((s) => s.startsWith(named));
+			if (!sha) continue;
+			const change = changes.get(sha) ?? await gh.getCommitChange(repo, sha);
+			changes.set(sha, change);
+			if (Date.parse(change.committedAt) > Date.parse(finding.createdAt) && change.paths.includes(finding.path)) return true;
+		}
+		return false;
+	};
+	return async (commentId) => {
+		const bodies = [];
+		for (const r of (replies.get(commentId) ?? []).toSorted((a, b) => a.id - b.id)) if (!isBot(r.userLogin, r.userType) && await counts(r.userLogin)) bodies.push(r.body);
+		const { label, body } = decidingReply(bodies);
+		const finding = comments.get(commentId);
+		return {
+			label,
+			commitConfirmed: label === "accepted" && body !== void 0 && finding !== void 0 ? await confirmed(finding, body) : false
+		};
+	};
 }
 
 // node_modules/@anthropic-ai/sdk/internal/tslib.mjs
@@ -78249,7 +78416,7 @@ var CodeRabbitReviewer = class {
 		const approval = await this.maintainerApproval(run);
 		return this.resultOf(run, await this.latestReview(run, step), approval);
 	}
-	async trigger(run, step) {
+	async trigger(run, step, why) {
 		const { gh, repo, ctx } = run;
 		const now = run.now().toISOString();
 		if (run.dryRun) return {
@@ -78289,7 +78456,11 @@ var CodeRabbitReviewer = class {
 			};
 		}
 		const marker = this.marker(ctx.headSha);
-		const claimBody = `Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
+		const claimBody = [
+			`Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.`,
+			...why ? [`Why: ${why}`] : [],
+			marker
+		].join("\n\n");
 		const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
 		if (!(await this.markerComments(run)).slice(0, this.config.budget.max_per_head).map((c) => c.id).includes(claimId)) {
 			try {
@@ -86578,6 +86749,38 @@ function gateHeadline(i) {
 	return i.gate.conclusion === "neutral" ? `Not enforced (shadow mode): ${line}` : line;
 }
 
+// src/core/request-reason.ts
+const names = (steps) => [...new Set(steps.map((s) => s.reviewer))].map(code).join(", ");
+const isDead = (s) => s.state === "unavailable" || s.state === "failed";
+/** What the step before a cascade step did that moved the chain on (see `advance`). */
+function escalatedBy(prev) {
+	if (isDead(prev)) return `${names([prev])} could not complete its review`;
+	if (prev.maxSeverity) return `${names([prev])} reported a finding of ${prev.maxSeverity} severity`;
+	return `${names([prev])} reported findings`;
+}
+/**
+* Why the plan starts this step now, as one sentence for the pull request. Built from the
+* policy's names, levels and step states only, never from model output.
+*/
+function requestReason(d, steps, index) {
+	const step = steps[index];
+	const level = d.strategyLevel;
+	switch (step.role) {
+		case "primary": return `the ${level} strategy includes this review.`;
+		case "sample": return `picked for a sampled second review${d.sampled ? ` (${Math.round(d.sampled.rate * 1e3) / 10}% of ${level} pull requests)` : ""}, whatever the other reviews find.`;
+		case "cascade": {
+			const prev = steps.slice(0, index).findLast((s) => (s.role === "primary" || s.role === "cascade") && s.state !== "skipped");
+			const next = `the ${level} strategy asks this reviewer next`;
+			return prev ? `${escalatedBy(prev)}, so ${next}.` : `${next}.`;
+		}
+		case "fallback": {
+			const dead = steps.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead(s));
+			return dead.length > 0 ? `${names(dead)} could not complete the review, so this reviewer stands in.` : `this reviewer stands in for the ${level} review.`;
+		}
+		case "audit": return `the review level was lowered to ${level}; this audit checks what that would miss.`;
+	}
+}
+
 // src/engine/progress.ts
 const MAX_ROUNDS = 10;
 /** Note on a step a run without credentials left for one with them. */
@@ -86653,7 +86856,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 			try {
 				const { note, ...rest } = s;
 				const base = note === "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)" ? rest : s;
-				const update = await adapter.trigger(run, base);
+				const update = await adapter.trigger(run, base, requestReason(decision, steps, i));
 				steps[i] = {
 					...base,
 					...update
@@ -89757,6 +89960,15 @@ const MAX_SUMMARY = 65e3;
 function isNotFound(e) {
 	return typeof e === "object" && e !== null && e.status === 404;
 }
+/**
+* An actor's login as the REST API gives it. GraphQL leaves the "[bot]" suffix off a bot's
+* login, so the type decides: a user who has a bot's bare name never becomes that bot.
+*/
+function restLogin(actor) {
+	if (!actor) return "ghost";
+	const { __typename: type, login } = actor;
+	return type === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
+}
 var OctokitPort = class {
 	octokit;
 	constructor(token, baseUrl) {
@@ -89919,7 +90131,7 @@ var OctokitPort = class {
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   id isResolved isOutdated path line originalLine
-                  comments(first: 30) { nodes { databaseId id body createdAt author { login } } }
+                  comments(first: 30) { nodes { databaseId id body createdAt author { __typename login } } }
                 }
               }
             }
@@ -89946,7 +90158,7 @@ var OctokitPort = class {
 				comments: t.comments.nodes.flatMap((c) => c.databaseId === null ? [] : [{
 					id: c.databaseId,
 					nodeId: c.id,
-					userLogin: c.author?.login ?? "ghost",
+					userLogin: restLogin(c.author),
 					body: c.body,
 					createdAt: c.createdAt
 				}])
@@ -89993,6 +90205,21 @@ var OctokitPort = class {
 			userLogin: x.user?.login ?? "ghost",
 			userType: x.user?.type ?? "User",
 			content: x.content
+		}));
+	}
+	async listPullReviewComments(r, number) {
+		return (await this.octokit.paginate(this.octokit.pulls.listReviewComments, {
+			...r,
+			pull_number: number,
+			per_page: 100
+		})).map((c) => ({
+			id: c.id,
+			...c.in_reply_to_id ? { inReplyToId: c.in_reply_to_id } : {},
+			userLogin: c.user?.login ?? "ghost",
+			userType: c.user?.type ?? "User",
+			path: c.path,
+			body: c.body,
+			createdAt: c.created_at
 		}));
 	}
 	async listReviewThreadStates(r, number) {
@@ -90138,6 +90365,16 @@ var OctokitPort = class {
 		return {
 			commits,
 			truncated: commits.length >= MAX_COMMITS
+		};
+	}
+	async getCommitChange(r, sha) {
+		const { data } = await this.octokit.repos.getCommit({
+			...r,
+			ref: sha
+		});
+		return {
+			committedAt: data.commit.committer?.date ?? "",
+			paths: (data.files ?? []).flatMap((f) => f.previous_filename ? [f.filename, f.previous_filename] : [f.filename])
 		};
 	}
 	async listEarlierHeads(r, number, limit) {

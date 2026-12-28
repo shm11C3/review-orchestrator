@@ -131,6 +131,7 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
         severityUnknown: true,
         changesRequested: false,
         reviewedHead,
+        approvalOnly: review ? undefined : true,
         ...(review ? { findingsCount: onHead ? await count() : undefined } : {}),
         note: `approved by @${approval.by} with \`@coderabbitai approve\`; not requested again for this pull request`,
       };
@@ -140,6 +141,7 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
       completedAt: review?.submittedAt ?? run.now().toISOString(),
       severityUnknown: true,
       reviewedHead,
+      approvalOnly: undefined,
       findingsCount: await count(),
       ...(review?.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}),
     };

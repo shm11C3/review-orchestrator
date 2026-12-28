@@ -23,3 +23,4 @@
 | [0017](0017-verified-findings-with-repository-tools.md)           | 再現率より精度を優先し、根拠のある指摘だけを、リポジトリを調べたうえで出す             |
 | [0018](0018-bot-carries-maintainer-approval-of-policy-changes.md) | メンテナが承認したポリシーの変更は、設定すればボットも承認する                         |
 | [0019](0019-coderabbit-requested-once-per-pull-request.md)        | CodeRabbitへの依頼は、PRごとに一度レビューされるまでにする                             |
+| [0021](0021-unreadable-code-is-not-a-review.md)                   | コードを読めなかったレビューの承認は数えず、headのコードは一括で取得する               |

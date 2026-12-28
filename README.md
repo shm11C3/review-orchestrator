@@ -224,7 +224,12 @@ also read the repository read-only at the PR head (`list_files`, `read_file`, `s
 claiming something is missing outside the diff, within 20 tool calls and 200 KB per review
 (`tools: { repository: false }` turns it off, `tools: { max_calls: N }` changes the budget; an
 `openai-compatible` reviewer has no tool loop and ignores `tools`). Paths matching
-`model_input.exclude` are invisible to the tools. On a re-review the reviewer is given its
+`model_input.exclude` are invisible to the tools. `search` covers every file up to 1 MB: the head
+is downloaded once as an archive and read in memory, never unpacked or run. When GitHub does not
+return code the reviewer asked for (for example at the API rate limit), its approval does not
+count: the step is unavailable and the next reviewer or the fallback takes over. If that only
+has a CodeRabbit review of an earlier commit, the gate waits for a maintainer
+([ADR 0021](docs/adr/0021-unreadable-code-is-not-a-review.md)). On a re-review the reviewer is given its
 earlier findings and the author's replies (fenced as untrusted): an answered or resolved
 finding is not repeated without new evidence, severity does not rise without it, and a finding
 still open on the same line is posted as a reply in its thread. See

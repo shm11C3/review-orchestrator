@@ -23,6 +23,8 @@ import type {
 const MAX_FILES = 3000;
 /** Commits read for `listCommits`; more than this is reported as truncated. */
 const MAX_COMMITS = 100;
+/** Time to download a repository archive, body included. */
+const ARCHIVE_TIMEOUT_MS = 60_000;
 /** Check run summaries are limited to 65535 characters. */
 const MAX_SUMMARY = 65_000;
 
@@ -148,6 +150,19 @@ export class OctokitPort implements GitHubPort {
       });
     }
     return { entries, truncated: Boolean(data.truncated) };
+  }
+
+  async getArchive(r: RepoRef, commitSha: string): Promise<ReadableStream<Uint8Array>> {
+    const { data } = await this.octokit.repos.downloadTarballArchive({
+      ...r,
+      ref: commitSha,
+      // The body as a stream: the reader stops at its limits instead of buffering it whole.
+      request: {
+        parseSuccessResponseBody: false,
+        signal: AbortSignal.timeout(ARCHIVE_TIMEOUT_MS),
+      },
+    });
+    return data as ReadableStream<Uint8Array>;
   }
 
   async getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }> {

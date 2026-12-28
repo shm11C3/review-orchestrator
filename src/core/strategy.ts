@@ -341,7 +341,8 @@ export interface BlockingHold {
 
 /**
  * The holds findings put on the gate (`block_on`); empty when there are none. Only completed
- * primary, cascade, fallback and sample steps count, and audit steps never block. A step blocks
+ * primary, cascade, fallback and sample steps count, and audit steps never block; a step
+ * that ended unavailable after it had verified findings counts for those. A step blocks
  * when it reported a severity at or above the threshold, or (with `change_requests`) when
  * its review requested changes. A reviewer that cannot report severity (for example
  * CodeRabbit, whose output is not parsed for severity) and did not request changes never
@@ -350,7 +351,11 @@ export interface BlockingHold {
 export function blockingHolds(strategy: StrategyConfig, steps: ReviewStep[]): BlockingHold[] {
   if (strategy.type === "skip" || !strategy.block_on) return [];
   const min = strategy.block_on.min_severity;
-  const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
+  const counted = steps.filter(
+    (s) =>
+      s.role !== "audit" &&
+      (s.state === "completed" || (s.state === "unavailable" && s.maxSeverity !== undefined)),
+  );
   const holds: BlockingHold[] = [];
 
   const hits = counted.filter(
@@ -388,6 +393,31 @@ export function blockingFinding(
       : `${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`;
   });
   return reasons.length > 0 ? reasons.join("; ") : undefined;
+}
+
+/** Present in the reason that `unreviewedHead` produces. */
+export const UNREVIEWED_HEAD_MARKER = "(required review unavailable)";
+
+/**
+ * The reason the gate waits for a maintainer because nobody reviewed this head: a required
+ * reviewer is unavailable, and what stands in for it is a result carried from an earlier
+ * commit (ADR 0021). While the required reviewer works, a carried result is fine (ADR 0019).
+ */
+export function unreviewedHead(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  atMerge = false,
+): string | undefined {
+  if (strategy.type === "skip") return undefined;
+  const counted = steps.filter((s) => s.role !== "audit");
+  const dead = counted.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead(s));
+  if (dead.length === 0 || counted.some(isOpen)) return undefined;
+  const done = counted.filter((s) => s.state === "completed");
+  const carried = done.filter((s) => s.reviewedHead !== undefined || s.approvalOnly);
+  if (carried.length === 0 || carried.length < done.length) return undefined;
+  const names = [...new Set(carried.map((s) => s.reviewer))].join(", ");
+  const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+  return `${names} did not review this commit ${UNREVIEWED_HEAD_MARKER}, ${dead.map((s) => s.reviewer).join(", ")} could not; ${who}`;
 }
 
 function foundSomething(s: ReviewStep, min: Severity): boolean {

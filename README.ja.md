@@ -165,7 +165,11 @@ reviewers:
 `bedrock`）は、差分の外に「ない」と主張する前に、PRのheadをリポジトリから読み取り専用で調べられます
 （`list_files`、`read_file`、`search`。1回のレビューで呼び出し20回、200 KBまで）。`tools: { repository: false }`
 で止め、`tools: { max_calls: N }` で予算を変えます（`openai-compatible` にはツールのループがないので、`tools`
-は無視されます）。`model_input.exclude` に一致するパスは、ツールからは見えません。再レビューでは、前回の指摘と作者の返信を
+は無視されます）。`model_input.exclude` に一致するパスは、ツールからは見えません。
+`search` は、headのアーカイブを1回だけ取得してメモリ上で読み（展開も実行もしません）、1 MB以下の全ファイルを調べます。
+レビュアーが求めたコードをGitHubが返さなかったとき（APIの上限など）は、承認を数えません。ステップは unavailable になり、
+次のレビュアーか fallback に進みます。そこに古いコミットへのCodeRabbitのレビューしかなければ、ゲートはメンテナを待ちます
+（[ADR 0021](docs/adr/0021-unreadable-code-is-not-a-review.md)）。再レビューでは、前回の指摘と作者の返信を
 （信頼しないデータとして区切って）渡します。答えた・解決した指摘は新しい根拠なしには繰り返さず、根拠なしに
 重大度を上げず、同じ行でまだ開いている指摘は、そのスレッドに返信します。詳しくは
 [ADR 0017](docs/adr/0017-verified-findings-with-repository-tools.md) を参照してください。

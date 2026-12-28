@@ -154,13 +154,28 @@ export class RepositoryTools {
   /** Text the model has been shown, by path, for the evidence check. */
   readonly readTexts: ReadTexts = { get: (path) => this.read.get(path) ?? [] };
 
-  /** For the step note. */
+  /** Calls and bytes of passes that `startNextPass` closed. */
+  private earlier = { calls: 0, bytes: 0, exhausted: false };
+
+  /** For the step note: every pass of the review together. */
   usage(): { calls: number; bytes: number; exhausted: boolean } {
     return {
-      calls: Math.min(this.calls, this.maxCalls),
-      bytes: this.bytes,
-      exhausted: this.exhausted,
+      calls: this.earlier.calls + this.calls,
+      bytes: this.earlier.bytes + this.bytes,
+      exhausted: this.earlier.exhausted || this.exhausted,
     };
+  }
+
+  /**
+   * A fresh budget for the next pass of the same review. Files already fetched stay cached,
+   * and text already shown stays valid evidence. A failed read stays failed too: the
+   * verdict rests on both passes (ADR 0021).
+   */
+  startNextPass(): void {
+    this.earlier = this.usage();
+    this.calls = 0;
+    this.bytes = 0;
+    this.exhausted = false;
   }
 
   /** Whether something the model asked for could not be read, and still has not been. */

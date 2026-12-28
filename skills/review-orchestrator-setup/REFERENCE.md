@@ -91,3 +91,6 @@ the model's judgment only; it never makes a downgrade apply.
 
 An LLM reviewer takes the same `prompt.instructions` / `prompt.instructions_path` and
 `context.full_files: true` (changed files after the change, within `max_patch_chars`).
+`context.guidelines: {}` also sends the `AGENTS.md` files that apply to the changed files (and
+other rule files listed under `files`), and `passes: two_stage` lists suspected problems before
+verifying them, at about twice the cost. Both are off by default.

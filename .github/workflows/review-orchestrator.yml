@@ -1,0 +1,47 @@
+# review-orchestrator reviewing its own pull requests. The policy is .review-policy.yaml.
+#
+# Pinned to a commit already on main, never `./`: pull_request_review runs from the pull
+# request's merge ref, so a local reference would run the pull request's own action code
+# with a token that can write the gate. Move the pin after a release or a fix it needs.
+#
+# Claude credentials come from GitHub OIDC (docs/anthropic-oidc.md). Create the environment
+# `review-orchestrator` before the first run: naming a missing one creates it unrestricted.
+name: review-orchestrator
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  pull_request_review:
+    types: [submitted, dismissed]
+  issue_comment:
+    types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pull request to re-evaluate (not needed with check-claude-auth)
+        required: false
+      check-claude-auth:
+        description: Verify the Claude credential and log the OIDC claims, instead of handling a pull request
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  review:
+    # This repository is public: a pull request from a fork must not spend the review budget.
+    # A maintainer can still review one with workflow_dispatch and its number.
+    if: >-
+      github.event_name != 'pull_request_target'
+      || github.event.pull_request.head.repo.full_name == github.repository
+    uses: shm11C3/review-orchestrator/.github/workflows/review.yml@150274c2cb629cd724205636d9be7db2e9a0027b # main after v0.13.1
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      issues: write
+      statuses: write
+      id-token: write
+    with:
+      environment: review-orchestrator
+      check-claude-auth: ${{ inputs.check-claude-auth || false }}

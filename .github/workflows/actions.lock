@@ -11,6 +11,7 @@ workflows:
         - 'github/codeql-action@v4.39.6'
     '.github/workflows/release.yml': []
     '.github/workflows/reusable-smoke.yml': []
+    '.github/workflows/review-orchestrator.yml': []
     '.github/workflows/review.yml':
         - 'actions/checkout@v7.0.1'
         - 'aws-actions/configure-aws-credentials@v6.3.1'

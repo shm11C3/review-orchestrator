@@ -10,6 +10,7 @@ import { collectFeedback } from "../../engine/feedback.js";
 import { handlePullRequest } from "../../engine/handle.js";
 import { CHECK_NAME } from "../../engine/publish.js";
 import { parseCases } from "../../eval/cases.js";
+import { CloneSource } from "../../eval/clone.js";
 import { renderEvaluation } from "../../eval/report.js";
 import { runEvaluation } from "../../eval/run.js";
 import { OctokitPort } from "../../github/octokit.js";
@@ -17,6 +18,7 @@ import type { RepoRef } from "../../github/port.js";
 import { createLlmClient } from "../../llm/index.js";
 import { loadPolicy, referencedEnv } from "../../policy/load.js";
 import { applySetup, buildRuleSpec, renderPlan, type SetupInput } from "../../setup/claude-oidc.js";
+import { defaultOidcDeps, provideAnthropicIdentityToken } from "../action/anthropic-oidc.js";
 import {
   AnthropicSdkAdminPort,
   anthropicAdminClient,
@@ -79,11 +81,11 @@ Commands:
       Read the decisions the action recorded in review-gate check runs.
   report   --in <file.jsonl> [--policy <file>] [--external <reviewer,...>]
       Summarise decisions: levels, downgrade classes and promotion recommendations.
-  eval-review --cases <file.jsonl> --policy <file> --reviewer <name>... [--judge <name>]
-           [--runs <n>] [--concurrency <n>] [--limit <n>] [--out <file.jsonl>]
+  eval-review --cases <file.jsonl> --clone <dir> --policy <file> --reviewer <name>...
+           [--judge <name>] [--runs <n>] [--concurrency <n>] [--limit <n>] [--out <file.jsonl>]
       Review past commits again with each named LLM reviewer and compare how many known
-      problems each reports, and what else it reports. Writes nothing to GitHub, but calls the
-      model: cases x reviewers x runs (default 1) reviews, plus the judge (default: the first
+      problems each reports, and what else it reports. Reads the commits from a clone of the
+      cases' repository (fetching those it lacks) and never uses the GitHub API. Calls the model: cases x reviewers x runs (default 1) reviews, plus the judge (default: the first
       reviewer's model). See eval/README.md.
 
 Without --policy, the policy is read from each PR's base commit.
@@ -335,6 +337,7 @@ async function main(argv: string[]): Promise<void> {
       cases: { type: "string" },
       reviewer: { type: "string", multiple: true },
       judge: { type: "string" },
+      clone: { type: "string" },
       runs: { type: "string" },
       concurrency: { type: "string" },
       dir: { type: "string" },
@@ -547,8 +550,8 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "eval-review": {
-      if (!values.cases || !policyText || !values.reviewer?.length) {
-        throw new Error("--cases, --policy and --reviewer are required");
+      if (!values.cases || !values.clone || !policyText || !values.reviewer?.length) {
+        throw new Error("--cases, --clone, --policy and --reviewer are required");
       }
       const { policy } = loadPolicy(policyText, process.env);
       const instructions: Record<string, string> = {};
@@ -573,19 +576,29 @@ async function main(argv: string[]): Promise<void> {
         throw new Error(`${judgeName} is not an LLM reviewer of this policy`);
       }
       const cases = parseCases(readFileSync(values.cases, "utf8"));
+      if (new Set(cases.map((c) => c.repo)).size > 1) {
+        throw new Error("the cases must all be from the repository of --clone");
+      }
       const out = values.out;
       if (out) writeFileSync(out, "");
+      // In GitHub Actions the run can sign in to Claude with OIDC, as the Action does. Standard
+      // output is the report, so the runner's masking command goes to standard error.
+      const identity = await provideAnthropicIdentityToken(process.env, {
+        ...defaultOidcDeps,
+        setSecret: (value) => console.error(`::add-mask::${value}`),
+        warning: log,
+      });
       const records = await runEvaluation({
         cases: cases.slice(0, intArg(values.limit, cases.length)),
         reviewers,
         judge: createLlmClient(judgeConfig, process.env),
         policy,
-        source: new OctokitPort(token()),
+        source: new CloneSource(values.clone),
         runs: intArg(values.runs, 1),
         concurrency: intArg(values.concurrency, 2),
         log,
         ...(out ? { onRecord: (r) => appendFileSync(out, `${JSON.stringify(r)}\n`) } : {}),
-      });
+      }).finally(() => identity.stop());
       console.log(renderEvaluation(records));
       if (records.every((r) => r.error !== undefined)) process.exitCode = 1;
       return;

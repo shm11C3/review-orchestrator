@@ -8,7 +8,7 @@ import type { Policy } from "../policy/schema.js";
 import { fence } from "../triage/index.js";
 import type { EvalCase, ExpectedProblem } from "./cases.js";
 
-/** What an evaluation reads from GitHub. Nothing here can write. */
+/** What an evaluation reads of the repository. Nothing here can write. */
 export interface EvalSource extends Pick<GitHubPort, "getTree" | "getBlobText"> {
   compareFiles(
     r: RepoRef,

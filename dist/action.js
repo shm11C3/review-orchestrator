@@ -107125,20 +107125,6 @@ const MAX_SUMMARY = 65e3;
 function isNotFound(e) {
 	return typeof e === "object" && e !== null && e.status === 404;
 }
-const MAX_COMPARED_FILES = 300;
-/** A file as GitHub lists it for a pull request or a comparison. */
-function toChangedFile(f) {
-	return {
-		path: f.filename,
-		...f.previous_filename ? { previousPath: f.previous_filename } : {},
-		status: f.status,
-		additions: f.additions,
-		deletions: f.deletions,
-		changes: f.changes,
-		...f.patch !== void 0 ? { patch: f.patch } : {},
-		...f.sha ? { blobSha: f.sha } : {}
-	};
-}
 var OctokitPort = class {
 	octokit;
 	constructor(token, baseUrl) {
@@ -107177,25 +107163,19 @@ var OctokitPort = class {
 			...r,
 			pull_number: number,
 			per_page: 100
-		})).map(toChangedFile);
+		})).map((f) => ({
+			path: f.filename,
+			...f.previous_filename ? { previousPath: f.previous_filename } : {},
+			status: f.status,
+			additions: f.additions,
+			deletions: f.deletions,
+			changes: f.changes,
+			...f.patch !== void 0 ? { patch: f.patch } : {},
+			...f.sha ? { blobSha: f.sha } : {}
+		}));
 		return {
 			files,
 			truncated: files.length >= MAX_FILES
-		};
-	}
-	/**
-	* Files changed from the merge base of two commits, as a pull request shows them. Used by
-	* `eval-review` to see a pull request at a past commit. GitHub returns at most 300 files.
-	*/
-	async compareFiles(r, base, head) {
-		const { data } = await this.octokit.repos.compareCommitsWithBasehead({
-			...r,
-			basehead: `${base}...${head}`
-		});
-		const files = (data.files ?? []).map(toChangedFile);
-		return {
-			files,
-			truncated: files.length >= MAX_COMPARED_FILES
 		};
 	}
 	async getBlobText(r, sha) {
@@ -107681,7 +107661,7 @@ function removeTokenFile(path) {
 		force: true
 	});
 }
-const defaultDeps$1 = {
+const defaultOidcDeps = {
 	getIDToken: (audience) => getIDToken(audience),
 	setSecret: (value) => setSecret(value),
 	warning: (message) => warning$1(message),
@@ -107730,7 +107710,7 @@ function readIdentityToken(env) {
 * `anthropic` reviewers then report themselves unavailable and the policy's fallback applies.
 * Call `stop()` on the result when the run ends.
 */
-async function provideAnthropicIdentityToken(env, deps = defaultDeps$1) {
+async function provideAnthropicIdentityToken(env, deps = defaultOidcDeps) {
 	if (!env.ANTHROPIC_FEDERATION_RULE_ID) return NOOP;
 	if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_IDENTITY_TOKEN || env.ANTHROPIC_IDENTITY_TOKEN_FILE) return NOOP;
 	let path = null;

@@ -9,13 +9,19 @@ reports, and what else it reports. It never writes to GitHub.
 - `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `two-stage` and `both`.
 
 ```bash
-export ANTHROPIC_API_KEY=... GITHUB_TOKEN=... # the GitHub token only reads
-npm run cli -- eval-review --cases eval/hardware-visualizer.jsonl --policy eval/policy.yaml \
+export ANTHROPIC_API_KEY=...
+git clone https://github.com/shm11C3/HardwareVisualizer /tmp/hwv
+npm run cli -- eval-review --cases eval/hardware-visualizer.jsonl --clone /tmp/hwv \
+  --policy eval/policy.yaml \
   --reviewer baseline --reviewer both --runs 3 --out eval-results.jsonl
 ```
 
 That makes 31 cases x 2 reviewers x 3 runs = 186 reviews, and a two-stage review makes about twice
 the calls. Start with `--limit 3 --runs 1` to see the cost.
+
+The commits are read from the clone, and those it lacks are fetched, so a run does not use up the
+GitHub API limit that `GITHUB_TOKEN` shares with the reviews of the same repository. In GitHub
+Actions the Claude OIDC variables work too, as they do for the Action (docs/anthropic-oidc.md).
 
 ## Reading the result
 

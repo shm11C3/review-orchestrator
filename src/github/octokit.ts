@@ -28,6 +28,21 @@ function isNotFound(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as { status?: number }).status === 404;
 }
 
+interface GraphqlActor {
+  __typename: string;
+  login: string;
+}
+
+/**
+ * An actor's login as the REST API gives it. GraphQL leaves the "[bot]" suffix off a bot's
+ * login, so the type decides: a user who has a bot's bare name never becomes that bot.
+ */
+function restLogin(actor: GraphqlActor | null): string {
+  if (!actor) return "ghost";
+  const { __typename: type, login } = actor;
+  return type === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
+}
+
 interface ThreadsResponse {
   errors?: { message: string }[];
   data?: {
@@ -199,7 +214,7 @@ export class OctokitPort implements GitHubPort {
                   id: string;
                   body: string;
                   createdAt: string;
-                  author: { login: string } | null;
+                  author: GraphqlActor | null;
                 }[];
               };
             }[];
@@ -219,7 +234,7 @@ export class OctokitPort implements GitHubPort {
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   id isResolved isOutdated path line originalLine
-                  comments(first: 30) { nodes { databaseId id body createdAt author { login } } }
+                  comments(first: 30) { nodes { databaseId id body createdAt author { __typename login } } }
                 }
               }
             }
@@ -249,7 +264,7 @@ export class OctokitPort implements GitHubPort {
                   {
                     id: c.databaseId,
                     nodeId: c.id,
-                    userLogin: c.author?.login ?? "ghost",
+                    userLogin: restLogin(c.author),
                     body: c.body,
                     createdAt: c.createdAt,
                   },

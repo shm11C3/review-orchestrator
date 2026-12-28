@@ -89532,6 +89532,15 @@ const MAX_SUMMARY = 65e3;
 function isNotFound(e) {
 	return typeof e === "object" && e !== null && e.status === 404;
 }
+/**
+* An actor's login as the REST API gives it. GraphQL leaves the "[bot]" suffix off a bot's
+* login, so the type decides: a user who has a bot's bare name never becomes that bot.
+*/
+function restLogin(actor) {
+	if (!actor) return "ghost";
+	const { __typename: type, login } = actor;
+	return type === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
+}
 var OctokitPort = class {
 	octokit;
 	constructor(token, baseUrl) {
@@ -89683,7 +89692,7 @@ var OctokitPort = class {
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   id isResolved isOutdated path line originalLine
-                  comments(first: 30) { nodes { databaseId id body createdAt author { login } } }
+                  comments(first: 30) { nodes { databaseId id body createdAt author { __typename login } } }
                 }
               }
             }
@@ -89710,7 +89719,7 @@ var OctokitPort = class {
 				comments: t.comments.nodes.flatMap((c) => c.databaseId === null ? [] : [{
 					id: c.databaseId,
 					nodeId: c.id,
-					userLogin: c.author?.login ?? "ghost",
+					userLogin: restLogin(c.author),
 					body: c.body,
 					createdAt: c.createdAt
 				}])

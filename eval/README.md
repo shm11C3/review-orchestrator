@@ -22,6 +22,8 @@ the calls. Start with `--limit 3 --runs 1` to see the cost.
 The commits are read from the clone, and those it lacks are fetched, so a run does not use up the
 GitHub API limit that `GITHUB_TOKEN` shares with the reviews of the same repository. In GitHub
 Actions the Claude OIDC variables work too, as they do for the Action (docs/anthropic-oidc.md).
+There, write the result with `--report`: standard output also carries the command that masks the
+OIDC token, so it must not be saved.
 
 ## Reading the result
 

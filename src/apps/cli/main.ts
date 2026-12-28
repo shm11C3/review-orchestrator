@@ -18,7 +18,7 @@ import type { RepoRef } from "../../github/port.js";
 import { createLlmClient } from "../../llm/index.js";
 import { loadPolicy, referencedEnv } from "../../policy/load.js";
 import { applySetup, buildRuleSpec, renderPlan, type SetupInput } from "../../setup/claude-oidc.js";
-import { defaultOidcDeps, provideAnthropicIdentityToken } from "../action/anthropic-oidc.js";
+import { provideAnthropicIdentityToken } from "../action/anthropic-oidc.js";
 import {
   AnthropicSdkAdminPort,
   anthropicAdminClient,
@@ -83,10 +83,11 @@ Commands:
       Summarise decisions: levels, downgrade classes and promotion recommendations.
   eval-review --cases <file.jsonl> --clone <dir> --policy <file> --reviewer <name>...
            [--judge <name>] [--runs <n>] [--concurrency <n>] [--limit <n>] [--out <file.jsonl>]
+           [--report <file.md>]
       Review past commits again with each named LLM reviewer and compare how many known
       problems each reports, and what else it reports. Reads the commits from a clone of the
       cases' repository (fetching those it lacks) and never uses the GitHub API. Calls the model: cases x reviewers x runs (default 1) reviews, plus the judge (default: the first
-      reviewer's model). See eval/README.md.
+      reviewer's model). --report appends the result to a file. See eval/README.md.
 
 Without --policy, the policy is read from each PR's base commit.
 The GitHub token is taken from GITHUB_TOKEN, or from \`gh auth token\`.`;
@@ -338,6 +339,7 @@ async function main(argv: string[]): Promise<void> {
       reviewer: { type: "string", multiple: true },
       judge: { type: "string" },
       clone: { type: "string" },
+      report: { type: "string" },
       runs: { type: "string" },
       concurrency: { type: "string" },
       dir: { type: "string" },
@@ -561,46 +563,48 @@ async function main(argv: string[]): Promise<void> {
         if (text === null) throw new Error(`${path} does not exist next to the policy`);
         if (text !== undefined) instructions[name] = text;
       }
-      const adapters = buildAdapters(policy, process.env, undefined, log, instructions);
-      const reviewers = new Map<string, SelfReviewer>();
-      for (const name of values.reviewer) {
-        const adapter = adapters.get(name);
-        if (!(adapter instanceof SelfReviewer)) {
-          throw new Error(`${name} is not a usable LLM reviewer of this policy`);
+      // In GitHub Actions the run can sign in to Claude with OIDC, as the Action does. The
+      // clients look for a credential when they are built, so this comes first.
+      const identity = await provideAnthropicIdentityToken(process.env);
+      try {
+        const adapters = buildAdapters(policy, process.env, undefined, log, instructions);
+        const reviewers = new Map<string, SelfReviewer>();
+        for (const name of values.reviewer) {
+          const adapter = adapters.get(name);
+          if (!(adapter instanceof SelfReviewer)) {
+            throw new Error(`${name} is not a usable LLM reviewer of this policy`);
+          }
+          reviewers.set(name, adapter);
         }
-        reviewers.set(name, adapter);
+        const judgeName = values.judge ?? values.reviewer[0] ?? "";
+        const judgeConfig = policy.reviewers[judgeName];
+        if (!judgeConfig || !("model" in judgeConfig)) {
+          throw new Error(`${judgeName} is not an LLM reviewer of this policy`);
+        }
+        const cases = parseCases(readFileSync(values.cases, "utf8"));
+        if (new Set(cases.map((c) => c.repo)).size > 1) {
+          throw new Error("the cases must all be from the repository of --clone");
+        }
+        const out = values.out;
+        if (out) writeFileSync(out, "");
+        const records = await runEvaluation({
+          cases: cases.slice(0, intArg(values.limit, cases.length)),
+          reviewers,
+          judge: createLlmClient(judgeConfig, process.env),
+          policy,
+          source: new CloneSource(values.clone),
+          runs: intArg(values.runs, 1),
+          concurrency: intArg(values.concurrency, 2),
+          log,
+          ...(out ? { onRecord: (r) => appendFileSync(out, `${JSON.stringify(r)}\n`) } : {}),
+        });
+        const report = renderEvaluation(records);
+        if (values.report) appendFileSync(values.report, `${report}\n`);
+        else console.log(report);
+        if (records.every((r) => r.error !== undefined)) process.exitCode = 1;
+      } finally {
+        identity.stop();
       }
-      const judgeName = values.judge ?? values.reviewer[0] ?? "";
-      const judgeConfig = policy.reviewers[judgeName];
-      if (!judgeConfig || !("model" in judgeConfig)) {
-        throw new Error(`${judgeName} is not an LLM reviewer of this policy`);
-      }
-      const cases = parseCases(readFileSync(values.cases, "utf8"));
-      if (new Set(cases.map((c) => c.repo)).size > 1) {
-        throw new Error("the cases must all be from the repository of --clone");
-      }
-      const out = values.out;
-      if (out) writeFileSync(out, "");
-      // In GitHub Actions the run can sign in to Claude with OIDC, as the Action does. Standard
-      // output is the report, so the runner's masking command goes to standard error.
-      const identity = await provideAnthropicIdentityToken(process.env, {
-        ...defaultOidcDeps,
-        setSecret: (value) => console.error(`::add-mask::${value}`),
-        warning: log,
-      });
-      const records = await runEvaluation({
-        cases: cases.slice(0, intArg(values.limit, cases.length)),
-        reviewers,
-        judge: createLlmClient(judgeConfig, process.env),
-        policy,
-        source: new CloneSource(values.clone),
-        runs: intArg(values.runs, 1),
-        concurrency: intArg(values.concurrency, 2),
-        log,
-        ...(out ? { onRecord: (r) => appendFileSync(out, `${JSON.stringify(r)}\n`) } : {}),
-      }).finally(() => identity.stop());
-      console.log(renderEvaluation(records));
-      if (records.every((r) => r.error !== undefined)) process.exitCode = 1;
       return;
     }
     default:

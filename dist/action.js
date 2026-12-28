@@ -107661,7 +107661,7 @@ function removeTokenFile(path) {
 		force: true
 	});
 }
-const defaultOidcDeps = {
+const defaultDeps$1 = {
 	getIDToken: (audience) => getIDToken(audience),
 	setSecret: (value) => setSecret(value),
 	warning: (message) => warning$1(message),
@@ -107710,7 +107710,7 @@ function readIdentityToken(env) {
 * `anthropic` reviewers then report themselves unavailable and the policy's fallback applies.
 * Call `stop()` on the result when the run ends.
 */
-async function provideAnthropicIdentityToken(env, deps = defaultOidcDeps) {
+async function provideAnthropicIdentityToken(env, deps = defaultDeps$1) {
 	if (!env.ANTHROPIC_FEDERATION_RULE_ID) return NOOP;
 	if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_IDENTITY_TOKEN || env.ANTHROPIC_IDENTITY_TOKEN_FILE) return NOOP;
 	let path = null;

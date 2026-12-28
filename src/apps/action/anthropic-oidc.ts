@@ -61,7 +61,7 @@ export function removeTokenFile(path: string): void {
   rmSync(dirname(path), { recursive: true, force: true });
 }
 
-export const defaultOidcDeps: OidcDeps = {
+const defaultDeps: OidcDeps = {
   getIDToken: (audience) => core.getIDToken(audience),
   setSecret: (value) => core.setSecret(value),
   warning: (message) => core.warning(message),
@@ -119,7 +119,7 @@ export function readIdentityToken(env: NodeJS.ProcessEnv): string | null {
  */
 export async function provideAnthropicIdentityToken(
   env: NodeJS.ProcessEnv,
-  deps: OidcDeps = defaultOidcDeps,
+  deps: OidcDeps = defaultDeps,
 ): Promise<TokenRefresher> {
   if (!env.ANTHROPIC_FEDERATION_RULE_ID) return NOOP;
   if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_IDENTITY_TOKEN || env.ANTHROPIC_IDENTITY_TOKEN_FILE) {

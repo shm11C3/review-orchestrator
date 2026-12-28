@@ -108678,7 +108678,7 @@ function removeTokenFile(path) {
 		force: true
 	});
 }
-const defaultOidcDeps = {
+const defaultDeps = {
 	getIDToken: (audience) => getIDToken(audience),
 	setSecret: (value) => setSecret(value),
 	warning: (message) => warning(message),
@@ -108717,7 +108717,7 @@ function refreshDelayMs(token, now) {
 * `anthropic` reviewers then report themselves unavailable and the policy's fallback applies.
 * Call `stop()` on the result when the run ends.
 */
-async function provideAnthropicIdentityToken(env, deps = defaultOidcDeps) {
+async function provideAnthropicIdentityToken(env, deps = defaultDeps) {
 	if (!env.ANTHROPIC_FEDERATION_RULE_ID) return NOOP;
 	if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_IDENTITY_TOKEN || env.ANTHROPIC_IDENTITY_TOKEN_FILE) return NOOP;
 	let path = null;
@@ -109354,10 +109354,11 @@ Commands:
       Summarise decisions: levels, downgrade classes and promotion recommendations.
   eval-review --cases <file.jsonl> --clone <dir> --policy <file> --reviewer <name>...
            [--judge <name>] [--runs <n>] [--concurrency <n>] [--limit <n>] [--out <file.jsonl>]
+           [--report <file.md>]
       Review past commits again with each named LLM reviewer and compare how many known
       problems each reports, and what else it reports. Reads the commits from a clone of the
       cases' repository (fetching those it lacks) and never uses the GitHub API. Calls the model: cases x reviewers x runs (default 1) reviews, plus the judge (default: the first
-      reviewer's model). See eval/README.md.
+      reviewer's model). --report appends the result to a file. See eval/README.md.
 
 Without --policy, the policy is read from each PR's base commit.
 The GitHub token is taken from GITHUB_TOKEN, or from \`gh auth token\`.`;
@@ -109543,6 +109544,7 @@ async function main(argv) {
 			},
 			judge: { type: "string" },
 			clone: { type: "string" },
+			report: { type: "string" },
 			runs: { type: "string" },
 			concurrency: { type: "string" },
 			dir: { type: "string" },
@@ -109753,38 +109755,40 @@ async function main(argv) {
 				if (text === null) throw new Error(`${path} does not exist next to the policy`);
 				if (text !== void 0) instructions[name] = text;
 			}
-			const adapters = buildAdapters(policy, process.env, void 0, log, instructions);
-			const reviewers = /* @__PURE__ */ new Map();
-			for (const name of values.reviewer) {
-				const adapter = adapters.get(name);
-				if (!(adapter instanceof SelfReviewer)) throw new Error(`${name} is not a usable LLM reviewer of this policy`);
-				reviewers.set(name, adapter);
+			const identity = await provideAnthropicIdentityToken(process.env);
+			try {
+				const adapters = buildAdapters(policy, process.env, void 0, log, instructions);
+				const reviewers = /* @__PURE__ */ new Map();
+				for (const name of values.reviewer) {
+					const adapter = adapters.get(name);
+					if (!(adapter instanceof SelfReviewer)) throw new Error(`${name} is not a usable LLM reviewer of this policy`);
+					reviewers.set(name, adapter);
+				}
+				const judgeName = values.judge ?? values.reviewer[0] ?? "";
+				const judgeConfig = policy.reviewers[judgeName];
+				if (!judgeConfig || !("model" in judgeConfig)) throw new Error(`${judgeName} is not an LLM reviewer of this policy`);
+				const cases = parseCases(readFileSync(values.cases, "utf8"));
+				if (new Set(cases.map((c) => c.repo)).size > 1) throw new Error("the cases must all be from the repository of --clone");
+				const out = values.out;
+				if (out) writeFileSync(out, "");
+				const records = await runEvaluation({
+					cases: cases.slice(0, intArg(values.limit, cases.length)),
+					reviewers,
+					judge: createLlmClient(judgeConfig, process.env),
+					policy,
+					source: new CloneSource(values.clone),
+					runs: intArg(values.runs, 1),
+					concurrency: intArg(values.concurrency, 2),
+					log,
+					...out ? { onRecord: (r) => appendFileSync(out, `${JSON.stringify(r)}\n`) } : {}
+				});
+				const report = renderEvaluation(records);
+				if (values.report) appendFileSync(values.report, `${report}\n`);
+				else console.log(report);
+				if (records.every((r) => r.error !== void 0)) process.exitCode = 1;
+			} finally {
+				identity.stop();
 			}
-			const judgeName = values.judge ?? values.reviewer[0] ?? "";
-			const judgeConfig = policy.reviewers[judgeName];
-			if (!judgeConfig || !("model" in judgeConfig)) throw new Error(`${judgeName} is not an LLM reviewer of this policy`);
-			const cases = parseCases(readFileSync(values.cases, "utf8"));
-			if (new Set(cases.map((c) => c.repo)).size > 1) throw new Error("the cases must all be from the repository of --clone");
-			const out = values.out;
-			if (out) writeFileSync(out, "");
-			const identity = await provideAnthropicIdentityToken(process.env, {
-				...defaultOidcDeps,
-				setSecret: (value) => console.error(`::add-mask::${value}`),
-				warning: log
-			});
-			const records = await runEvaluation({
-				cases: cases.slice(0, intArg(values.limit, cases.length)),
-				reviewers,
-				judge: createLlmClient(judgeConfig, process.env),
-				policy,
-				source: new CloneSource(values.clone),
-				runs: intArg(values.runs, 1),
-				concurrency: intArg(values.concurrency, 2),
-				log,
-				...out ? { onRecord: (r) => appendFileSync(out, `${JSON.stringify(r)}\n`) } : {}
-			}).finally(() => identity.stop());
-			console.log(renderEvaluation(records));
-			if (records.every((r) => r.error !== void 0)) process.exitCode = 1;
 			return;
 		}
 		default: throw new Error(`unknown command "${command}"\n\n${USAGE}`);

@@ -4110,6 +4110,21 @@ var OctokitPort = class {
 			content: x.content
 		}));
 	}
+	async listPullReviewComments(r, number) {
+		return (await this.octokit.paginate(this.octokit.pulls.listReviewComments, {
+			...r,
+			pull_number: number,
+			per_page: 100
+		})).map((c) => ({
+			id: c.id,
+			...c.in_reply_to_id ? { inReplyToId: c.in_reply_to_id } : {},
+			userLogin: c.user?.login ?? "ghost",
+			userType: c.user?.type ?? "User",
+			path: c.path,
+			body: c.body,
+			createdAt: c.created_at
+		}));
+	}
 	async listReviewThreadStates(r, number) {
 		const out = [];
 		let after = null;
@@ -4253,6 +4268,16 @@ var OctokitPort = class {
 		return {
 			commits,
 			truncated: commits.length >= MAX_COMMITS
+		};
+	}
+	async getCommitChange(r, sha) {
+		const { data } = await this.octokit.repos.getCommit({
+			...r,
+			ref: sha
+		});
+		return {
+			committedAt: data.commit.committer?.date ?? "",
+			paths: (data.files ?? []).flatMap((f) => f.previous_filename ? [f.filename, f.previous_filename] : [f.filename])
 		};
 	}
 	async listEarlierHeads(r, number, limit) {

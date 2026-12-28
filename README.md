@@ -486,6 +486,10 @@ that does not satisfy the level, or a hold that a maintainer decides at merge
 check run is completed as `action_required` instead, because GitHub shows a check run's
 button only once it has completed; the commit status is still `pending`.
 
+The comment that records a CodeRabbit request says why it was made: the strategy includes it, an
+earlier reviewer's finding escalated a cascade, it stands in for a reviewer that could not
+complete, it was picked by `sample`, or it audits a lowered level.
+
 CodeRabbit is requested until it has reviewed the pull request once. From then on its latest
 review, on whichever commit, is the result for every later commit, until it posts a newer one;
 the check run says `review of abc1234, not requested again`. Replies in inline threads are not

@@ -91504,7 +91504,7 @@ var CodeRabbitReviewer = class {
 		const approval = await this.maintainerApproval(run);
 		return this.resultOf(run, await this.latestReview(run, step), approval);
 	}
-	async trigger(run, step) {
+	async trigger(run, step, why) {
 		const { gh, repo, ctx } = run;
 		const now = run.now().toISOString();
 		if (run.dryRun) return {
@@ -91544,7 +91544,11 @@ var CodeRabbitReviewer = class {
 			};
 		}
 		const marker = this.marker(ctx.headSha);
-		const claimBody = `Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.\n\n${marker}`;
+		const claimBody = [
+			`Requested a CodeRabbit review ${this.config.trigger === "label" ? `with the \`${this.config.label}\` label` : "with a comment"} for \`${ctx.headSha.slice(0, 7)}\`.`,
+			...why ? [`Why: ${why}`] : [],
+			marker
+		].join("\n\n");
 		const claimId = await gh.createIssueComment(repo, ctx.number, claimBody);
 		if (!(await this.markerComments(run)).slice(0, this.config.budget.max_per_head).map((c) => c.id).includes(claimId)) {
 			try {
@@ -102766,9 +102770,9 @@ function planSteps(policy, level, auditLevel, sampleKey) {
 	return steps;
 }
 const isOpen$1 = (s) => s.state === "planned" || s.state === "triggered";
-const isDead = (s) => s.state === "unavailable" || s.state === "failed";
+const isDead$1 = (s) => s.state === "unavailable" || s.state === "failed";
 function escalates(s, min) {
-	if (isDead(s)) return true;
+	if (isDead$1(s)) return true;
 	if (s.state !== "completed") return false;
 	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
 	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
@@ -102807,8 +102811,8 @@ function advance(steps, strategy) {
 		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
 		const fb = next[fallbackIdx];
 		if (fb && fb.state === "planned") {
-			if (strategy.type === "review" ? required.some(isDead) && !required.some(isOpen$1) : lastLive !== void 0 && isDead(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
-			else if (!required.some(isOpen$1) && !required.some(isDead)) fb.state = "skipped";
+			if (strategy.type === "review" ? required.some(isDead$1) && !required.some(isOpen$1) : lastLive !== void 0 && isDead$1(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
+			else if (!required.some(isOpen$1) && !required.some(isDead$1)) fb.state = "skipped";
 		}
 	}
 	const started = [];
@@ -102867,7 +102871,7 @@ function evaluateGate(input) {
 			reasons.push("waiting for required reviewers");
 		} else {
 			const live = required.filter((s) => s.state !== "skipped");
-			const dead = strategy.type === "review" ? live.filter(isDead) : live.slice(-1).filter(isDead);
+			const dead = strategy.type === "review" ? live.filter(isDead$1) : live.slice(-1).filter(isDead$1);
 			if (dead.length > 0) {
 				const names = dead.map((d) => d.reviewer).join(", ");
 				if (!fb) {
@@ -102932,32 +102936,44 @@ function evaluateGate(input) {
 /** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
 const BLOCK_ON_MARKER = "(block_on ";
 /**
-* The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
+* The holds findings put on the gate (`block_on`); empty when there are none. Only completed
 * primary, cascade, fallback and sample steps count, and audit steps never block. A step blocks
 * when it reported a severity at or above the threshold, or (with `change_requests`) when
 * its review requested changes. A reviewer that cannot report severity (for example
 * CodeRabbit, whose output is not parsed for severity) and did not request changes never
 * blocks, however many findings it has.
 */
+function blockingHolds(strategy, steps) {
+	if (strategy.type === "skip" || !strategy.block_on) return [];
+	const min = strategy.block_on.min_severity;
+	const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
+	const holds = [];
+	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
+	if (hits.length > 0) {
+		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
+		holds.push({
+			reviewers: hits.map((s) => s.reviewer),
+			severity: worst
+		});
+	}
+	if (strategy.block_on.change_requests) {
+		const requested = counted.filter((s) => s.changesRequested);
+		if (requested.length > 0) holds.push({
+			reviewers: requested.map((s) => s.reviewer),
+			severity: null
+		});
+	}
+	return holds;
+}
+/** The reason the gate is blocked by findings (see `blockingHolds`), or undefined. */
 function blockingFinding(strategy, steps, atMerge = false) {
 	if (strategy.type === "skip" || !strategy.block_on) return void 0;
 	const min = strategy.block_on.min_severity;
 	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
-	const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
-	const reasons = [];
-	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
-	if (hits.length > 0) {
-		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
-		const names = hits.map((s) => s.reviewer).join(", ");
-		reasons.push(`${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); ${who}`);
-	}
-	if (strategy.block_on.change_requests) {
-		const requested = counted.filter((s) => s.changesRequested);
-		if (requested.length > 0) {
-			const names = requested.map((s) => s.reviewer).join(", ");
-			reasons.push(`${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`);
-		}
-	}
+	const reasons = blockingHolds(strategy, steps).map(({ reviewers, severity }) => {
+		const names = reviewers.join(", ");
+		return severity ? `${names} reported a ${severity} finding ${BLOCK_ON_MARKER}${min}); ${who}` : `${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`;
+	});
 	return reasons.length > 0 ? reasons.join("; ") : void 0;
 }
 function foundSomething(s, min) {
@@ -103267,6 +103283,45 @@ function gateHeadline(i) {
 	return i.gate.conclusion === "neutral" ? `Not enforced (shadow mode): ${line}` : line;
 }
 
+// src/core/markdown.ts
+/**
+* A policy name or a login as inline code. It cannot break out of the code span, and it never
+* leaves a raw `@name` in the body: bots read raw comments and could act on a mention.
+*/
+const code = (s) => `\`${s.replace(/`/g, "'").replace(/@/g, "@​")}\``;
+
+// src/core/request-reason.ts
+const names = (steps) => [...new Set(steps.map((s) => s.reviewer))].map(code).join(", ");
+const isDead = (s) => s.state === "unavailable" || s.state === "failed";
+/** What the step before a cascade step did that moved the chain on (see `advance`). */
+function escalatedBy(prev) {
+	if (isDead(prev)) return `${names([prev])} could not complete its review`;
+	if (prev.maxSeverity) return `${names([prev])} reported a finding of ${prev.maxSeverity} severity`;
+	return `${names([prev])} reported findings`;
+}
+/**
+* Why the plan starts this step now, as one sentence for the pull request. Built from the
+* policy's names, levels and step states only, never from model output.
+*/
+function requestReason(d, steps, index) {
+	const step = steps[index];
+	const level = d.strategyLevel;
+	switch (step.role) {
+		case "primary": return `the ${level} strategy includes this review.`;
+		case "sample": return `picked for a sampled second review${d.sampled ? ` (${Math.round(d.sampled.rate * 1e3) / 10}% of ${level} pull requests)` : ""}, whatever the other reviews find.`;
+		case "cascade": {
+			const prev = steps.slice(0, index).findLast((s) => (s.role === "primary" || s.role === "cascade") && s.state !== "skipped");
+			const next = `the ${level} strategy asks this reviewer next`;
+			return prev ? `${escalatedBy(prev)}, so ${next}.` : `${next}.`;
+		}
+		case "fallback": {
+			const dead = steps.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead(s));
+			return dead.length > 0 ? `${names(dead)} could not complete the review, so this reviewer stands in.` : `this reviewer stands in for the ${level} review.`;
+		}
+		case "audit": return `the review level was lowered to ${level}; this audit checks what that would miss.`;
+	}
+}
+
 // src/engine/progress.ts
 const MAX_ROUNDS = 10;
 /** Note on a step a run without credentials left for one with them. */
@@ -103342,7 +103397,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 			try {
 				const { note, ...rest } = s;
 				const base = note === "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)" ? rest : s;
-				const update = await adapter.trigger(run, base);
+				const update = await adapter.trigger(run, base, requestReason(decision, steps, i));
 				steps[i] = {
 					...base,
 					...update
@@ -103508,14 +103563,15 @@ function waitsForMaintainer(d) {
 	const g = d.gate;
 	return d.mode === "enforce" && g.humanRequired && !g.humanApproved && !g.humanAtMerge;
 }
-/** Names come from the policy, but keep them from breaking out of the inline code span. */
-const code = (s) => `\`${s.replace(/`/g, "'")}\``;
 /** Logins must not notify anyone from this comment. */
 const mention = (login) => `@​${login}`;
 /** Why a maintainer is needed, from the decision and the policy only (no model text). */
 function whyNeeded(d, policy) {
 	const src = maintainerSources(policy, d);
-	const parts = [];
+	const parts = blockingHolds(strategyFor(policy, d.strategyLevel), d.steps).map((h) => {
+		const names = [...new Set(h.reviewers)].map(code).join(", ");
+		return h.severity ? `${names} reported a finding of ${h.severity} severity` : `${names} requested changes`;
+	});
 	if (src.rules.length > 0) {
 		const one = src.rules.length === 1;
 		parts.push(`${one ? "rule" : "rules"} ${src.rules.map(code).join(", ")} require${one ? "s" : ""} a maintainer`);

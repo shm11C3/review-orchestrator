@@ -45,7 +45,8 @@ export type StepUpdate = Partial<Omit<ReviewStep, "reviewer" | "role">>;
 export interface ReviewerAdapter {
   readonly id: string;
   readonly capabilities: ReviewerCapabilities;
-  trigger(run: RunContext, step: ReviewStep): Promise<StepUpdate>;
+  /** `why`: one sentence saying why the plan starts this step, for a comment it posts. */
+  trigger(run: RunContext, step: ReviewStep, why?: string): Promise<StepUpdate>;
   observe(run: RunContext, step: ReviewStep): Promise<StepUpdate>;
   /**
    * Re-reads a completed step whose result can still change on the same head (for

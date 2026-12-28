@@ -308,6 +308,10 @@ describe("a sampled pull request (engine)", () => {
       "coderabbit:sample:triggered",
     ]);
     expect(triggers(7)).toBe(1);
+    // The pull request itself says why CodeRabbit was asked, not only the check run.
+    expect(pr.comments.map((c) => c.body).join("\n")).toContain(
+      "Why: picked for a sampled second review (100% of L3 pull requests)",
+    );
     expect(first.decision.gate.enforcedConclusion).toBe("pending");
     expect(first.decision.gate.reasons.join(" ")).toContain(
       "waiting for the sampled reviewer coderabbit",

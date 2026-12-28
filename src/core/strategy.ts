@@ -332,24 +332,26 @@ export function evaluateGate(input: GateInput): GateState {
 /** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
 export const BLOCK_ON_MARKER = "(block_on ";
 
+/** What holds the gate under `block_on`: the reviewers, and what they did. */
+export interface BlockingHold {
+  reviewers: string[];
+  /** The worst severity reported, or null when they requested changes. */
+  severity: Severity | null;
+}
+
 /**
- * The reason the gate is blocked by findings (`block_on`), or undefined. Only completed
+ * The holds findings put on the gate (`block_on`); empty when there are none. Only completed
  * primary, cascade, fallback and sample steps count, and audit steps never block. A step blocks
  * when it reported a severity at or above the threshold, or (with `change_requests`) when
  * its review requested changes. A reviewer that cannot report severity (for example
  * CodeRabbit, whose output is not parsed for severity) and did not request changes never
  * blocks, however many findings it has.
  */
-export function blockingFinding(
-  strategy: StrategyConfig,
-  steps: ReviewStep[],
-  atMerge = false,
-): string | undefined {
-  if (strategy.type === "skip" || !strategy.block_on) return undefined;
+export function blockingHolds(strategy: StrategyConfig, steps: ReviewStep[]): BlockingHold[] {
+  if (strategy.type === "skip" || !strategy.block_on) return [];
   const min = strategy.block_on.min_severity;
-  const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
   const counted = steps.filter((s) => s.role !== "audit" && s.state === "completed");
-  const reasons: string[] = [];
+  const holds: BlockingHold[] = [];
 
   const hits = counted.filter(
     (s) => s.maxSeverity !== undefined && severityAtLeast(s.maxSeverity, min),
@@ -358,17 +360,33 @@ export function blockingFinding(
     const worst = hits.reduce((a, b) =>
       severityAtLeast(b.maxSeverity as Severity, a.maxSeverity as Severity) ? b : a,
     ).maxSeverity as Severity;
-    const names = hits.map((s) => s.reviewer).join(", ");
-    reasons.push(`${names} reported a ${worst} finding ${BLOCK_ON_MARKER}${min}); ${who}`);
+    holds.push({ reviewers: hits.map((s) => s.reviewer), severity: worst });
   }
 
   if (strategy.block_on.change_requests) {
     const requested = counted.filter((s) => s.changesRequested);
     if (requested.length > 0) {
-      const names = requested.map((s) => s.reviewer).join(", ");
-      reasons.push(`${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`);
+      holds.push({ reviewers: requested.map((s) => s.reviewer), severity: null });
     }
   }
+  return holds;
+}
+
+/** The reason the gate is blocked by findings (see `blockingHolds`), or undefined. */
+export function blockingFinding(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  atMerge = false,
+): string | undefined {
+  if (strategy.type === "skip" || !strategy.block_on) return undefined;
+  const min = strategy.block_on.min_severity;
+  const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+  const reasons = blockingHolds(strategy, steps).map(({ reviewers, severity }) => {
+    const names = reviewers.join(", ");
+    return severity
+      ? `${names} reported a ${severity} finding ${BLOCK_ON_MARKER}${min}); ${who}`
+      : `${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`;
+  });
   return reasons.length > 0 ? reasons.join("; ") : undefined;
 }
 

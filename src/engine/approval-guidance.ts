@@ -5,7 +5,8 @@ import {
   NO_COMMENT_APPROVAL_RULES,
 } from "../adapters/human.js";
 import { maintainerSources } from "../core/maintainer.js";
-import { blockingFinding, strategyFor } from "../core/strategy.js";
+import { code } from "../core/markdown.js";
+import { blockingFinding, blockingHolds, strategyFor } from "../core/strategy.js";
 import type { Decision } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
@@ -24,16 +25,18 @@ export function waitsForMaintainer(d: Decision): boolean {
   return d.mode === "enforce" && g.humanRequired && !g.humanApproved && !g.humanAtMerge;
 }
 
-/** Names come from the policy, but keep them from breaking out of the inline code span. */
-const code = (s: string): string => `\`${s.replace(/`/g, "'")}\``;
-
 /** Logins must not notify anyone from this comment. */
 const mention = (login: string): string => `@​${login}`;
 
 /** Why a maintainer is needed, from the decision and the policy only (no model text). */
 function whyNeeded(d: Decision, policy: Policy): string {
   const src = maintainerSources(policy, d);
-  const parts: string[] = [];
+  const parts = blockingHolds(strategyFor(policy, d.strategyLevel), d.steps).map((h) => {
+    const names = [...new Set(h.reviewers)].map(code).join(", ");
+    return h.severity
+      ? `${names} reported a finding of ${h.severity} severity`
+      : `${names} requested changes`;
+  });
   if (src.rules.length > 0) {
     const one = src.rules.length === 1;
     parts.push(

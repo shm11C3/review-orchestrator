@@ -11,6 +11,8 @@ const SYMLINK_MODE = "120000";
 
 export interface Guideline {
   path: string;
+  /** Globs of the files it applies to: the policy's, or the directory of an `AGENTS.md`. */
+  appliesTo: string[];
   text: string;
 }
 
@@ -82,7 +84,9 @@ export async function loadGuidelines(o: {
       continue;
     }
     remaining -= text.length;
-    result.guidelines.push({ path, text });
+    const globs = o.config.files.filter((f) => f.path === path).flatMap((f) => f.paths);
+    const appliesTo = globs.length > 0 ? globs : [path.replace(/[^/]+$/, "**")];
+    result.guidelines.push({ path, appliesTo, text });
   }
   return result;
 }

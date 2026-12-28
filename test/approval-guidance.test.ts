@@ -326,6 +326,22 @@ describe("approval guidance with a CodeRabbit change request", () => {
     expect(renderHeld(heldByCodeRabbit(["release"]))).toContain("still needed for the rest");
   });
 
+  // Protects: the comment names the reviewer that holds the gate, also when a rule asks for a
+  // maintainer as well.
+  it("says which reviewer requested changes", () => {
+    expect(renderHeld(heldByCodeRabbit([]))).toContain("Why: `coderabbit` requested changes.");
+    expect(renderHeld(heldByCodeRabbit(["release"]))).toContain(
+      "Why: `coderabbit` requested changes; rule `release` requires a maintainer.",
+    );
+  });
+
+  // Protects: a hold by severity names the reviewer and the severity.
+  it("says which reviewer reported the finding that holds the gate", () => {
+    const d = heldByCodeRabbit([]);
+    d.steps = [{ reviewer: "self", role: "fallback", state: "completed", maxSeverity: "high" }];
+    expect(renderHeld(d)).toContain("Why: `self` reported a finding of high severity.");
+  });
+
   // Protects: a command that would not count is not offered.
   it("is not offered to a sole-maintainer author under never", () => {
     expect(renderHeld(heldByCodeRabbit([], "boss"), "never")).not.toContain("coderabbitai");

@@ -192,6 +192,15 @@ describe("CodeRabbitReviewer.trigger: claim and reconcile", () => {
     expect(markers(pr)[0]?.body).not.toContain("@coderabbitai");
   });
 
+  it("says why the review was requested, without waking CodeRabbit", async () => {
+    // Protects: the request comment carries the plan's reason and still mentions nobody.
+    const { pr, run } = setup();
+    await reviewer("label").trigger(run(), STEP, "the L4 strategy includes this review.");
+    expect(markers(pr)[0]?.body).toBe(
+      `Requested a CodeRabbit review with the \`coderabbit-review\` label for \`abcdef1\`.\n\nWhy: the L4 strategy includes this review.\n\n<!-- ${CODERABBIT_TRIGGER_MARKER}:${HEAD} -->`,
+    );
+  });
+
   it("does not claim anything on a dry run or while debounce says wait", async () => {
     // Protects: debounce "wait" and dry run stay free of writes.
     const { pr, run } = setup();

@@ -1,0 +1,141 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { SelfReviewer } from "../src/adapters/self.js";
+import { type EvalCase, parseCases } from "../src/eval/cases.js";
+import { renderEvaluation } from "../src/eval/report.js";
+import { type EvalSource, runEvaluation } from "../src/eval/run.js";
+import { loadPolicy } from "../src/policy/load.js";
+import { FakeLlm, file } from "./fakes.js";
+import { fixturePolicy } from "./policy-fixture.js";
+
+const SHA = (c: string) => c.repeat(40);
+const CASE: EvalCase = {
+  id: "c1",
+  repo: "acme/app",
+  pr: 7,
+  title: "Change",
+  base: SHA("a"),
+  head: SHA("b"),
+  expected: [
+    { id: "c1-1", path: "src/a.ts", problem: "Stale value", cause: "behaviour" },
+    { id: "c1-2", path: "src/a.ts", problem: "No retry", cause: "rules" },
+  ],
+};
+const CLEAN: EvalCase = { ...CASE, id: "c2", expected: [] };
+const finding = (title: string) => ({
+  path: "src/a.ts",
+  line: 1,
+  severity: "low",
+  title,
+  body: "It breaks.",
+  evidence: "let x = 1;",
+});
+const answer = (...titles: string[]) => ({
+  summary: "",
+  verdict: titles.length ? "request_changes" : "approve",
+  verdict_reason: "",
+  findings: titles.map(finding),
+});
+
+function evaluate(cases: EvalCase[], review: unknown, judge: FakeLlm, runs = 1) {
+  const compared: string[] = [];
+  const source: EvalSource = {
+    compareFiles: async (_r, base, head) => {
+      compared.push(`${base}...${head}`);
+      return {
+        files: [file("src/a.ts", { patch: "@@ -0,0 +1 @@\n+let x = 1;" })],
+        truncated: false,
+      };
+    },
+    getTree: async () => ({ entries: [], truncated: false }),
+    getBlobText: async () => null,
+  };
+  const llm = new FakeLlm({ review });
+  return runEvaluation({
+    cases,
+    reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000)]]),
+    judge,
+    policy: fixturePolicy().policy,
+    source,
+    runs,
+    concurrency: 2,
+    log: () => {},
+  }).then((records) => ({ records, llm, compared }));
+}
+
+describe("runEvaluation", () => {
+  it("reviews the case's commits and records which known problems were reported", async () => {
+    const judge = new FakeLlm({ eval_judge: { matches: [{ problem: 1, finding: 2 }] } });
+    const { records, compared, llm } = await evaluate([CASE], answer("Other", "Stale"), judge, 2);
+    expect(records).toHaveLength(2);
+    expect(records[0]?.expected).toEqual([
+      { id: "c1-1", cause: "behaviour", finding: 1 },
+      { id: "c1-2", cause: "rules", finding: null },
+    ]);
+    expect(compared).toEqual([`${SHA("a")}...${SHA("b")}`]);
+    // The reviewer must not see the answers.
+    expect(llm.calls[0]?.user).not.toContain("Stale value");
+  });
+
+  // Protects: a judge that invents numbers cannot raise the score.
+  it("ignores matches that name no problem or finding", async () => {
+    const judge = new FakeLlm({
+      eval_judge: {
+        matches: [
+          { problem: 9, finding: 1 },
+          { problem: 1, finding: 9 },
+        ],
+      },
+    });
+    const { records } = await evaluate([CASE], answer("Other"), judge);
+    expect(records[0]?.expected.every((e) => e.finding === null)).toBe(true);
+  });
+
+  it("does not call the judge without findings or without known problems", async () => {
+    const judge = new FakeLlm({});
+    await evaluate([CASE], answer(), judge);
+    await evaluate([CLEAN], answer("Other"), judge);
+    expect(judge.calls).toHaveLength(0);
+  });
+
+  // Protects: a failed run must not read as a review that missed everything.
+  it("records a failure and keeps it out of the rates", async () => {
+    const { records } = await evaluate([CASE], new Error("overloaded"), new FakeLlm({}));
+    expect(records[0]).toMatchObject({ error: "overloaded", expected: [] });
+    const text = renderEvaluation(records);
+    expect(text).toContain("| Runs finished | 0 |");
+    expect(text).toContain("| Runs failed | 1 |");
+    expect(text).toContain("| **Known problems reported** | - (0/0) |");
+  });
+});
+
+describe("renderEvaluation", () => {
+  it("reports known problems by cause and the other findings", async () => {
+    const judge = new FakeLlm({ eval_judge: { matches: [{ problem: 1, finding: 2 }] } });
+    const { records } = await evaluate([CASE, CLEAN], answer("Other", "Stale"), judge);
+    const text = renderEvaluation(records);
+    expect(text).toContain("| **Known problems reported** | 50% (1/2) |");
+    expect(text).toContain("| – behaviour | 100% (1/1) |");
+    expect(text).toContain("| Other findings per run, cases with known problems | 1.0 |");
+    expect(text).toContain("| Findings per run, cases without | 2.0 |");
+    expect(text).toContain("| Request changes, cases without | 100% |");
+  });
+});
+
+describe("case files", () => {
+  it("rejects a bad line with its number", () => {
+    expect(() => parseCases(`${JSON.stringify(CASE)}\n{`)).toThrow("line 2");
+    expect(() => parseCases(JSON.stringify({ ...CASE, head: "abc" }))).toThrow("full commit SHA");
+    expect(() => parseCases(`${JSON.stringify(CASE)}\n${JSON.stringify(CASE)}`)).toThrow(
+      "duplicate id",
+    );
+  });
+
+  it("the committed cases and policy load", () => {
+    const cases = parseCases(readFileSync("eval/hardware-visualizer.jsonl", "utf8"));
+    expect(cases.flatMap((c) => c.expected)).toHaveLength(28);
+    expect(cases.filter((c) => c.expected.length === 0)).toHaveLength(12);
+    const { policy } = loadPolicy(readFileSync("eval/policy.yaml", "utf8"), {});
+    expect(policy.reviewers.both).toMatchObject({ passes: "two_stage" });
+  });
+});

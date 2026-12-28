@@ -1,14 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
+import { buildAdapters } from "../../adapters/index.js";
+import { SelfReviewer } from "../../adapters/self.js";
 import { extractDecision, renderSummary } from "../../core/decision.js";
 import { buildReport, type DecisionRecord, renderReport } from "../../core/report.js";
 import { collectFeedback } from "../../engine/feedback.js";
 import { handlePullRequest } from "../../engine/handle.js";
 import { CHECK_NAME } from "../../engine/publish.js";
+import { parseCases } from "../../eval/cases.js";
+import { renderEvaluation } from "../../eval/report.js";
+import { runEvaluation } from "../../eval/run.js";
 import { OctokitPort } from "../../github/octokit.js";
 import type { RepoRef } from "../../github/port.js";
+import { createLlmClient } from "../../llm/index.js";
 import { loadPolicy, referencedEnv } from "../../policy/load.js";
 import { applySetup, buildRuleSpec, renderPlan, type SetupInput } from "../../setup/claude-oidc.js";
 import {
@@ -73,6 +79,12 @@ Commands:
       Read the decisions the action recorded in review-gate check runs.
   report   --in <file.jsonl> [--policy <file>] [--external <reviewer,...>]
       Summarise decisions: levels, downgrade classes and promotion recommendations.
+  eval-review --cases <file.jsonl> --policy <file> --reviewer <name>... [--judge <name>]
+           [--runs <n>] [--concurrency <n>] [--limit <n>] [--out <file.jsonl>]
+      Review past commits again with each named LLM reviewer and compare how many known
+      problems each reports, and what else it reports. Writes nothing to GitHub, but calls the
+      model: cases x reviewers x runs (default 1) reviews, plus the judge (default: the first
+      reviewer's model). See eval/README.md.
 
 Without --policy, the policy is read from each PR's base commit.
 The GitHub token is taken from GITHUB_TOKEN, or from \`gh auth token\`.`;
@@ -320,6 +332,11 @@ async function main(argv: string[]): Promise<void> {
       out: { type: "string" },
       in: { type: "string" },
       external: { type: "string" },
+      cases: { type: "string" },
+      reviewer: { type: "string", multiple: true },
+      judge: { type: "string" },
+      runs: { type: "string" },
+      concurrency: { type: "string" },
       dir: { type: "string" },
       triage: { type: "string" },
       self: { type: "string" },
@@ -527,6 +544,50 @@ async function main(argv: string[]): Promise<void> {
         : undefined;
       const external = (values.external ?? "coderabbit").split(",").filter(Boolean);
       console.log(renderReport(buildReport(records, policy), external));
+      return;
+    }
+    case "eval-review": {
+      if (!values.cases || !policyText || !values.reviewer?.length) {
+        throw new Error("--cases, --policy and --reviewer are required");
+      }
+      const { policy } = loadPolicy(policyText, process.env);
+      const instructions: Record<string, string> = {};
+      for (const [name, cfg] of Object.entries(policy.reviewers)) {
+        const path = "prompt" in cfg ? cfg.prompt?.instructions_path : undefined;
+        const text = path ? readLocalFile(path) : undefined;
+        if (text === null) throw new Error(`${path} does not exist next to the policy`);
+        if (text !== undefined) instructions[name] = text;
+      }
+      const adapters = buildAdapters(policy, process.env, undefined, log, instructions);
+      const reviewers = new Map<string, SelfReviewer>();
+      for (const name of values.reviewer) {
+        const adapter = adapters.get(name);
+        if (!(adapter instanceof SelfReviewer)) {
+          throw new Error(`${name} is not a usable LLM reviewer of this policy`);
+        }
+        reviewers.set(name, adapter);
+      }
+      const judgeName = values.judge ?? values.reviewer[0] ?? "";
+      const judgeConfig = policy.reviewers[judgeName];
+      if (!judgeConfig || !("model" in judgeConfig)) {
+        throw new Error(`${judgeName} is not an LLM reviewer of this policy`);
+      }
+      const cases = parseCases(readFileSync(values.cases, "utf8"));
+      const out = values.out;
+      if (out) writeFileSync(out, "");
+      const records = await runEvaluation({
+        cases: cases.slice(0, intArg(values.limit, cases.length)),
+        reviewers,
+        judge: createLlmClient(judgeConfig, process.env),
+        policy,
+        source: new OctokitPort(token()),
+        runs: intArg(values.runs, 1),
+        concurrency: intArg(values.concurrency, 2),
+        log,
+        ...(out ? { onRecord: (r) => appendFileSync(out, `${JSON.stringify(r)}\n`) } : {}),
+      });
+      console.log(renderEvaluation(records));
+      if (records.every((r) => r.error !== undefined)) process.exitCode = 1;
       return;
     }
     default:

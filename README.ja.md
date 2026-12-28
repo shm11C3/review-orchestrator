@@ -170,6 +170,34 @@ reviewers:
 重大度を上げず、同じ行でまだ開いている指摘は、そのスレッドに返信します。詳しくは
 [ADR 0017](docs/adr/0017-verified-findings-with-repository-tools.md) を参照してください。
 
+### 2段階レビューとリポジトリの規約
+
+Claudeのレビュアーの見逃しを減らすための設定が2つあります。どちらも既定では無効です
+（[ADR 0020](docs/adr/0020-two-stage-review-and-repository-rules.md)）。
+
+```yaml
+reviewers:
+  self:
+    adapter: anthropic
+    model: claude-opus-5-5
+    passes: two_stage # 既定は single
+    context:
+      guidelines:
+        agents_md: true # guidelines を書いたときの既定
+        files:
+          - path: .agents/rules/documentation.md
+            paths: ["docs/**"]
+```
+
+- `passes: two_stage` は、まず疑わしい点を広く挙げ、次に1件ずつ確かめます。投稿するのは、2段階目で確かめた
+  指摘だけで、根拠の規則は変わりません。時間とトークンはおよそ2倍です。1段階目が失敗したら、1段階のレビューとして続けます。
+- `context.guidelines` は、リポジトリの規約を渡します。変更したファイルのディレクトリとその上の `AGENTS.md` と、
+  `paths` が変更したファイルに一致した `files` です。ベースコミットから読むので、PRが自分を審査する規約を
+  変えることはできません。`model_input.exclude` に一致するパスは送りません。渡した規約と、渡せなかった規約
+  （合計60,000文字を超えた、またはファイルがない）は、ステップの `note` に残ります。
+
+有効にする前に、`eval-review` で過去のコミットを両方のレビュアーに通して比べられます（[eval/README.md](eval/README.md)）。
+
 ### 重大な指摘でゲートを止める
 
 既定では、必要なレビューが完了すれば、`review-gate` は指摘の内容にかかわらず成功します。`review` または `cascade` の戦略に `block_on` を書くと、必要なレビューが完了し、かつどのレビューも `min_severity`（既定は `high`）以上の指摘を出していないときだけ成功します。メンテナが承認すれば、止まった指摘は解除されます。承認がない間はゲートが `action_required`（shadowでは neutral）になるので、`approval.bot: when_gate_passes` でもPRを承認しません。新しいコミットを push すれば、LLMのレビューはやり直され、解除されることがあります。CodeRabbitは、一度レビューした後は再依頼しません。変更要求は、CodeRabbitが新しいレビューを投稿するか、メンテナが `@coderabbitai approve` をコメントするまで、後のコミットに引き継がれます。重大度を報告するレビュアー（LLMの `self` など）は `min_severity` で止めます。CodeRabbitの結果は重大度を解析しませんが、レビューの状態が `CHANGES_REQUESTED` なら止めます（`block_on: { change_requests: false }` で無効にできます）。それ以外の指摘では止めません。`block_on` は `escalate_on` とは独立です。

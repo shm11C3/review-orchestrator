@@ -48,6 +48,31 @@ interface ThreadsResponse {
   };
 }
 
+const MAX_COMPARED_FILES = 300;
+
+/** A file as GitHub lists it for a pull request or a comparison. */
+function toChangedFile(f: {
+  filename: string;
+  previous_filename?: string | undefined;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  patch?: string | undefined;
+  sha: string | null;
+}): ChangedFile {
+  return {
+    path: f.filename,
+    ...(f.previous_filename ? { previousPath: f.previous_filename } : {}),
+    status: f.status as FileStatus,
+    additions: f.additions,
+    deletions: f.deletions,
+    changes: f.changes,
+    ...(f.patch !== undefined ? { patch: f.patch } : {}),
+    ...(f.sha ? { blobSha: f.sha } : {}),
+  };
+}
+
 export class OctokitPort implements GitHubPort {
   readonly octokit: Octokit;
 
@@ -84,17 +109,21 @@ export class OctokitPort implements GitHubPort {
       pull_number: number,
       per_page: 100,
     });
-    const files: ChangedFile[] = raw.map((f) => ({
-      path: f.filename,
-      ...(f.previous_filename ? { previousPath: f.previous_filename } : {}),
-      status: f.status as FileStatus,
-      additions: f.additions,
-      deletions: f.deletions,
-      changes: f.changes,
-      ...(f.patch !== undefined ? { patch: f.patch } : {}),
-      ...(f.sha ? { blobSha: f.sha } : {}),
-    }));
+    const files = raw.map(toChangedFile);
     return { files, truncated: files.length >= MAX_FILES };
+  }
+
+  /**
+   * Files changed from the merge base of two commits, as a pull request shows them. Used by
+   * `eval-review` to see a pull request at a past commit. GitHub returns at most 300 files.
+   */
+  async compareFiles(r: RepoRef, base: string, head: string) {
+    const { data } = await this.octokit.repos.compareCommitsWithBasehead({
+      ...r,
+      basehead: `${base}...${head}`,
+    });
+    const files = (data.files ?? []).map(toChangedFile);
+    return { files, truncated: files.length >= MAX_COMPARED_FILES };
   }
 
   async getBlobText(r: RepoRef, sha: string): Promise<string | null> {

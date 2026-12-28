@@ -235,6 +235,37 @@ change (hunk line numbers ignored) and policy as an earlier head, that head's co
 reviews carry over ("unchanged since `abc1234`") and the gate and bot approval are evaluated
 for the new head. A file without a patch, or a truncated file list, always gets a new review.
 
+### Two-stage review and repository rules
+
+Two options help a Claude reviewer miss less. Both are off by default
+([ADR 0020](docs/adr/0020-two-stage-review-and-repository-rules.md)):
+
+```yaml
+reviewers:
+  self:
+    adapter: anthropic
+    model: claude-opus-5-5
+    passes: two_stage # default: single
+    context:
+      guidelines:
+        agents_md: true # the default once `guidelines` is set
+        files:
+          - path: .agents/rules/documentation.md
+            paths: ["docs/**"]
+```
+
+- `passes: two_stage` first lists suspected problems broadly, then checks each one in a second
+  pass. Only what the second pass verified is posted, under the same evidence rules. It costs
+  about twice the time and tokens. If the first pass fails, the review goes on as a single pass.
+- `context.guidelines` sends the repository's own rules: the `AGENTS.md` of each changed file's
+  directory and of the directories above it, plus each entry of `files` whose `paths` match a
+  changed file. They are read from the base commit, so a pull request cannot change the rules it
+  is reviewed by. Paths matching `model_input.exclude` are never sent. The step note names the
+  rules that were sent and those left out (over 60,000 characters, or missing).
+
+To see whether an option helps before you turn it on, run past commits through both reviewers
+with `eval-review` ([eval/README.md](eval/README.md)).
+
 ### Holding the gate on serious findings
 
 By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh LLM review, which can clear the block too. CodeRabbit is not asked again once it has reviewed: its change request carries to later commits until it posts a newer review or a maintainer comments `@coderabbitai approve`. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.

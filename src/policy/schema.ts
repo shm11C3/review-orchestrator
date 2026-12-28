@@ -161,10 +161,31 @@ export type TriagePrompt = v.InferOutput<typeof triagePromptSchema>;
 const reviewerPromptSchema = v.strictObject(guidanceEntries);
 export type ReviewerPrompt = v.InferOutput<typeof reviewerPromptSchema>;
 
+/**
+ * The repository's own rules, given to the reviewer for the files a pull request changes.
+ * Read from the base commit, so a pull request cannot rewrite the rules it is reviewed by.
+ */
+const guidelinesSchema = v.strictObject({
+  /** `AGENTS.md` in the directory of each changed file and in every directory above it. */
+  agents_md: v.optional(v.boolean(), true),
+  /** Other rule files, each used when a changed file matches `paths`. */
+  files: v.optional(
+    v.array(
+      v.strictObject({
+        path: v.pipe(nonEmpty, v.regex(/^[^/]/, "must be relative to the repository root")),
+        paths: v.pipe(v.array(nonEmpty), v.minLength(1)),
+      }),
+    ),
+    () => [],
+  ),
+});
+export type ReviewerGuidelines = v.InferOutput<typeof guidelinesSchema>;
+
 /** What a reviewer may see besides the diff. Off by default: it costs tokens. */
 const reviewerContextSchema = v.strictObject({
   /** Include the post-change content of changed files, within `max_patch_chars`. */
   full_files: v.optional(v.boolean(), false),
+  guidelines: v.optional(guidelinesSchema),
 });
 export type ReviewerContext = v.InferOutput<typeof reviewerContextSchema>;
 
@@ -184,6 +205,11 @@ const reviewerExtras = {
   prompt: v.optional(reviewerPromptSchema),
   context: v.optional(reviewerContextSchema),
   tools: v.optional(reviewerToolsSchema),
+  /**
+   * `single`: one pass that finds and verifies. `two_stage`: a first pass lists suspected
+   * problems broadly, a second verifies each one and reports only what holds (ADR 0020).
+   */
+  passes: v.optional(v.picklist(["single", "two_stage"]), "single"),
 };
 
 const triageExtras = {

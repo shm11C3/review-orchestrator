@@ -188,6 +188,9 @@ reviewers:
 - `full_files: true` のとき、変更されたファイル（削除を除く）の、headコミットでの内容を差分の後ろに `<untrusted kind="file">` で区切って加える。`max_patch_chars` の残りの範囲内で、入らないファイルは省く（最大50ファイル）。`model_input.exclude` に一致するファイル（リネーム前後のどちらかが一致する場合を含む）は取得も送信もしない。
 - `tools`（ADR 0017）: `repository`（既定 `true`）と `max_calls`（既定 20）。`anthropic` / `bedrock` のレビュアーは、レビュー中にリポジトリを読み取り専用で調べられる。`openai-compatible` にはツールのループがないので、`tools` は無視される。詳細は下の「検証済みの指摘とリポジトリツール」。
 
+- `passes`（ADR 0020）: `single`（既定）か `two_stage`。`two_stage` は、疑わしい点を広く挙げる呼び出しと、それを確かめる完全なレビューの2回に分ける。投稿するのは2回目の指摘だけ。1回目が失敗したら1回のレビューとして続け、`note` に残す。
+- `context.guidelines`（ADR 0020、既定は無効）: 変更したファイルに関係する `AGENTS.md`（`agents_md`、既定 `true`）と、`files`（`path` と、対象の `paths`）を、ベースコミットから読んで `<repository-rules>` で区切って渡す。合計60,000文字まで。`model_input.exclude` に一致するものとシンボリックリンクは読まない。ポリシーのハッシュには含めない。
+
 #### モデルに送らないファイル
 
 ポリシーの `model_input.exclude`（globの配列、既定は `[]`）に一致するファイルは、パッチをトリアージと `self` レビュアーに送らない（パスと行数は一覧に残し、印を付ける。リネームは変更前後のどちらかが一致すれば対象）。タイトルとPRの説明は送る。トリアージ結果には `withheldFiles` を記録し、1以上のときは `requires: []` のclassは一致しない（理由は `model_input_withheld`）。詳細は [ADR 0012](adr/0012-withhold-paths-from-model-input.md)。

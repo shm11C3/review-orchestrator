@@ -1,0 +1,39 @@
+# Reviewer evaluation
+
+`eval-review` reviews past commits again and compares reviewers: how many known problems each one
+reports, and what else it reports. It never writes to GitHub.
+
+- `hardware-visualizer.jsonl`: 31 commits of shm11C3/HardwareVisualizer. 19 hold the 28 problems
+  that CodeRabbit reported and Claude missed on the same commit, each later fixed or tracked in an
+  issue. On the other 12, neither reported anything.
+- `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `two-stage` and `both`.
+
+```bash
+export ANTHROPIC_API_KEY=... GITHUB_TOKEN=... # the GitHub token only reads
+npm run cli -- eval-review --cases eval/hardware-visualizer.jsonl --policy eval/policy.yaml \
+  --reviewer baseline --reviewer both --runs 3 --out eval-results.jsonl
+```
+
+That makes 31 cases x 2 reviewers x 3 runs = 186 reviews, and a two-stage review makes about twice
+the calls. Start with `--limit 3 --runs 1` to see the cost.
+
+## Reading the result
+
+- **Known problems reported** is recall on problems the baseline missed once. It is biased against
+  the baseline: a variant is better only if it beats `baseline` in the same evaluation, not if it
+  beats zero. The problems Claude found on its own are not in the set.
+- **Findings on cases without known problems** are possible false positives. Nobody has proven those
+  commits free of defects, so read the findings in the `--out` file before you count them.
+- Results vary between runs. Use at least three, and do not read much into a few problems' difference.
+- A model decides whether a finding reports a known problem. Check its matches in the `--out` file.
+- The prompts were written after reading these problems, so a gain here can overstate the gain on
+  new pull requests. Add new misses as cases, and confirm on pull requests that are not in the set.
+- The pull request description is left out: on GitHub it may have been edited after the review and
+  give the answer away.
+
+## Adding a case
+
+One JSON object per line: `id`, `repo`, `pr`, `title`, `base` and `head` (full commit SHAs) and
+`expected`, a list of `{ id, path, problem, cause }`. Write `problem` in your own words, so that
+someone who has not seen the pull request can tell whether a finding reports it. `cause` only groups
+the results.

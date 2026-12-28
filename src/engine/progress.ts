@@ -12,6 +12,7 @@ import {
   evaluateGate,
   isMissCandidate,
   strategyFor,
+  unreviewedHead,
 } from "../core/strategy.js";
 import type { Decision, ReviewStep } from "../core/types.js";
 
@@ -120,7 +121,11 @@ export async function progress(
   // approval, so the gate only records that it is left to them (`humanAtMerge`).
   const methods = run.policy.approval.human;
   const atMerge = methods.includes("merge");
-  const blockReason = blockingFinding(strategy, steps, atMerge);
+  // So is a head that no reviewer has read because the one that should have was unavailable.
+  const blockReason =
+    [blockingFinding(strategy, steps, atMerge), unreviewedHead(strategy, steps, atMerge)]
+      .filter(Boolean)
+      .join("; ") || undefined;
   const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage);
   const humanRequired = requirement.required || blockReason !== undefined;
   // `merge` alone has nothing to look up; combined with other methods an explicit approval

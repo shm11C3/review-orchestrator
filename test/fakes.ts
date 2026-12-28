@@ -15,7 +15,9 @@ import type {
   ReviewThreadState,
   TreeEntry,
 } from "../src/github/port.js";
+import { gzipSync } from "node:zlib";
 import * as v from "valibot";
+import { gitBlobSha } from "../src/adapters/repository-snapshot.js";
 import type {
   JsonRequest,
   LlmClient,
@@ -26,6 +28,31 @@ import type {
 } from "../src/llm/client.js";
 
 export const REPO: RepoRef = { owner: "acme", repo: "app" };
+
+/** A gzipped tar like GitHub's: a global pax header, one top directory, then the files. */
+export function tarball(
+  entries: { path: string; text: string; mode?: string }[],
+): ReadableStream<Uint8Array> {
+  const parts: Buffer[] = [];
+  const add = (name: string, type: string, body: Buffer, link = "") => {
+    const h = Buffer.alloc(512);
+    h.write(name.slice(0, 100), 0);
+    h.write(body.length.toString(8).padStart(11, "0"), 124);
+    h.write(type, 156);
+    h.write(link, 157);
+    h.write("ustar\0", 257);
+    parts.push(h, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  };
+  add("pax_global_header", "g", Buffer.from("52 comment=head000\n"));
+  add("acme-app-head000/", "5", Buffer.alloc(0));
+  for (const e of entries) {
+    const name = `acme-app-head000/${e.path}`;
+    if (e.mode === "120000") add(name, "2", Buffer.alloc(0), e.text);
+    else add(name, "0", Buffer.from(e.text));
+  }
+  parts.push(Buffer.alloc(1024));
+  return new Blob([gzipSync(Buffer.concat(parts))]).stream() as ReadableStream<Uint8Array>;
+}
 
 export function file(path: string, extra: Partial<ChangedFile> = {}): ChangedFile {
   return {
@@ -129,7 +156,10 @@ export class FakeGitHub implements GitHubPort {
   }
   /** Git blobs by sha, for getBlobText. */
   blobs = new Map<string, string>();
-  async getBlobText(_r: RepoRef, sha: string) {
+  /** Number of getBlobText calls: each is one API request. */
+  blobCalls = 0;
+  async getBlobText(_r: RepoRef, sha: string): Promise<string | null> {
+    this.blobCalls++;
     return this.blobs.get(sha) ?? null;
   }
   /** Repository content at the head commit, for getTree; add entries with `addHeadFile`. */
@@ -141,9 +171,20 @@ export class FakeGitHub implements GitHubPort {
     this.treeCalls.push(commitSha);
     return { entries: this.tree, truncated: this.treeTruncated };
   }
-  /** A file at the head commit: a tree entry plus its blob (`blob:<path>`). */
+  /** Paths the head archive leaves out, as `export-ignore` in .gitattributes would. */
+  archiveOmits = new Set<string>();
+  archiveCalls = 0;
+  async getArchive(_r: RepoRef, _commitSha: string): Promise<ReadableStream<Uint8Array>> {
+    this.archiveCalls++;
+    return tarball(
+      this.tree
+        .filter((e) => e.type === "blob" && !this.archiveOmits.has(e.path))
+        .map((e) => ({ path: e.path, text: this.blobs.get(e.sha) ?? "", mode: e.mode })),
+    );
+  }
+  /** A file at the head commit: a tree entry plus its blob. */
   addHeadFile(path: string, text: string, mode = "100644") {
-    const sha = `blob:${path}`;
+    const sha = gitBlobSha(Buffer.from(text));
     this.tree.push({ path, type: "blob", mode, sha, size: Buffer.byteLength(text) });
     this.blobs.set(sha, text);
   }

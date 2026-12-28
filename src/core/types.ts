@@ -194,6 +194,8 @@ export interface ReviewStep {
    * to this one instead of requesting another review (CodeRabbit).
    */
   reviewedHead?: string;
+  /** Completed by a maintainer's `@coderabbitai approve` alone: CodeRabbit never reviewed. */
+  approvalOnly?: boolean;
   /**
    * The LLM reviewer's own judgment of the change (ADR 0016). Absent for reviewers that give
    * none (CodeRabbit) and for a step that did not complete.

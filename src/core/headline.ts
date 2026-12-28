@@ -1,5 +1,5 @@
 import type { MaintainerSources } from "./maintainer.js";
-import { BLOCK_ON_MARKER } from "./strategy.js";
+import { BLOCK_ON_MARKER, UNREVIEWED_HEAD_MARKER } from "./strategy.js";
 import type { GateState, ReviewStep } from "./types.js";
 
 export interface HeadlineInput {
@@ -31,8 +31,10 @@ const isReviewerBlocker = (r: string): boolean =>
 function maintainerWhy(i: HeadlineInput): string[] {
   const parts: string[] = [];
   for (const segment of i.blockReason?.split("; ") ?? []) {
-    const at = segment.indexOf(` ${BLOCK_ON_MARKER}`);
-    if (at > 0) parts.push(segment.slice(0, at));
+    for (const marker of [BLOCK_ON_MARKER, UNREVIEWED_HEAD_MARKER]) {
+      const at = segment.indexOf(` ${marker}`);
+      if (at > 0) parts.push(segment.slice(0, at));
+    }
   }
   if (i.sources.rules.length > 0) {
     parts.push(`${i.sources.rules.length === 1 ? "rule" : "rules"} ${i.sources.rules.join(", ")}`);

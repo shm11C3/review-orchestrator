@@ -5,7 +5,7 @@ import {
   NO_COMMENT_APPROVAL_RULES,
 } from "../adapters/human.js";
 import { maintainerSources } from "../core/maintainer.js";
-import { blockingFinding, strategyFor } from "../core/strategy.js";
+import { blockingFinding, strategyFor, unreviewedHead } from "../core/strategy.js";
 import type { Decision } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
@@ -42,6 +42,10 @@ function whyNeeded(d: Decision, policy: Policy): string {
   }
   if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
   if (src.triage) parts.push("triage asked for a maintainer");
+  const strategy = strategyFor(policy, d.strategyLevel);
+  if (unreviewedHead(strategy, d.steps)) {
+    parts.push("a required reviewer was unavailable and no other review covers this commit");
+  }
   if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
   return `${parts.join("; ")}.`;
 }
@@ -79,7 +83,8 @@ function codeRabbitHint(d: Decision, policy: Policy): string | null {
     src.rules.length > 0 ||
     src.strategy !== undefined ||
     src.triage ||
-    blockingFinding(strategy, others) !== undefined;
+    blockingFinding(strategy, others) !== undefined ||
+    unreviewedHead(strategy, d.steps) !== undefined;
   return more ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 

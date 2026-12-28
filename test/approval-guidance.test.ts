@@ -43,6 +43,7 @@ const decision = (
     },
     triage: { ok: true, proposedLevel: "L4", reasons: ["model text @x"] },
     strategyLevel: "L4",
+    steps: [],
     gate: {
       humanRequired: over.required ?? true,
       humanApproved: over.approved ?? false,

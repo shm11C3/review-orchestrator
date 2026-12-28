@@ -170,6 +170,11 @@ export interface GitHubPort {
    * when GitHub cut the listing off, so it is not the whole repository.
    */
   getTree(r: RepoRef, commitSha: string): Promise<{ entries: TreeEntry[]; truncated: boolean }>;
+  /**
+   * The repository at a commit as one gzipped tar archive, in a single API request. The
+   * content comes from the pull request: read it in memory, never unpack or run it.
+   */
+  getArchive(r: RepoRef, commitSha: string): Promise<ReadableStream<Uint8Array>>;
   /** The repository's default branch and the commit it points at now. */
   getDefaultBranchHead(r: RepoRef): Promise<{ branch: string; sha: string }>;
   listReviews(r: RepoRef, number: number): Promise<ReviewInfo[]>;

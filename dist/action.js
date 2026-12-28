@@ -94577,9 +94577,9 @@ problem that is not in the list.`;
 const TOOLS_FOR_CANDIDATES = (maxCalls) => `You can read the repository as it is at the pull request's head commit with list_files,
 read_file and search (at most ${maxCalls} tool calls). Use them to read the code around a change and
 the code that uses what it changes.`;
+const attribute = (value) => value.replaceAll(/["<>]/g, "");
 /** Repository rules for the changed files. They say what counts as a defect here. */
 function guidelineSection(guidelines) {
-	const attribute = (value) => value.replaceAll(/["<>]/g, "");
 	return `Rules of this repository for the changed files, read from the base branch. A changed line
 that breaks one of them is a defect even when the code runs: that is its concrete failure.
 Name the rule and its file in the finding, and choose the severity by what the reader or user

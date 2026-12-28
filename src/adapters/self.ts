@@ -164,9 +164,10 @@ const TOOLS_FOR_CANDIDATES = (
 read_file and search (at most ${maxCalls} tool calls). Use them to read the code around a change and
 the code that uses what it changes.`;
 
+const attribute = (value: string) => value.replaceAll(/["<>]/g, "");
+
 /** Repository rules for the changed files. They say what counts as a defect here. */
 function guidelineSection(guidelines: readonly Guideline[]): string {
-  const attribute = (value: string) => value.replaceAll(/["<>]/g, "");
   const blocks = guidelines.map(({ path, appliesTo, text }) => {
     const safe = text.replaceAll(/<\/?repository-rules[^>]*>/gi, "[tag removed]").trim();
     return `<repository-rules path="${attribute(path)}" applies-to="${attribute(appliesTo.join(", "))}">\n${safe}\n</repository-rules>`;

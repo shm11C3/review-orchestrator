@@ -1,5 +1,6 @@
 import { actedOn, labelOf, precision } from "./feedback.js";
 import { LEVELS, type Level } from "./levels.js";
+import { acceptanceRange, addReply, type ReplyTally, zeroReplyTally } from "./reply.js";
 import { BLOCK_ON_MARKER } from "./strategy.js";
 import {
   SEVERITIES,
@@ -57,6 +58,8 @@ export interface ReviewerQuality {
   candidatesByLevel: Record<Level, number>;
   /** Inline findings by the level the reviewer ran at; empty without recorded feedback. */
   feedbackByLevel: Record<Level, FindingTally>;
+  /** Replies to the same findings; acceptance, kept apart from the reaction labels. */
+  repliesByLevel: Record<Level, ReplyTally>;
   /** Token usage summed over the steps that recorded it; `runs` counts those steps. */
   usage: TokenUsage & { runs: number };
   /** The same by the level the step ran at (audit steps: the rule level). */
@@ -86,6 +89,8 @@ const zeroSeverities = (): Record<Severity, number> =>
   Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<Severity, number>;
 const zeroTallies = (): Record<Level, FindingTally> =>
   Object.fromEntries(LEVELS.map((l) => [l, zeroTally()])) as Record<Level, FindingTally>;
+const zeroReplies = (): Record<Level, ReplyTally> =>
+  Object.fromEntries(LEVELS.map((l) => [l, zeroReplyTally()])) as Record<Level, ReplyTally>;
 const zeroRunUsage = (): TokenUsage & { runs: number } => ({ ...zeroUsage(), runs: 0 });
 const zeroUsageLevels = (): Record<Level, TokenUsage & { runs: number }> =>
   Object.fromEntries(LEVELS.map((l) => [l, zeroRunUsage()])) as Record<
@@ -146,6 +151,7 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
         mergedAfterApproval: 0,
         candidatesByLevel: zeroLevels(),
         feedbackByLevel: zeroTallies(),
+        repliesByLevel: zeroReplies(),
         usage: zeroRunUsage(),
         usageByLevel: zeroUsageLevels(),
       };
@@ -183,12 +189,13 @@ export function buildQuality(records: DecisionRecord[]): QualityReport {
       if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
     }
     for (const f of feedback ?? []) {
-      const t = ensure(f.reviewer).feedbackByLevel[
-        f.level ?? ran.get(f.reviewer) ?? d.strategyLevel
-      ];
+      const q = ensure(f.reviewer);
+      const level = f.level ?? ran.get(f.reviewer) ?? d.strategyLevel;
+      const t = q.feedbackByLevel[level];
       t.posted++;
       t[labelOf(f)]++;
       if (actedOn(f)) t.actedOn++;
+      if (f.reply) addReply(q.repliesByLevel[level], f.reply);
     }
     if (candidate) for (const [name, level] of ran) ensure(name).candidatesByLevel[level]++;
     for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
@@ -279,6 +286,7 @@ export function renderQuality(q: QualityReport): string[] {
   }
   out.push("");
   out.push(...renderPrecision(q));
+  out.push(...renderAcceptance(q));
   out.push(
     `Reviewer agreement (same PR and head, both completed; flagged = a ${FLAG_SEVERITY}+ finding, or any finding from a reviewer that cannot report severity):`,
   );
@@ -318,6 +326,33 @@ export function renderPrecision(q: QualityReport): string[] {
     );
   }
   return out;
+}
+
+/** Per reviewer and level: what the replies say became of the findings. */
+export function renderAcceptance(q: QualityReport): string[] {
+  const out: string[] = [];
+  for (const r of q.reviewers) {
+    for (const l of LEVELS) {
+      const t = r.repliesByLevel[l];
+      if (t.read === 0) continue;
+      const range = acceptanceRange(t);
+      const rate = !range
+        ? "–"
+        : range.low === range.high
+          ? `${range.low}%`
+          : `${range.low}–${range.high}%`;
+      out.push(
+        `  ${r.name} ${l}: replied ${t.accepted + t.declined + t.unclear} of ${t.read}, accepted ${t.accepted} (commit confirmed ${t.commitConfirmed}), declined ${t.declined}, unclear ${t.unclear}, acceptance ${rate}`,
+      );
+    }
+  }
+  if (out.length === 0) return [];
+  return [
+    "Finding acceptance (inline findings, from the replies to them):",
+    ...out,
+    "  Acceptance is not precision: a reply says what was done about a finding, not whether it was right, and AI agents write many of them. Replies of the PR author and collaborators are matched against fixed phrases (bots ignored); a range counts the unclear ones as declined, then as accepted. Commit confirmed = the reply names a commit of the pull request that changed the file after the finding.",
+    "",
+  ];
 }
 
 const fmt = (n: number) => String(Math.round(n));

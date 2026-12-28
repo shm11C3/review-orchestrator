@@ -261,6 +261,90 @@ function precision(useful, wrong) {
 	return useful + wrong === 0 ? null : Math.round(100 * useful / (useful + wrong));
 }
 
+// src/core/reply.ts
+/** Longest part of a reply that is read. */
+const MAX_REPLY_CHARS$1 = 4e3;
+/** The decision is stated up front; later sentences explain it and mention other fixes. */
+const HEAD_SENTENCES = 2;
+/** Most commits looked up for one reply. */
+const MAX_SHAS = 5;
+/** Openers that agree with the finding, alone or before the statement of the fix. */
+const AGREED = /^(?:confirmed|agreed)\b/i;
+const CHANGED = /^(?:fixed|restored|resolved|corrected|addressed|updated|added|removed|raised)\b(?! (?:a|the) (?:comment|note)\b)/i;
+const FIXED_IN = /\bfixed (?:in|by|with|across)\b/i;
+/** "Fixed in" that does not say this finding led to a fix. */
+const NOT_FIXED = /\b(?:not|never|already|be|cannot|\w+n['’]t)(?: \w+)? fixed\b/i;
+const FIXED_JA = /(?:修正|対応|変更)(?:しました|済み)/;
+const DECLINED = /^(?:declin(?:ed|ing)|not chang(?:ed|ing)|no changes? (?:is |are )?(?:needed|required|necessary)|won['’]?t fix|will not fix|wontfix|not a bug|false positive)\b/i;
+const DECLINED_WITHIN = /\b(?:leaving \w+(?: \w+)? as (?:is|it is|they are)|(?:is|are) a false positive|(?:is|are) by design)\b/i;
+const DECLINED_JA = /(?:対応|修正|変更)(?:は)?(?:不要|しません|いたしません)|誤検知|仕様(?:どおり|通り)です/;
+/** Partly done or put off: neither accepted nor declined. */
+const PARTIAL = /^(?:partly|partially|deferred|tracked in|behaviou?r (?:is )?(?:kept|unchanged))\b|一部(?:のみ|だけ)?(?:修正|対応)|見送り/i;
+/** The reply's own words: no code blocks, quotes, HTML comments or generated signature. */
+function ownWords(body) {
+	const text = body.slice(0, MAX_REPLY_CHARS$1).replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "");
+	const lines = [];
+	for (const line of text.split("\n")) {
+		if (/^\s*(?:-{3,}|_{3,}|\*{3,})\s*$/.test(line) && lines.some((l) => l.trim())) break;
+		if (!line.trimStart().startsWith(">")) lines.push(line);
+	}
+	return lines.join("\n").trim();
+}
+/** The label of one reply, from its first sentences. */
+function classifyReply(body) {
+	const head = ownWords(body).replace(/`[^`\n]*`/g, "``").split(/(?<=[.!?])\s+|(?<=。)|\n+/).map((s) => s.replace(/^[\s*_\-#]+/, "").trim()).filter(Boolean).slice(0, HEAD_SENTENCES);
+	if (head.some((s) => PARTIAL.test(s))) return "unclear";
+	const declined = head.some((s) => DECLINED.test(s) || DECLINED_WITHIN.test(s) || DECLINED_JA.test(s));
+	const accepted = head.some((s) => !NOT_FIXED.test(s) && (AGREED.test(s) || CHANGED.test(s) || FIXED_IN.test(s) || FIXED_JA.test(s)));
+	if (accepted === declined) return "unclear";
+	return accepted ? "accepted" : "declined";
+}
+/** Commit ids a reply names, as lowercase hex prefixes. */
+function commitsNamed(body) {
+	const found = ownWords(body).match(/(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])/gi) ?? [];
+	return [...new Set(found.map((s) => s.toLowerCase()))].slice(0, MAX_SHAS);
+}
+/**
+* The reply that decides, from the replies that count, oldest first: the latest one with a
+* plain answer, so a later "thanks" does not hide it.
+*/
+function decidingReply(bodies) {
+	for (const body of bodies.toReversed()) {
+		const label = classifyReply(body);
+		if (label !== "unclear") return {
+			label,
+			body
+		};
+	}
+	return { label: bodies.length > 0 ? "unclear" : "none" };
+}
+const zeroReplyTally = () => ({
+	read: 0,
+	accepted: 0,
+	commitConfirmed: 0,
+	declined: 0,
+	unclear: 0
+});
+function addReply(t, r) {
+	t.read++;
+	if (r.label === "none") return;
+	t[r.label]++;
+	if (r.label === "accepted" && r.commitConfirmed) t.commitConfirmed++;
+}
+/**
+* Share of answered findings that were accepted, as whole percents: `low` counts every
+* unclear reply as declined, `high` as accepted. Null when nothing was answered.
+*/
+function acceptanceRange(t) {
+	const replied = t.accepted + t.declined + t.unclear;
+	if (replied === 0) return null;
+	const percent = (n) => Math.round(100 * n / replied);
+	return {
+		low: percent(t.accepted),
+		high: percent(t.accepted + t.unclear)
+	};
+}
+
 // src/core/sampling.ts
 /**
 * Deterministic number in [0, 1) derived from the inputs, so replaying a decision
@@ -605,6 +689,7 @@ const zeroTally = () => ({
 });
 const zeroSeverities = () => Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
 const zeroTallies = () => Object.fromEntries(LEVELS.map((l) => [l, zeroTally()]));
+const zeroReplies = () => Object.fromEntries(LEVELS.map((l) => [l, zeroReplyTally()]));
 const zeroRunUsage = () => ({
 	...zeroUsage(),
 	runs: 0
@@ -660,6 +745,7 @@ function buildQuality(records) {
 				mergedAfterApproval: 0,
 				candidatesByLevel: zeroLevels$1(),
 				feedbackByLevel: zeroTallies(),
+				repliesByLevel: zeroReplies(),
 				usage: zeroRunUsage(),
 				usageByLevel: zeroUsageLevels()
 			};
@@ -693,10 +779,13 @@ function buildQuality(records) {
 			if ((s.findingsCount ?? 0) === 0 && !s.maxSeverity) q.clean++;
 		}
 		for (const f of feedback ?? []) {
-			const t = ensure(f.reviewer).feedbackByLevel[f.level ?? ran.get(f.reviewer) ?? d.strategyLevel];
+			const q = ensure(f.reviewer);
+			const level = f.level ?? ran.get(f.reviewer) ?? d.strategyLevel;
+			const t = q.feedbackByLevel[level];
 			t.posted++;
 			t[labelOf(f)]++;
 			if (actedOn(f)) t.actedOn++;
+			if (f.reply) addReply(q.repliesByLevel[level], f.reply);
 		}
 		if (candidate) for (const [name, level] of ran) ensure(name).candidatesByLevel[level]++;
 		for (const name of new Set(blockOnReviewers(d.gate.reasons))) ensure(name).blockOnHolds++;
@@ -765,6 +854,7 @@ function renderQuality(q) {
 	}
 	out.push("");
 	out.push(...renderPrecision(q));
+	out.push(...renderAcceptance(q));
 	out.push(`Reviewer agreement (same PR and head, both completed; flagged = a ${FLAG_SEVERITY}+ finding, or any finding from a reviewer that cannot report severity):`);
 	if (q.pairs.length === 0) out.push("  no PR head has two completed reviewers");
 	for (const p of q.pairs) out.push(`  ${p.a} / ${p.b}: ${p.compared} compared, both flagged ${p.counts.both_flagged}, both clean ${p.counts.both_clean}, disagree ${p.counts.disagree}, other ${p.counts.other}`);
@@ -788,6 +878,24 @@ function renderPrecision(q) {
 	}
 	if (out.length > 0) out.push("  Convention: 👍 on a finding = useful, 👎 = wrong or noise (the PR author's or a collaborator's; bots ignored; equal votes count as unlabelled). Precision = useful / (useful + wrong). Acted on = thread resolved or the commented line changed in a later commit. Only inline comments are read; findings in a review body cannot be labelled.", "");
 	return out;
+}
+/** Per reviewer and level: what the replies say became of the findings. */
+function renderAcceptance(q) {
+	const out = [];
+	for (const r of q.reviewers) for (const l of LEVELS) {
+		const t = r.repliesByLevel[l];
+		if (t.read === 0) continue;
+		const range = acceptanceRange(t);
+		const rate = !range ? "–" : range.low === range.high ? `${range.low}%` : `${range.low}–${range.high}%`;
+		out.push(`  ${r.name} ${l}: replied ${t.accepted + t.declined + t.unclear} of ${t.read}, accepted ${t.accepted} (commit confirmed ${t.commitConfirmed}), declined ${t.declined}, unclear ${t.unclear}, acceptance ${rate}`);
+	}
+	if (out.length === 0) return [];
+	return [
+		"Finding acceptance (inline findings, from the replies to them):",
+		...out,
+		"  Acceptance is not precision: a reply says what was done about a finding, not whether it was right, and AI agents write many of them. Replies of the PR author and collaborators are matched against fixed phrases (bots ignored); a range counts the unclear ones as declined, then as accepted. Commit confirmed = the reply names a commit of the pull request that changed the file after the finding.",
+		""
+	];
 }
 const fmt = (n) => String(Math.round(n));
 function usageLine(label, u) {
@@ -5522,7 +5630,7 @@ const LABELLERS = /* @__PURE__ */ new Set([
 /**
 * Feedback on the inline comments the self reviewers posted on one pull request. Read-only.
 * Reviews are found by the self-review marker in their body, so superseded reviews (whose
-* comments are minimized but still carry reactions) are included. Review bodies are not
+* comments are minimized but still carry reactions and replies) are included. Review bodies are not
 * read: GitHub has no REST reactions endpoint for them.
 *
 * `permissions` caches collaborator lookups across pull requests.
@@ -5547,6 +5655,7 @@ async function collectFeedback(gh, repo, number, authorLogin, permissions = /* @
 		}
 		return ok;
 	};
+	const replyOutcome = await replyReader(gh, repo, number, counts);
 	const levels = /* @__PURE__ */ new Map();
 	const levelAt = async (commitId, reviewer) => {
 		if (!commitId) return void 0;
@@ -5586,11 +5695,49 @@ async function collectFeedback(gh, repo, number, authorLogin, permissions = /* @
 				wrong,
 				resolved: t?.isResolved ?? false,
 				outdated: t?.isOutdated ?? false,
-				...level ? { level } : {}
+				...level ? { level } : {},
+				reply: await replyOutcome(c.id)
 			});
 		}
 	}
 	return out;
+}
+/**
+* Reads what the replies to a finding say became of it. Replies count under the same rule as
+* reactions: the PR author or a collaborator, never a bot. A commit is looked up only when a
+* reply names one that the pull request has, so reply text never picks what is requested.
+*/
+async function replyReader(gh, repo, number, counts) {
+	const comments = /* @__PURE__ */ new Map();
+	const replies = /* @__PURE__ */ new Map();
+	for (const c of await gh.listPullReviewComments(repo, number)) {
+		comments.set(c.id, c);
+		if (c.inReplyToId === void 0) continue;
+		replies.set(c.inReplyToId, [...replies.get(c.inReplyToId) ?? [], c]);
+	}
+	let shas;
+	const changes = /* @__PURE__ */ new Map();
+	const confirmed = async (finding, body) => {
+		for (const named of commitsNamed(body)) {
+			shas ??= (await gh.listCommits(repo, number)).commits.map((c) => c.sha);
+			const sha = shas.find((s) => s.startsWith(named));
+			if (!sha) continue;
+			const change = changes.get(sha) ?? await gh.getCommitChange(repo, sha);
+			changes.set(sha, change);
+			if (Date.parse(change.committedAt) > Date.parse(finding.createdAt) && change.paths.includes(finding.path)) return true;
+		}
+		return false;
+	};
+	return async (commentId) => {
+		const bodies = [];
+		for (const r of (replies.get(commentId) ?? []).toSorted((a, b) => a.id - b.id)) if (!isBot(r.userLogin, r.userType) && await counts(r.userLogin)) bodies.push(r.body);
+		const { label, body } = decidingReply(bodies);
+		const finding = comments.get(commentId);
+		return {
+			label,
+			commitConfirmed: label === "accepted" && body !== void 0 && finding !== void 0 ? await confirmed(finding, body) : false
+		};
+	};
 }
 
 // node_modules/@anthropic-ai/sdk/internal/tslib.mjs
@@ -89759,6 +89906,21 @@ var OctokitPort = class {
 			content: x.content
 		}));
 	}
+	async listPullReviewComments(r, number) {
+		return (await this.octokit.paginate(this.octokit.pulls.listReviewComments, {
+			...r,
+			pull_number: number,
+			per_page: 100
+		})).map((c) => ({
+			id: c.id,
+			...c.in_reply_to_id ? { inReplyToId: c.in_reply_to_id } : {},
+			userLogin: c.user?.login ?? "ghost",
+			userType: c.user?.type ?? "User",
+			path: c.path,
+			body: c.body,
+			createdAt: c.created_at
+		}));
+	}
 	async listReviewThreadStates(r, number) {
 		const out = [];
 		let after = null;
@@ -89902,6 +90064,16 @@ var OctokitPort = class {
 		return {
 			commits,
 			truncated: commits.length >= MAX_COMMITS
+		};
+	}
+	async getCommitChange(r, sha) {
+		const { data } = await this.octokit.repos.getCommit({
+			...r,
+			ref: sha
+		});
+		return {
+			committedAt: data.commit.committer?.date ?? "",
+			paths: (data.files ?? []).flatMap((f) => f.previous_filename ? [f.filename, f.previous_filename] : [f.filename])
 		};
 	}
 	async listEarlierHeads(r, number, limit) {

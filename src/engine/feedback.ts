@@ -1,8 +1,9 @@
 import { selfReviewReviewer } from "../adapters/self.js";
 import { type FindingFeedback, isBot, USEFUL_REACTION, WRONG_REACTION } from "../core/feedback.js";
 import { extractDecision } from "../core/decision.js";
+import { commitsNamed, decidingReply, type ReplyOutcome } from "../core/reply.js";
 import type { Level } from "../core/levels.js";
-import type { GitHubPort, RepoRef } from "../github/port.js";
+import type { CommitChange, GitHubPort, RepoRef, ReviewCommentInfo } from "../github/port.js";
 import { CHECK_NAME } from "./publish.js";
 
 /** Permissions that make a user a collaborator whose label counts. */
@@ -11,7 +12,7 @@ const LABELLERS = new Set(["admin", "maintain", "write", "triage"]);
 /**
  * Feedback on the inline comments the self reviewers posted on one pull request. Read-only.
  * Reviews are found by the self-review marker in their body, so superseded reviews (whose
- * comments are minimized but still carry reactions) are included. Review bodies are not
+ * comments are minimized but still carry reactions and replies) are included. Review bodies are not
  * read: GitHub has no REST reactions endpoint for them.
  *
  * `permissions` caches collaborator lookups across pull requests.
@@ -41,6 +42,8 @@ export async function collectFeedback(
     }
     return ok;
   };
+
+  const replyOutcome = await replyReader(gh, repo, number, counts);
 
   // The level a review was posted at comes from the decision recorded on its own head, so
   // findings from earlier heads are not attributed to the level of the latest replay.
@@ -85,8 +88,61 @@ export async function collectFeedback(
         resolved: t?.isResolved ?? false,
         outdated: t?.isOutdated ?? false,
         ...(level ? { level } : {}),
+        reply: await replyOutcome(c.id),
       });
     }
   }
   return out;
+}
+
+/**
+ * Reads what the replies to a finding say became of it. Replies count under the same rule as
+ * reactions: the PR author or a collaborator, never a bot. A commit is looked up only when a
+ * reply names one that the pull request has, so reply text never picks what is requested.
+ */
+async function replyReader(
+  gh: GitHubPort,
+  repo: RepoRef,
+  number: number,
+  counts: (login: string) => Promise<boolean>,
+): Promise<(commentId: number) => Promise<ReplyOutcome>> {
+  const comments = new Map<number, ReviewCommentInfo>();
+  const replies = new Map<number, ReviewCommentInfo[]>();
+  for (const c of await gh.listPullReviewComments(repo, number)) {
+    comments.set(c.id, c);
+    if (c.inReplyToId === undefined) continue;
+    replies.set(c.inReplyToId, [...(replies.get(c.inReplyToId) ?? []), c]);
+  }
+
+  let shas: string[] | undefined;
+  const changes = new Map<string, CommitChange>();
+  const confirmed = async (finding: ReviewCommentInfo, body: string): Promise<boolean> => {
+    for (const named of commitsNamed(body)) {
+      shas ??= (await gh.listCommits(repo, number)).commits.map((c) => c.sha);
+      const sha = shas.find((s) => s.startsWith(named));
+      if (!sha) continue;
+      const change = changes.get(sha) ?? (await gh.getCommitChange(repo, sha));
+      changes.set(sha, change);
+      const after = Date.parse(change.committedAt) > Date.parse(finding.createdAt);
+      if (after && change.paths.includes(finding.path)) return true;
+    }
+    return false;
+  };
+
+  return async (commentId) => {
+    const bodies: string[] = [];
+    // GitHub's ids only grow, so they order the replies.
+    for (const r of (replies.get(commentId) ?? []).toSorted((a, b) => a.id - b.id)) {
+      if (!isBot(r.userLogin, r.userType) && (await counts(r.userLogin))) bodies.push(r.body);
+    }
+    const { label, body } = decidingReply(bodies);
+    const finding = comments.get(commentId);
+    return {
+      label,
+      commitConfirmed:
+        label === "accepted" && body !== undefined && finding !== undefined
+          ? await confirmed(finding, body)
+          : false,
+    };
+  };
 }

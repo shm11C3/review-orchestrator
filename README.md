@@ -439,6 +439,17 @@ posted, useful, wrong, unlabelled, acted on and precision (useful / (useful + wr
 without labels). Findings in a review body cannot be labelled, and older `replay` files
 without feedback still report.
 
+`report` also prints an acceptance line per reviewer and level, from the replies to the same
+findings: how many were answered, accepted, declined or unclear. Acceptance is not precision
+and never changes it. A reply tells you what was done about a finding, not whether the finding
+was right, and AI agents write many replies. Only the PR author's and collaborators' replies
+count, and bots are ignored. The first two sentences are matched against fixed English and
+Japanese phrases, such as "Fixed in <commit>", "Declined", 「修正しました」 or 「対応不要」.
+Anything else is "unclear", so the rate is a range: unclear replies count as declined at the
+low end and as accepted at the high end. "Commit confirmed" means the reply names a commit of
+the pull request that changed the file after the finding. Reply text is never sent to a model
+and is not written to the `replay` file.
+
 ### 4. Or run your own GitHub App
 
 The Action cannot receive clicks on check-run buttons or re-evaluate fork PRs when reviews

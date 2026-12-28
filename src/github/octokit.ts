@@ -3,6 +3,7 @@ import type { AuthorAssociation, ChangedFile, CommitInfo, FileStatus } from "../
 import type {
   CheckRunInfo,
   CheckRunWrite,
+  CommitChange,
   CommitStatusWrite,
   CommentInfo,
   GitHubPort,
@@ -13,6 +14,7 @@ import type {
   ReviewInfo,
   ReviewLineComment,
   ReviewThreadInfo,
+  ReviewCommentInfo,
   ReviewThreadState,
   TreeEntry,
 } from "./port.js";
@@ -313,6 +315,23 @@ export class OctokitPort implements GitHubPort {
     }));
   }
 
+  async listPullReviewComments(r: RepoRef, number: number): Promise<ReviewCommentInfo[]> {
+    const raw = await this.octokit.paginate(this.octokit.pulls.listReviewComments, {
+      ...r,
+      pull_number: number,
+      per_page: 100,
+    });
+    return raw.map((c) => ({
+      id: c.id,
+      ...(c.in_reply_to_id ? { inReplyToId: c.in_reply_to_id } : {}),
+      userLogin: c.user?.login ?? "ghost",
+      userType: c.user?.type ?? "User",
+      path: c.path,
+      body: c.body,
+      createdAt: c.created_at,
+    }));
+  }
+
   async listReviewThreadStates(r: RepoRef, number: number): Promise<ReviewThreadState[]> {
     const out: ReviewThreadState[] = [];
     let after: string | null = null;
@@ -444,6 +463,16 @@ export class OctokitPort implements GitHubPort {
       verified: c.commit.verification?.verified === true,
     }));
     return { commits, truncated: commits.length >= MAX_COMMITS };
+  }
+
+  async getCommitChange(r: RepoRef, sha: string): Promise<CommitChange> {
+    const { data } = await this.octokit.repos.getCommit({ ...r, ref: sha });
+    return {
+      committedAt: data.commit.committer?.date ?? "",
+      paths: (data.files ?? []).flatMap((f) =>
+        f.previous_filename ? [f.filename, f.previous_filename] : [f.filename],
+      ),
+    };
   }
 
   async listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]> {

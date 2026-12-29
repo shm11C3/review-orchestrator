@@ -76175,6 +76175,11 @@ const MIN_EXTRA_CHARS = 4e3;
 const MAX_COMMIT_CHARS = 4e3;
 const MAX_ISSUES = 3;
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+/** GitHub hides everything after an unclosed comment too. */
+function withoutComments(body) {
+	const [first = "", ...rest] = body.split("<!--");
+	return [first, ...rest.map((p) => p.includes("-->") ? p.slice(p.indexOf("-->") + 3) : "")].join("");
+}
 /**
 * Issues of the same repository that the description links with a keyword ("Closes #12",
 * "Part of #7", also a full URL or owner/name#12), in order. A bare "#12" is not a link:
@@ -76186,7 +76191,7 @@ function linkedIssues(body, repo) {
 	const link = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|references|part of|related to|relates to|implements|addresses|follow[- ]up (?:to|of)):?\\s+${ref}((?:\\s*(?:,|and|&)\\s*${ref})*)`, "gi");
 	const more = new RegExp(ref, "gi");
 	const found = /* @__PURE__ */ new Set();
-	const text = body.replace(/<!--[\s\S]*?-->/g, "").replace(/```[\s\S]*?```/g, "");
+	const text = withoutComments(body).replace(/```[\s\S]*?```/g, "");
 	for (const m of text.matchAll(link)) {
 		found.add(Number(m[1]));
 		for (const n of (m[2] ?? "").matchAll(more)) found.add(Number(n[1]));
@@ -88548,6 +88553,8 @@ const caseSchema = strictObject({
 	title: string(),
 	base: sha,
 	head: sha,
+	/** The description the reviewer gets. It must not hint at an expected problem or its fix. */
+	body: optional(string(), ""),
 	expected: array(expectedSchema)
 });
 /** Reads a JSON Lines case file. Errors name the line. */
@@ -88657,6 +88664,18 @@ var CloneSource = class {
 			files,
 			truncated: false
 		};
+	}
+	async listCommits(_r, base, head) {
+		await Promise.all([this.ensureCommit(base), this.ensureCommit(head)]);
+		return (await this.git("log", "--reverse", "-z", "--format=%H%n%B", `${base}..${head}`)).split("\0").filter(Boolean).map((entry) => {
+			const [sha = "", ...message] = entry.split("\n");
+			return {
+				sha,
+				authorLogin: null,
+				verified: false,
+				message: message.join("\n").trim()
+			};
+		});
 	}
 	async getTree(_r, commitSha) {
 		await this.ensureCommit(commitSha);
@@ -88775,24 +88794,27 @@ async function judge(client, expected, findings) {
 * GitHub as the reviewer sees it in an evaluation: the repository at the case's commits and no
 * earlier reviews (the real pull request holds the answers). Any other call is an error.
 */
-function readOnlyPort(source) {
+function readOnlyPort(source, c) {
 	return new Proxy({
 		getTree: (r, sha) => source.getTree(r, sha),
 		getBlobText: (r, sha) => source.getBlobText(r, sha),
 		getArchive: (r, sha) => source.getArchive(r, sha),
+		listCommits: async (r) => ({
+			commits: await source.listCommits(r, c.base, c.head),
+			truncated: false
+		}),
 		listReviews: async () => [],
 		listIssueComments: async () => [],
 		listReviewThreads: async () => []
 	}, { get(target, name) {
 		const value = Reflect.get(target, name);
 		if (value !== void 0) return value;
-		return () => {
+		return async () => {
 			throw new Error(`${String(name)} is not available in an evaluation`);
 		};
 	} });
 }
 async function runEvaluation(o) {
-	const gh = readOnlyPort(o.source);
 	const jobs = o.cases.flatMap((c) => {
 		const [owner = "", name = ""] = c.repo.split("/");
 		const repo = {
@@ -88826,7 +88848,7 @@ async function runEvaluation(o) {
 		try {
 			const { files, truncated } = await job.getFiles();
 			const a = await job.reviewer.analyze({
-				gh,
+				gh: readOnlyPort(o.source, c),
 				repo: job.repo,
 				ctx: {
 					repo: {
@@ -88835,7 +88857,7 @@ async function runEvaluation(o) {
 					},
 					number: c.pr,
 					title: c.title,
-					body: "",
+					body: c.body ?? "",
 					author: {
 						login: "author",
 						association: "MEMBER",
@@ -92086,6 +92108,8 @@ var OctokitPort = class {
 				...r,
 				issue_number: number
 			});
+			const home = `/repos/${r.owner}/${r.repo}`.toLowerCase();
+			if (!data.repository_url.toLowerCase().endsWith(home)) return null;
 			return {
 				number: data.number,
 				title: data.title,

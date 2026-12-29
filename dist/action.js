@@ -94130,6 +94130,11 @@ const MIN_EXTRA_CHARS = 4e3;
 const MAX_COMMIT_CHARS = 4e3;
 const MAX_ISSUES = 3;
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+/** GitHub hides everything after an unclosed comment too. */
+function withoutComments(body) {
+	const [first = "", ...rest] = body.split("<!--");
+	return [first, ...rest.map((p) => p.includes("-->") ? p.slice(p.indexOf("-->") + 3) : "")].join("");
+}
 /**
 * Issues of the same repository that the description links with a keyword ("Closes #12",
 * "Part of #7", also a full URL or owner/name#12), in order. A bare "#12" is not a link:
@@ -94141,7 +94146,7 @@ function linkedIssues(body, repo) {
 	const link = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|references|part of|related to|relates to|implements|addresses|follow[- ]up (?:to|of)):?\\s+${ref}((?:\\s*(?:,|and|&)\\s*${ref})*)`, "gi");
 	const more = new RegExp(ref, "gi");
 	const found = /* @__PURE__ */ new Set();
-	const text = body.replace(/<!--[\s\S]*?-->/g, "").replace(/```[\s\S]*?```/g, "");
+	const text = withoutComments(body).replace(/```[\s\S]*?```/g, "");
 	for (const m of text.matchAll(link)) {
 		found.add(Number(m[1]));
 		for (const n of (m[2] ?? "").matchAll(more)) found.add(Number(n[1]));
@@ -108836,6 +108841,8 @@ var OctokitPort = class {
 				...r,
 				issue_number: number
 			});
+			const home = `/repos/${r.owner}/${r.repo}`.toLowerCase();
+			if (!data.repository_url.toLowerCase().endsWith(home)) return null;
 			return {
 				number: data.number,
 				title: data.title,

@@ -9,6 +9,14 @@ const MAX_ISSUES = 3;
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 
+/** GitHub hides everything after an unclosed comment too. */
+function withoutComments(body: string): string {
+  const [first = "", ...rest] = body.split("<!--");
+  return [first, ...rest.map((p) => (p.includes("-->") ? p.slice(p.indexOf("-->") + 3) : ""))].join(
+    "",
+  );
+}
+
 /**
  * Issues of the same repository that the description links with a keyword ("Closes #12",
  * "Part of #7", also a full URL or owner/name#12), in order. A bare "#12" is not a link:
@@ -23,7 +31,7 @@ export function linkedIssues(body: string, repo: RepoRef): number[] {
   const more = new RegExp(ref, "gi");
   const found = new Set<number>();
   // Quoted code and HTML comments (template hints) are not links.
-  const text = body.replace(/<!--[\s\S]*?-->/g, "").replace(/```[\s\S]*?```/g, "");
+  const text = withoutComments(body).replace(/```[\s\S]*?```/g, "");
   for (const m of text.matchAll(link)) {
     found.add(Number(m[1]));
     for (const n of (m[2] ?? "").matchAll(more)) found.add(Number(n[1]));

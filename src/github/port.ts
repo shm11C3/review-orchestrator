@@ -241,11 +241,14 @@ export interface GitHubPort {
    */
   listEarlierHeads(r: RepoRef, number: number, limit: number): Promise<string[]>;
   /**
+   * An issue of the repository, or null when it does not exist or was moved to another
+   * repository. Read-only.
+   */
+  getIssue(r: RepoRef, number: number): Promise<IssueInfo | null>;
+  /**
    * Who wrote each commit of the pull request and whether GitHub verified its signature.
    * `truncated` is true when the pull request has more commits than were listed.
    */
-  /** An issue of the repository, or null when it does not exist. Read-only. */
-  getIssue(r: RepoRef, number: number): Promise<IssueInfo | null>;
   listCommits(r: RepoRef, number: number): Promise<{ commits: CommitInfo[]; truncated: boolean }>;
   /** One commit of the repository (read-only). */
   getCommitChange(r: RepoRef, sha: string): Promise<CommitChange>;

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { linkedIssues, loadIntent } from "../src/adapters/intent.js";
 import { SelfReviewer } from "../src/adapters/self.js";
 import type { RunContext } from "../src/adapters/types.js";
+import { OctokitPort } from "../src/github/octokit.js";
 import type { IssueInfo } from "../src/github/port.js";
 import { loadPolicy } from "../src/policy/load.js";
 import { FakeGitHub, FakeLlm, file, prContext, REPO } from "./fakes.js";
@@ -28,9 +29,29 @@ describe("linkedIssues", () => {
     ["see #9 and PR #10", []],
     ["Closes other/repo#1, fixes https://github.com/other/app/issues/2", []],
     ["<!-- Closes #1 -->\n```\nCloses #2\n```", []],
+    ["Closes #1 <!-- Closes #2 --> Closes #3 <!-- Closes #4", [1, 3]],
     ["prefixes #4", []],
   ])("%s", (body, expected) => {
     expect(linkedIssues(body, REPO)).toEqual(expected);
+  });
+});
+
+describe("OctokitPort.getIssue", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Protects: an issue moved to another (maybe private) repository is not read. GitHub
+  // redirects to it, so the answer names the new home.
+  it("returns null for a transferred issue", async () => {
+    const answer = (home: string) => {
+      const body = { number: 7, title: "t", body: "b", user: { login: "boss" } };
+      const data = { ...body, repository_url: `https://api.github.com/repos/${home}` };
+      const headers = { "content-type": "application/json" };
+      vi.stubGlobal("fetch", async () => new Response(JSON.stringify(data), { headers }));
+      return new OctokitPort("token").getIssue(REPO, 7);
+    };
+    expect(await answer("Acme/App")).toMatchObject({ number: 7, body: "b" });
+    expect(await answer("acme/secret")).toBeNull();
+    expect(await answer("other/acme/app-x")).toBeNull();
   });
 });
 

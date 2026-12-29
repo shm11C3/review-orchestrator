@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { SelfReviewer } from "../adapters/self.js";
 import { UsageCollector } from "../core/usage.js";
-import type { ChangedFile, Finding, ReviewVerdict, TokenUsage } from "../core/types.js";
+import type { ChangedFile, CommitInfo, Finding, ReviewVerdict, TokenUsage } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
 import type { Policy } from "../policy/schema.js";
@@ -15,6 +15,8 @@ export interface EvalSource extends Pick<GitHubPort, "getTree" | "getBlobText" |
     base: string,
     head: string,
   ): Promise<{ files: ChangedFile[]; truncated: boolean }>;
+  /** The commits of `head` that are not in `base`, oldest first. */
+  listCommits(r: RepoRef, base: string, head: string): Promise<CommitInfo[]>;
 }
 
 export interface EvalRecord {
@@ -74,11 +76,15 @@ async function judge(
  * GitHub as the reviewer sees it in an evaluation: the repository at the case's commits and no
  * earlier reviews (the real pull request holds the answers). Any other call is an error.
  */
-function readOnlyPort(source: EvalSource): GitHubPort {
+function readOnlyPort(source: EvalSource, c: EvalCase): GitHubPort {
   const allowed: Partial<GitHubPort> = {
     getTree: (r, sha) => source.getTree(r, sha),
     getBlobText: (r, sha) => source.getBlobText(r, sha),
     getArchive: (r, sha) => source.getArchive(r, sha),
+    listCommits: async (r) => ({
+      commits: await source.listCommits(r, c.base, c.head),
+      truncated: false,
+    }),
     listReviews: async () => [],
     listIssueComments: async () => [],
     listReviewThreads: async () => [],
@@ -87,7 +93,7 @@ function readOnlyPort(source: EvalSource): GitHubPort {
     get(target, name) {
       const value = Reflect.get(target, name) as unknown;
       if (value !== undefined) return value;
-      return () => {
+      return async () => {
         throw new Error(`${String(name)} is not available in an evaluation`);
       };
     },
@@ -109,7 +115,6 @@ export interface EvalOptions {
 }
 
 export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
-  const gh = readOnlyPort(o.source);
   const jobs = o.cases.flatMap((c) => {
     const [owner = "", name = ""] = c.repo.split("/");
     const repo = { owner, repo: name };
@@ -141,14 +146,13 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
       const { files, truncated } = await job.getFiles();
       const a = await job.reviewer.analyze(
         {
-          gh,
+          gh: readOnlyPort(o.source, c),
           repo: job.repo,
           ctx: {
             repo: { owner: job.repo.owner, name: job.repo.repo },
             number: c.pr,
             title: c.title,
-            // The description on GitHub may have been edited after the review, with the fix.
-            body: "",
+            body: c.body ?? "",
             author: { login: "author", association: "MEMBER", isBot: false },
             headSha: c.head,
             baseSha: c.base,

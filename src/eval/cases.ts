@@ -24,9 +24,11 @@ const caseSchema = v.strictObject({
   title: v.string(),
   base: sha,
   head: sha,
+  /** The description the reviewer gets. It must not hint at an expected problem or its fix. */
+  body: v.optional(v.string(), ""),
   expected: v.array(expectedSchema),
 });
-export type EvalCase = v.InferOutput<typeof caseSchema>;
+export type EvalCase = v.InferInput<typeof caseSchema>;
 export type ExpectedProblem = v.InferOutput<typeof expectedSchema>;
 
 /** Reads a JSON Lines case file. Errors name the line. */

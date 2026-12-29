@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
-import type { ChangedFile, FileStatus } from "../core/types.js";
+import type { ChangedFile, CommitInfo, FileStatus } from "../core/types.js";
 import type { RepoRef, TreeEntry } from "../github/port.js";
 import type { EvalSource } from "./run.js";
 
@@ -97,6 +97,18 @@ export class CloneSource implements EvalSource {
       });
     }
     return { files, truncated: false };
+  }
+
+  async listCommits(_r: RepoRef, base: string, head: string): Promise<CommitInfo[]> {
+    await Promise.all([this.ensureCommit(base), this.ensureCommit(head)]);
+    const log = await this.git("log", "--reverse", "-z", "--format=%H%n%B", `${base}..${head}`);
+    return log
+      .split("\0")
+      .filter(Boolean)
+      .map((entry) => {
+        const [sha = "", ...message] = entry.split("\n");
+        return { sha, authorLogin: null, verified: false, message: message.join("\n").trim() };
+      });
   }
 
   async getTree(_r: RepoRef, commitSha: string) {

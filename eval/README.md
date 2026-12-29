@@ -11,7 +11,7 @@ reports, and what else it reports. It never writes to GitHub.
   reported and Claude missed (those 4 commits are in the first set too), and 15 that Claude
   itself reported there and the author fixed (cause `found-by-claude`). On the other 7, no reviewer
   reported anything.
-- `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `two-stage` and `both`.
+- `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `intent`, `two-stage` and `both`.
 
 ```bash
 export ANTHROPIC_API_KEY=...
@@ -46,12 +46,13 @@ OIDC token, so it must not be saved.
 - A model decides whether a finding reports a known problem. Check its matches in the `--out` file.
 - The prompts were written after reading these problems, so a gain here can overstate the gain on
   new pull requests. Add new misses as cases, and confirm on pull requests that are not in the set.
-- The pull request description is left out: on GitHub it may have been edited after the review and
-  give the answer away.
+- A case's `body` is the summary of today's description, without what hints at an expected problem.
+  It was edited after some of these commits, so it can promise something the commit does not do yet.
+  Cases without `body` have no description. Linked issues are never read.
 
 ## Adding a case
 
 One JSON object per line: `id`, `repo`, `pr`, `title`, `base` and `head` (full commit SHAs) and
 `expected`, a list of `{ id, path, problem, cause }`. Write `problem` in your own words, so that
 someone who has not seen the pull request can tell whether a finding reports it. `cause` only groups
-the results.
+the results. Optional: `body`, the description. Leave out of it whatever gives an expected problem or its fix away.

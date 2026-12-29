@@ -525,6 +525,9 @@ export class OctokitPort implements GitHubPort {
   async getIssue(r: RepoRef, number: number): Promise<IssueInfo | null> {
     try {
       const { data } = await this.octokit.issues.get({ ...r, issue_number: number });
+      // GitHub redirects a transferred issue to its new repository, which may be private.
+      const home = `/repos/${r.owner}/${r.repo}`.toLowerCase();
+      if (!data.repository_url.toLowerCase().endsWith(home)) return null;
       return {
         number: data.number,
         title: data.title,

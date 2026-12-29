@@ -6,6 +6,7 @@ import { patchKey } from "../core/patch-key.js";
 import type { Decision, ReviewStep } from "../core/types.js";
 import { collectContext } from "../github/context.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
+import type { DecisionClientFactory } from "../llm/decision.js";
 import type { LlmClient } from "../llm/client.js";
 import {
   instructionFiles,
@@ -56,6 +57,7 @@ export interface HandleOptions {
    */
   existingOnly?: boolean;
   llmFactory?: (c: LlmConfig) => LlmClient;
+  decisionClientFactory?: DecisionClientFactory;
   adapters?: Map<string, ReviewerAdapter>;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
@@ -351,6 +353,9 @@ export async function handlePullRequest(
           noLlm: opts.noLlm ?? false,
           ...(triageInstructions !== undefined ? { triageInstructions } : {}),
           ...(opts.llmFactory ? { llmFactory: opts.llmFactory } : {}),
+          ...(opts.decisionClientFactory
+            ? { decisionClientFactory: opts.decisionClientFactory }
+            : {}),
           now,
           log,
         })));

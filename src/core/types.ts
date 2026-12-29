@@ -116,6 +116,30 @@ export interface TriageResult {
    * only acted on when `triage.require_human` is on.
    */
   requiresMaintainer?: boolean;
+  /** What the decision model in front of the LLM answered (`triage.decision_model`). */
+  decisionModel?: DecisionModelRecord;
+}
+
+/**
+ * The decision model's own answer, recorded whether or not it was used, so its thresholds
+ * can be checked against the LLM's results.
+ */
+export interface DecisionModelRecord {
+  model: string;
+  stage: "shadow" | "trusted";
+  /** `min_confidence` at the time of the decision. */
+  minConfidence: number;
+  /** True when this answer was the triage result and the LLM was not asked. */
+  used: boolean;
+  /** Most probable level; absent when the call failed. */
+  level?: Level;
+  probability?: number;
+  probabilities?: Partial<Record<Level, number>>;
+  /** Probability that a maintainer is needed; only with `triage.require_human`. */
+  maintainerProbability?: number;
+  error?: string;
+  /** Tokens of the decision model's call; `TriageResult.usage` holds only the LLM's. */
+  usage?: TokenUsage;
 }
 
 export type DowngradeReason =

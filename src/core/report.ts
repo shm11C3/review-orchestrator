@@ -1,4 +1,9 @@
 import type { Policy } from "../policy/schema.js";
+import {
+  buildDecisionModelReport,
+  type DecisionModelReport,
+  renderDecisionModelReport,
+} from "./decision-model-report.js";
 import type { FindingFeedback } from "./feedback.js";
 import { LEVELS, type Level } from "./levels.js";
 import { buildQuality, type QualityReport, renderQuality } from "./reviewer-quality.js";
@@ -39,6 +44,7 @@ export interface Report {
   reviewerLoad: Record<string, { primary: number; cascade: number; audit: number }>;
   classes: ClassReport[];
   quality: QualityReport;
+  decisionModels: DecisionModelReport[];
 }
 
 /** Initial promotion thresholds (spec §6.4); doubled for classes with no checker. */
@@ -90,6 +96,7 @@ export function buildReport(records: DecisionRecord[], policy?: Policy): Report 
     reviewerLoad: {},
     classes: [],
     quality: buildQuality(records),
+    decisionModels: buildDecisionModelReport(records),
   };
   const classes = new Map<string, Omit<ClassReport, "recommendation">>();
   const ensure = (name: string) => {
@@ -177,6 +184,8 @@ export function renderReport(r: Report, reviewersOfInterest: string[] = []): str
   out.push("");
   const quality = renderQuality(r.quality);
   if (quality.length > 0) out.push(...quality, "");
+  const decisionModels = renderDecisionModelReport(r.decisionModels);
+  if (decisionModels.length > 0) out.push(...decisionModels, "");
   out.push("Downgrade classes:");
   for (const c of r.classes) {
     out.push(

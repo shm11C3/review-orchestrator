@@ -38,6 +38,8 @@ export interface CommitInfo {
   authorLogin: string | null;
   /** GitHub verified the commit's signature. */
   verified: boolean;
+  /** Commit message. Written by the author: untrusted text. */
+  message?: string;
 }
 
 export interface PullRequestContext {

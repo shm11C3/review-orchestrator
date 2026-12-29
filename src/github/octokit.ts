@@ -7,6 +7,7 @@ import type {
   CommitStatusWrite,
   CommentInfo,
   GitHubPort,
+  IssueInfo,
   PullInfo,
   ReactionInfo,
   RepoRef,
@@ -521,6 +522,23 @@ export class OctokitPort implements GitHubPort {
       : null;
   }
 
+  async getIssue(r: RepoRef, number: number): Promise<IssueInfo | null> {
+    try {
+      const { data } = await this.octokit.issues.get({ ...r, issue_number: number });
+      return {
+        number: data.number,
+        title: data.title,
+        body: data.body ?? "",
+        authorLogin: data.user?.login ?? "ghost",
+        association: data.author_association ?? "NONE",
+        isPullRequest: data.pull_request !== undefined,
+      };
+    } catch (e) {
+      if (isNotFound(e) || (e as { status?: number }).status === 410) return null;
+      throw e;
+    }
+  }
+
   async listCommits(r: RepoRef, number: number) {
     // One page: a pull request with more commits is treated as not listed (fail closed).
     const { data } = await this.octokit.pulls.listCommits({
@@ -532,6 +550,7 @@ export class OctokitPort implements GitHubPort {
       sha: c.sha,
       authorLogin: c.author?.login ?? null,
       verified: c.commit.verification?.verified === true,
+      message: c.commit.message,
     }));
     return { commits, truncated: commits.length >= MAX_COMMITS };
   }

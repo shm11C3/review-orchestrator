@@ -279,8 +279,9 @@ for the new head. A file without a patch, or a truncated file list, always gets 
 
 ### Two-stage review and repository rules
 
-Two options help a Claude reviewer miss less. Both are off by default
-([ADR 0020](docs/adr/0020-two-stage-review-and-repository-rules.md)):
+Three options are meant to help an LLM reviewer miss less. All are off by default
+([ADR 0020](docs/adr/0020-two-stage-review-and-repository-rules.md),
+[ADR 0027](docs/adr/0027-check-the-change-against-its-intent.md)):
 
 ```yaml
 reviewers:
@@ -289,6 +290,7 @@ reviewers:
     model: claude-opus-5-5
     passes: two_stage # default: single
     context:
+      intent: true
       guidelines:
         agents_md: true # the default once `guidelines` is set
         files:
@@ -304,6 +306,10 @@ reviewers:
   changed file. They are read from the base commit, so a pull request cannot change the rules it
   is reviewed by. Paths matching `model_input.exclude` are never sent. The step note names the
   rules that were sent and those left out (over 60,000 characters, or missing).
+- `context.intent` adds the commit messages and up to three issues of the same repository that the
+  description links with a keyword (`Closes #12`, `Part of #7`), and has the reviewer check what
+  they promise against the code. They are claims to check: "tested" or "out of scope" never makes
+  a finding go away. The step note counts the checks.
 
 To see whether an option helps before you turn it on, run past commits through both reviewers
 with `eval-review` ([eval/README.md](eval/README.md)).

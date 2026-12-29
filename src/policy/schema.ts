@@ -206,6 +206,11 @@ const reviewerContextSchema = v.strictObject({
    * reads the rest of the diff with a tool (ADR 0025). Default: `max_patch_chars`. Without repository tools it has no effect.
    */
   inline_patch_chars: v.optional(positiveInt),
+  /**
+   * Also send the commit messages and the issues the description links, and have the reviewer
+   * check what they say against the code (ADR 0027).
+   */
+  intent: v.optional(v.boolean(), false),
   guidelines: v.optional(guidelinesSchema),
 });
 export type ReviewerContext = v.InferOutput<typeof reviewerContextSchema>;

@@ -124,6 +124,17 @@ export interface ReviewThreadState {
   line: number | null;
 }
 
+/** An issue, or a pull request read as one. */
+export interface IssueInfo {
+  number: number;
+  title: string;
+  body: string;
+  authorLogin: string;
+  /** The author's association with the repository, as GitHub gives it ("OWNER", "NONE", ...). */
+  association: string;
+  isPullRequest: boolean;
+}
+
 export interface CommentInfo {
   id?: number;
   /** GraphQL node id, needed to minimize the comment. */
@@ -233,6 +244,8 @@ export interface GitHubPort {
    * Who wrote each commit of the pull request and whether GitHub verified its signature.
    * `truncated` is true when the pull request has more commits than were listed.
    */
+  /** An issue of the repository, or null when it does not exist. Read-only. */
+  getIssue(r: RepoRef, number: number): Promise<IssueInfo | null>;
   listCommits(r: RepoRef, number: number): Promise<{ commits: CommitInfo[]; truncated: boolean }>;
   /** One commit of the repository (read-only). */
   getCommitChange(r: RepoRef, sha: string): Promise<CommitChange>;

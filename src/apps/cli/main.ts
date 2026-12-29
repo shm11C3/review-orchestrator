@@ -316,7 +316,7 @@ function initRepository(values: {
     `Pin ${workflowKind === "reusable" ? reusableWorkflowRef(actionRef) : actionRef} in the workflow to a commit SHA once you have tried it.`,
   );
   steps.push(
-    "On a public repository, allow pull_request_target for this workflow: Settings > Actions > Policies, a new active policy that targets .github/workflows/review-orchestrator.yml, with Restrict events allowing pull_request_target, pull_request_review, issue_comment and workflow_dispatch. GitHub blocks pull_request_target there by default since 2026-12-02, and the run then fails at startup with no job.",
+    "On a public repository, allow pull_request_target for this workflow: Settings > Actions > Policies, a new active policy that targets .github/workflows/review-orchestrator.yml, with Restrict events allowing pull_request_target, pull_request_review, issue_comment and workflow_dispatch. GitHub blocks pull_request_target there by default since 2026-12-02, and the run then fails at startup with no job. The README has a gh api command that creates the policy.",
   );
   steps.push(
     "Commit both files to the default branch. The policy is read from the base branch, so it applies to pull requests opened after the merge.",

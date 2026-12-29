@@ -566,7 +566,33 @@ the run ends as "Startup failure" with no job, no label and no gate. Allow it fo
 only, in Settings > Actions > Policies: a new active policy that targets
 `.github/workflows/review-orchestrator.yml`, with "Restrict events" allowing
 `pull_request_target`, `pull_request_review`, `issue_comment` and `workflow_dispatch` (it is
-an allowlist, so an event left out is blocked too). Private repositories are not affected.
+an allowlist, so an event left out is blocked too). An active policy without that rule does not
+lift the block. Private repositories are not affected. With admin rights, this creates it:
+
+```bash
+gh api -X POST repos/<owner>/<repo>/actions/policies --input - <<'EOF'
+{
+  "name": "allow-review-orchestrator",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": { "include": [".github/workflows/review-orchestrator.yml"], "exclude": [] }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": [
+          "pull_request_target",
+          "pull_request_review",
+          "issue_comment",
+          "workflow_dispatch"
+        ]
+      }
+    }
+  ]
+}
+EOF
+```
 
 The workflow uses `pull_request_target` so it works for forks. That is safe only because
 nothing from the PR is checked out or executed. The policy is always read from the base

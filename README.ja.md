@@ -456,7 +456,33 @@ CodeRabbitには、そのPRを一度レビューするまで依頼します。�
 実行はジョブもラベルもゲートもないまま「Startup failure」で終わります。Settings > Actions > Policies で、
 `.github/workflows/review-orchestrator.yml` だけを対象にした有効なポリシーを作り、「Restrict events」で
 `pull_request_target`、`pull_request_review`、`issue_comment`、`workflow_dispatch` を許可してください
-（許可リストなので、書かなかったイベントもブロックされます）。非公開リポジトリには影響しません。
+（許可リストなので、書かなかったイベントもブロックされます）。このルールのないポリシーを有効にしても、
+ブロックは解除されません。非公開リポジトリには影響しません。管理者権限があれば、次のコマンドで作れます。
+
+```bash
+gh api -X POST repos/<owner>/<repo>/actions/policies --input - <<'EOF'
+{
+  "name": "allow-review-orchestrator",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": { "include": [".github/workflows/review-orchestrator.yml"], "exclude": [] }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": [
+          "pull_request_target",
+          "pull_request_review",
+          "issue_comment",
+          "workflow_dispatch"
+        ]
+      }
+    }
+  ]
+}
+EOF
+```
 
 ワークフローは `pull_request_target` を使うので、フォークからのPRでも動きます。これが安全なのは、
 PRの内容をチェックアウトも実行もしないからです。ポリシーは常にベースコミットから読むので、PRが

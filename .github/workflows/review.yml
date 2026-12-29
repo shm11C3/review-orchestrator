@@ -114,7 +114,9 @@ jobs:
     concurrency:
       # One run per PR; a new push cancels the waiting run (this is also the debounce).
       # github.run_id keeps the group valid for a manual run without a PR number.
-      group: review-orchestrator-${{ github.event.pull_request.number || github.event.inputs.pr-number || github.run_id }}
+      # A dry run has its own group: it writes nothing, and in a shared one it and the real
+      # run would cancel each other (this repository's smoke test runs next to its review).
+      group: review-orchestrator-${{ inputs.dry-run && 'dry-run-' || '' }}${{ github.event.pull_request.number || github.event.inputs.pr-number || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request_target' || github.event_name == 'pull_request' }}
     steps:
       - name: Check out review-orchestrator itself (never the pull request)

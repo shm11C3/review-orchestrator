@@ -6,6 +6,7 @@ import type {
   CommitChange,
   CommitStatusWrite,
   GitHubPort,
+  IssueInfo,
   PullInfo,
   ReactionInfo,
   RepoRef,
@@ -310,6 +311,12 @@ export class FakeGitHub implements GitHubPort {
   async findCheckRun(_r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null> {
     const run = this.checkRuns.toReversed().find((c) => c.headSha === headSha && c.name === name);
     return run ? { id: run.id, summary: run.summary, status: run.status, title: run.title } : null;
+  }
+  issues = new Map<number, IssueInfo>();
+  issueCalls: number[] = [];
+  async getIssue(_r: RepoRef, number: number) {
+    this.issueCalls.push(number);
+    return this.issues.get(number) ?? null;
   }
   /** Commits per pull request, for listCommits; `commitCalls` counts the calls. */
   commits = new Map<number, CommitInfo[]>();

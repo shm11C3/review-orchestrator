@@ -70,6 +70,11 @@ describe("CloneSource", () => {
     expect(files[3]?.patch).toBeUndefined();
   });
 
+  it("lists the commits that the base does not have, with their messages", async () => {
+    const commits = await new CloneSource(clone).listCommits(REPO, base, head);
+    expect(commits).toEqual([{ sha: head, authorLogin: null, verified: false, message: "change" }]);
+  });
+
   it("reads the tree and the files of a commit", async () => {
     const source = new CloneSource(clone);
     const { entries } = await source.getTree(REPO, head);

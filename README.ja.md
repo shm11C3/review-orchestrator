@@ -183,8 +183,9 @@ reviewers:
 
 ### 2段階レビューとリポジトリの規約
 
-Claudeのレビュアーの見逃しを減らすための設定が2つあります。どちらも既定では無効です
-（[ADR 0020](docs/adr/0020-two-stage-review-and-repository-rules.md)）。
+Claudeのレビュアーの見逃しを減らすための設定が3つあります。どれも既定では無効です
+（[ADR 0020](docs/adr/0020-two-stage-review-and-repository-rules.md)、
+[ADR 0027](docs/adr/0027-check-the-change-against-its-intent.md)）。
 
 ```yaml
 reviewers:
@@ -193,6 +194,7 @@ reviewers:
     model: claude-opus-5-5
     passes: two_stage # 既定は single
     context:
+      intent: true
       guidelines:
         agents_md: true # guidelines を書いたときの既定
         files:
@@ -206,6 +208,9 @@ reviewers:
   `paths` が変更したファイルに一致した `files` です。ベースコミットから読むので、PRが自分を審査する規約を
   変えることはできません。`model_input.exclude` に一致するパスは送りません。渡した規約と、渡せなかった規約
   （合計60,000文字を超えた、またはファイルがない）は、ステップの `note` に残ります。
+- `context.intent` は、コミットの説明と、PRの説明がキーワード（`Closes #12`、`Part of #7` など）でリンクした
+  同じリポジトリのIssueを3件まで加え、そこに書かれたことをコードと照らし合わせさせます。確かめる対象として
+  扱うので、「テスト済み」「対象外」と書いてあっても指摘は消えません。照らし合わせた件数は `note` に残ります。
 
 有効にする前に、`eval-review` で過去のコミットを両方のレビュアーに通して比べられます（[eval/README.md](eval/README.md)）。
 

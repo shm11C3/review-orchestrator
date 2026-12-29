@@ -188,6 +188,7 @@ reviewers:
 - `instructions_path` のファイルは、トリアージの指示ファイルと同じくベースブランチから読み、ポリシーのハッシュに含める。変更するPRはルールの有無にかかわらずL4・下限L4（`reviewer-instructions`）で、コメントによる承認は受け付けない。
 - `full_files: true` のとき、変更されたファイル（削除を除く）の、headコミットでの内容を差分の後ろに `<untrusted kind="file">` で区切って加える。`max_patch_chars` の残りの範囲内で、入らないファイルは省く（最大50ファイル）。`model_input.exclude` に一致するファイル（リネーム前後のどちらかが一致する場合を含む）は取得も送信もしない。
 - `context.inline_patch_chars`（ADR 0025、既定は `max_patch_chars` と同じ）: メッセージに入れる差分の上限。残りは `read_diff` で読ませる。ツールを使えないレビュアーには効かない。
+- `context.intent`（ADR 0027、既定 `false`）: コミットの説明と、説明がキーワードでリンクした同じリポジトリのIssue（3件まで）を渡し、変更後に成り立つべきことをコードと照らし合わせさせる。結果の件数を `note` に残す。
 - `tools`（ADR 0017）: `repository`（既定 `true`）と `max_calls`（既定 20）。`anthropic` / `bedrock` のレビュアーは、レビュー中にリポジトリを読み取り専用で調べられる。`openai-compatible` にはツールのループがないので、`tools` は無視される。詳細は下の「検証済みの指摘とリポジトリツール」。
 
 - `passes`（ADR 0020）: `single`（既定）か `two_stage`。`two_stage` は、疑わしい点を広く挙げる呼び出しと、それを確かめる完全なレビューの2回に分ける。投稿するのは2回目の指摘だけ。1回目が失敗したら1回のレビューとして続け、`note` に残す。

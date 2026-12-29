@@ -30,3 +30,4 @@
 | [0024](0024-handoff-between-two-reviewers.md)                     | 最初のレビューと、その後のpushのレビューを、別のレビュアーに分ける                     |
 | [0025](0025-read-the-diff-with-tools.md)                          | 大きい差分はツールで読ませ、読んだ範囲で承認の可否を決める                             |
 | [0026](0026-maintainer-for-unread-and-large-changes.md)           | 読み切れなかった変更と大規模な変更は、メンテナの承認を待つ                             |
+| [0027](0027-check-the-change-against-its-intent.md)               | 変更の意図をレビュアーに渡し、コードと照らし合わせる                                   |

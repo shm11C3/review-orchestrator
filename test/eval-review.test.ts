@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { SelfReviewer } from "../src/adapters/self.js";
+import { SelfReviewer, type SelfReviewOptions } from "../src/adapters/self.js";
 import { type EvalCase, parseCases } from "../src/eval/cases.js";
 import { renderEvaluation } from "../src/eval/report.js";
 import { type EvalSource, runEvaluation } from "../src/eval/run.js";
@@ -37,7 +37,13 @@ const answer = (...titles: string[]) => ({
   findings: titles.map(finding),
 });
 
-function evaluate(cases: EvalCase[], review: unknown, judge: FakeLlm, runs = 1) {
+function evaluate(
+  cases: EvalCase[],
+  review: unknown,
+  judge: FakeLlm,
+  runs = 1,
+  options: SelfReviewOptions = {},
+) {
   const compared: string[] = [];
   const source: EvalSource = {
     compareFiles: async (_r, base, head) => {
@@ -50,11 +56,14 @@ function evaluate(cases: EvalCase[], review: unknown, judge: FakeLlm, runs = 1) 
     getTree: async () => ({ entries: [], truncated: false }),
     getBlobText: async () => null,
     getArchive: async () => Promise.reject(new Error("no archive")),
+    listCommits: async () => [
+      { sha: SHA("b"), authorLogin: null, verified: false, message: "fix: the why" },
+    ],
   };
   const llm = new FakeLlm({ review });
   return runEvaluation({
     cases,
-    reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000)]]),
+    reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000, [], options)]]),
     judge,
     policy: fixturePolicy().policy,
     source,
@@ -76,6 +85,15 @@ describe("runEvaluation", () => {
     expect(compared).toEqual([`${SHA("a")}...${SHA("b")}`]);
     // The reviewer must not see the answers.
     expect(llm.calls[0]?.user).not.toContain("Stale value");
+  });
+
+  // Protects: the description and the commits reach a reviewer that checks the intent.
+  it("gives the case's description and commit messages", async () => {
+    const review = { ...answer(), intent_checks: [] };
+    const c = { ...CLEAN, body: "Keeps the order." };
+    const { llm } = await evaluate([c], review, new FakeLlm({}), 1, { intent: true });
+    expect(llm.calls[0]?.user).toContain("Keeps the order.");
+    expect(llm.calls[0]?.user).toContain("fix: the why");
   });
 
   // Protects: a judge that invents numbers cannot raise the score.

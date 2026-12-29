@@ -120,7 +120,14 @@ describe("two-stage review", () => {
   it("keeps an exhausted first pass visible in the usage", async () => {
     const gh = new FakeGitHub();
     gh.addHeadFile("a.txt", "a\n");
-    const t = new RepositoryTools({ gh, repo: REPO, headSha: "h", exclude: [], maxCalls: 1 });
+    const t = new RepositoryTools({
+      gh,
+      repo: REPO,
+      headSha: "h",
+      baseSha: "base000",
+      exclude: [],
+      maxCalls: 1,
+    });
     await t.handlers.read_file?.({ path: "a.txt" });
     await t.handlers.read_file?.({ path: "a.txt" });
     t.startNextPass();

@@ -43,6 +43,9 @@ export function buildAdapters(
                   (t): t is string => Boolean(t),
                 ),
                 fullFiles: cfg.context?.full_files ?? false,
+                ...(cfg.context?.inline_patch_chars
+                  ? { inlinePatchChars: cfg.context.inline_patch_chars }
+                  : {}),
                 twoStage: cfg.passes === "two_stage",
                 ...(cfg.context?.guidelines ? { guidelines: cfg.context.guidelines } : {}),
                 tools: {

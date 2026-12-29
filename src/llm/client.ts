@@ -41,6 +41,12 @@ export type ToolHandlers = Record<string, (input: unknown) => Promise<ToolResult
  */
 export interface ToolLoopBudget {
   maxTurns: number;
+  /**
+   * Called when the model ends its turn with an answer. A returned text is sent back to it
+   * instead of accepting the answer, and the loop goes on; undefined accepts the answer.
+   * Not called on the last turn.
+   */
+  onAnswer?: () => string | undefined;
 }
 
 /** Minimal provider-neutral interface: one call that returns schema-validated JSON. */

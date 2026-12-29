@@ -27,6 +27,7 @@ function tools(gh: FakeGitHub, o: Partial<ConstructorParameters<typeof Repositor
     gh,
     repo: REPO,
     headSha: "head000",
+    baseSha: "base000",
     exclude: ["docs/specs/sensors/**"],
     log: (m) => logs.push(m),
     ...o,
@@ -51,6 +52,63 @@ describe("RepositoryTools", () => {
     expect(found.text).toContain('Cargo.toml:6: sha2 = "0.10"');
     expect(found.text).toContain("src/lib.rs:1: use sha2::Sha256;");
     expect(gh.treeCalls).toEqual(["head000"]);
+  });
+
+  // Protects: what a file was before the change can be read, but is not quotable as current code.
+  it("reads the base version, without exclusions leaking or counting it as evidence", async () => {
+    const gh = repo((g) => {
+      g.addFileAt("base000", "src/lib.rs", "fn old_main() {}\n");
+      g.addFileAt("base000", "docs/specs/sensors/x.md", SECRET);
+    });
+    const { t, call } = tools(gh);
+    const old = await call("read_file", { path: "src/lib.rs", version: "base" });
+    expect(old.text).toContain("src/lib.rs on the base branch lines 1-1 of 1");
+    expect(old.text).toContain("fn old_main");
+    expect(t.readTexts.get("src/lib.rs")).toEqual([]);
+    const hidden = await call("read_file", { path: "docs/specs/sensors/x.md", version: "base" });
+    expect(hidden).toMatchObject({ isError: true });
+    expect(hidden.text).toContain("No such file");
+    expect(gh.treeCalls).toEqual(["base000"]);
+  });
+
+  // Protects: a wrong prefix is told apart from a search without a match, and an excluded
+  // prefix answers like a missing one.
+  it("says when a prefix matches no path and names what is nearby", async () => {
+    const { call } = tools(repo());
+    for (const name of ["search", "list_files"]) {
+      const input = { pattern: "sha2", prefix: "src/core/", path_prefix: "src/core/" };
+      const r = await call(name, input);
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('No path in the repository starts with "src/core/"');
+      expect(r.text).toContain('Under "src/" there is: lib.rs');
+    }
+    const hidden = await call("search", { pattern: "x", path_prefix: "docs/specs/sensors/" });
+    expect(hidden.text).toContain("No path in the repository starts with");
+    expect(hidden.text).toContain('Under "" there is: Cargo.toml, src/');
+    expect(hidden.text).not.toContain("docs/,");
+  });
+
+  // Protects: matches can be narrowed to whole names and read with their surroundings.
+  it("searches whole words and returns the lines around a match, quotable together", async () => {
+    const gh = repo((g) =>
+      g.addHeadFile("src/w.ts", "const a = 1;\nuse(id);\nuse(idle);\nend();\nz();\nlast(id);\n"),
+    );
+    const { t, call } = tools(gh);
+    const words = await call("search", { pattern: "id", path_prefix: "src/w", whole_word: true });
+    expect(words.text).toContain("2 match(es)");
+    expect(words.text).not.toContain("w.ts:3");
+    const r = await call("search", {
+      pattern: "use(id)",
+      path_prefix: "src/w",
+      context_lines: 1,
+    });
+    expect(r.text).toContain("src/w.ts\n1- const a = 1;\n2: use(id);\n3- use(idle);");
+    expect(r.text).not.toContain("end()");
+    expect(t.readTexts.get("src/w.ts")).toContain("const a = 1;\nuse(id);\nuse(idle);");
+    // Windows that touch are one block, so no line is repeated.
+    const joined = await call("search", { pattern: "id)", path_prefix: "src/w", context_lines: 2 });
+    expect(joined.text.match(/^src\/w\.ts$/gm)).toHaveLength(1);
+    expect(joined.text.match(/end\(\)/g)).toHaveLength(1);
   });
 
   // Protects: the tree is listed once per run, however many tools are called.

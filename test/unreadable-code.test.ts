@@ -23,6 +23,7 @@ const tools = (gh: FakeGitHub, exclude: string[] = []) => {
     gh,
     repo: REPO,
     headSha: "head000",
+    baseSha: "base000",
     exclude,
     retryDelayMs: 0,
   });

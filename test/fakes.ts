@@ -167,10 +167,21 @@ export class FakeGitHub implements GitHubPort {
   /** Repository content at the head commit, for getTree; add entries with `addHeadFile`. */
   tree: TreeEntry[] = [];
   treeTruncated = false;
+  /** Content of other commits; add entries with `addFileAt`. */
+  trees = new Map<string, TreeEntry[]>();
+  addFileAt(commitSha: string, path: string, text: string) {
+    const sha = gitBlobSha(Buffer.from(text));
+    const tree = this.trees.get(commitSha) ?? [];
+    tree.push({ path, type: "blob", mode: "100644", sha, size: Buffer.byteLength(text) });
+    this.trees.set(commitSha, tree);
+    this.blobs.set(sha, text);
+  }
   /** Commit shas getTree was asked for. */
   treeCalls: string[] = [];
   async getTree(_r: RepoRef, commitSha: string) {
     this.treeCalls.push(commitSha);
+    const other = this.trees.get(commitSha);
+    if (other) return { entries: other, truncated: false };
     return { entries: this.tree, truncated: this.treeTruncated };
   }
   /** Paths the head archive leaves out, as `export-ignore` in .gitattributes would. */
@@ -434,9 +445,13 @@ export interface ScriptedCall {
 export class FakeToolLlm extends FakeLlm {
   toolRequests: { tools: readonly LlmTool[]; budget: ToolLoopBudget }[] = [];
   results: ToolResult[] = [];
+  /** What `onAnswer` sent back, when it did not accept the answer. */
+  followUps: string[] = [];
   constructor(
     private readonly script: ScriptedCall[],
     private readonly final: (results: ToolResult[]) => unknown,
+    /** Calls made after an answer was sent back. */
+    private readonly afterFollowUp: ScriptedCall[] = [],
   ) {
     super({});
   }
@@ -448,11 +463,18 @@ export class FakeToolLlm extends FakeLlm {
   ): Promise<T> {
     this.calls.push(req as JsonRequest<unknown>);
     this.toolRequests.push({ tools, budget });
-    for (const c of this.script) {
-      const handler = handlers[c.tool];
-      this.results.push(
-        handler ? await handler(c.input) : { text: `Unknown tool "${c.tool}".`, isError: true },
-      );
+    const make = async (script: ScriptedCall[]) => {
+      for (const c of script) {
+        const handler = handlers[c.tool];
+        this.results.push(
+          handler ? await handler(c.input) : { text: `Unknown tool "${c.tool}".`, isError: true },
+        );
+      }
+    };
+    await make(this.script);
+    for (let text = budget.onAnswer?.(); text !== undefined; text = budget.onAnswer?.()) {
+      this.followUps.push(text);
+      await make(this.afterFollowUp);
     }
     return v.parse(req.schema, this.final(this.results));
   }

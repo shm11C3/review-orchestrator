@@ -94,7 +94,7 @@ describe("SelfReviewer verdict", () => {
     const { gh, rc } = run([big]);
     const step = await reviewWith({ verdict: "approve", verdict_reason: "fine" }, 500).trigger(rc);
     expect(step).toMatchObject({ state: "completed", verdict: "request_changes" });
-    expect(step.verdictReason).toContain("truncated");
+    expect(step.verdictReason).toContain("not read in full: src/a.ts");
     expect(gh.commentReviews[0]?.body).toContain("Verdict: request changes");
   });
 

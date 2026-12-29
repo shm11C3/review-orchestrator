@@ -94,6 +94,8 @@ the model's judgment only; it never makes a downgrade apply.
 
 An LLM reviewer takes the same `prompt.instructions` / `prompt.instructions_path` and
 `context.full_files: true` (changed files after the change, within `max_patch_chars`).
+`context.inline_patch_chars` puts less of a large diff in the message; a Claude reviewer reads the
+rest with a tool.
 `context.guidelines: {}` also sends the `AGENTS.md` files that apply to the changed files (and
 other rule files listed under `files`), and `passes: two_stage` lists suspected problems before
 verifying them, at about twice the cost. Both are off by default.

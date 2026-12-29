@@ -40872,6 +40872,17 @@ async function generateWithMessagesAndTools(messages, opts, req, tools, handlers
 			});
 			continue;
 		}
+		const followUp = turn < budget.maxTurns - 1 && response.content.length > 0 ? budget.onAnswer?.() : void 0;
+		if (followUp !== void 0) {
+			history.push({
+				role: "assistant",
+				content: response.content
+			}, {
+				role: "user",
+				content: followUp
+			});
+			continue;
+		}
 		const text = response.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("");
 		const parsed = safeParse(req.schema, extractJson(text));
 		if (!parsed.success) throw new LlmError(`model output failed schema validation: ${summarize(parsed.issues)}`, "invalid_output");
@@ -81610,6 +81621,11 @@ const MAX_ARCHIVE_ATTEMPTS = 2;
 /** Files named as having more matches than were shown. */
 const MAX_MORE_FILES = 20;
 const MAX_MATCHES = 60;
+/** Matches shown when each comes with the lines around it. */
+const MAX_MATCHES_WITH_CONTEXT = 20;
+const MAX_CONTEXT_LINES = 5;
+/** Neighbours named when a prefix matches nothing. */
+const MAX_NEAR = 30;
 const MAX_MATCH_LINE_CHARS = 240;
 /** A longer line is cut before it is matched, which also bounds a regex's work. */
 const MAX_MATCHED_LINE_CHARS = 2e3;
@@ -81622,12 +81638,15 @@ const listInput = object({ prefix: optional(string()) });
 const readInput = object({
 	path: string(),
 	start_line: optional(number()),
-	end_line: optional(number())
+	end_line: optional(number()),
+	version: optional(picklist(["head", "base"]))
 });
 const searchInput = object({
 	pattern: string(),
 	path_prefix: optional(string()),
-	ignore_case: optional(boolean())
+	ignore_case: optional(boolean()),
+	whole_word: optional(boolean()),
+	context_lines: optional(number())
 });
 const REPOSITORY_TOOLS = [
 	{
@@ -81643,7 +81662,7 @@ const REPOSITORY_TOOLS = [
 	},
 	{
 		name: "read_file",
-		description: "Read a file at the pull request's head commit, with line numbers. Give start_line and end_line (1-based, inclusive) to read part of a long file; at most 400 lines are returned per call.",
+		description: "Read a file at the pull request's head commit, with line numbers. Give start_line and end_line (1-based, inclusive) to read part of a long file; at most 400 lines are returned per call. With version \"base\" it reads the file on the base branch instead, without this pull request's changes.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -81652,20 +81671,27 @@ const REPOSITORY_TOOLS = [
 					description: "Repository-relative path."
 				},
 				start_line: { type: "integer" },
-				end_line: { type: "integer" }
+				end_line: { type: "integer" },
+				version: {
+					type: "string",
+					enum: ["head", "base"],
+					description: "Default: head."
+				}
 			},
 			required: ["path"]
 		}
 	},
 	{
 		name: "search",
-		description: "Search file contents at the pull request's head commit for a literal string (no regular expressions), optionally under `path_prefix`. Returns matching lines as path:line: text. Covers every file under the prefix unless the output says that some were not searched.",
+		description: "Search file contents at the pull request's head commit for a literal string (no regular expressions), optionally under `path_prefix`. Returns matching lines as path:line: text. Set whole_word to skip longer names that contain the pattern, and context_lines (up to 5) to see the lines around each match without another read. Covers every file under the prefix unless the output says that some were not searched.",
 		inputSchema: {
 			type: "object",
 			properties: {
 				pattern: { type: "string" },
 				path_prefix: { type: "string" },
-				ignore_case: { type: "boolean" }
+				ignore_case: { type: "boolean" },
+				whole_word: { type: "boolean" },
+				context_lines: { type: "integer" }
 			},
 			required: ["pattern"]
 		}
@@ -81676,9 +81702,39 @@ function isRateLimit(e) {
 	const { status, message } = e;
 	return status === 429 || /rate limit/i.test(message ?? "");
 }
+const WORD = /[\p{L}\p{N}_$]/u;
+/** Whether `needle` occurs in `line`, as a whole word when asked. */
+function occurs(line, needle, wholeWord) {
+	if (!wholeWord) return line.includes(needle);
+	for (let i = line.indexOf(needle); i >= 0; i = line.indexOf(needle, i + 1)) {
+		const before = line[i - 1];
+		const after = line[i + needle.length];
+		if (!(before && WORD.test(before)) && !(after && WORD.test(after))) return true;
+	}
+	return false;
+}
 const lineNumber = (n, text) => `${n}| ${text}`;
+/** Matches with the lines around them; windows that touch become one block, as in `grep -C`. */
+function withContext(path, lines, hits, around) {
+	const items = [];
+	const matched = new Set(hits);
+	for (let i = 0; i < hits.length; i++) {
+		const start = Math.max(hits[i] - around, 0);
+		while (i + 1 < hits.length && hits[i + 1] - around <= hits[i] + around + 1) i++;
+		const end = Math.min(hits[i] + around, lines.length - 1);
+		const block = lines.slice(start, end + 1).map((l) => l.slice(0, MAX_MATCH_LINE_CHARS));
+		items.push({
+			out: `${path}\n${block.map((l, j) => `${start + j + 1}${matched.has(start + j) ? ":" : "-"} ${l}`).join("\n")}`,
+			record: {
+				path,
+				text: block.join("\n")
+			}
+		});
+	}
+	return items;
+}
 /**
-* Read-only repository tools for a review, at the head commit and through GitHubPort only.
+* Read-only repository tools for a review, at the head commit (read_file also at the base) and through GitHubPort only.
 * Excluded paths are invisible (not listed, not readable, not searched), reads are git
 * blobs (a symlink yields its target path, never the target's content), and one budget of
 * calls and bytes covers the whole review. What the model read is kept so the post-filter
@@ -81694,11 +81750,11 @@ var RepositoryTools = class {
 	calls = 0;
 	bytes = 0;
 	exhausted = false;
-	tree;
+	trees = /* @__PURE__ */ new Map();
 	blobs = /* @__PURE__ */ new Map();
 	snapshot;
 	archiveAttempts = 0;
-	/** Reads that failed and have not succeeded since: "tree", or a blob's sha. */
+	/** Reads that failed and have not succeeded since: a tree, or a blob's sha. */
 	failed = /* @__PURE__ */ new Set();
 	read = /* @__PURE__ */ new Map();
 	constructor(o) {
@@ -81783,21 +81839,26 @@ var RepositoryTools = class {
 			return await fn();
 		}
 	}
-	/** Every readable file at the head commit, loaded once per review; a failure is not kept. */
-	async files() {
-		this.tree ??= this.loadFiles();
+	/** Every readable file at a commit, loaded once per review; a failure is not kept. */
+	async files(version = "head") {
+		const key = version === "head" ? "tree" : "base tree";
+		let tree = this.trees.get(version);
+		if (!tree) {
+			tree = this.loadFiles(version === "head" ? this.o.headSha : this.o.baseSha);
+			this.trees.set(version, tree);
+		}
 		try {
-			const loaded = await this.tree;
-			this.failed.delete("tree");
+			const loaded = await tree;
+			this.failed.delete(key);
 			return loaded;
 		} catch (e) {
-			this.tree = void 0;
-			this.failed.add("tree");
+			this.trees.delete(version);
+			this.failed.add(key);
 			throw e;
 		}
 	}
-	async loadFiles() {
-		const { entries, truncated } = await this.withRetry(() => this.o.gh.getTree(this.o.repo, this.o.headSha));
+	async loadFiles(commitSha) {
+		const { entries, truncated } = await this.withRetry(() => this.o.gh.getTree(this.o.repo, commitSha));
 		return {
 			files: entries.filter((e) => e.type === "blob" && !matchesAny(e.path, this.o.exclude)).toSorted((a, b) => a.path.split("/").length - b.path.split("/").length || (a.path < b.path ? -1 : 1)),
 			truncated
@@ -81875,17 +81936,37 @@ var RepositoryTools = class {
 		this.o.log?.(`repository tool list_files: ${p || "(root)"}`);
 		const { files, truncated } = await this.files();
 		const matching = files.filter((f) => f.path.startsWith(p));
+		if (matching.length === 0) return this.noSuchPrefix(p, files, truncated);
 		const items = matching.slice(0, MAX_LISTED).map((f) => ({ out: `${f.path}${f.size !== void 0 ? ` (${f.size} bytes)` : ""}` }));
 		const tail = [...matching.length > MAX_LISTED ? [`[${matching.length - MAX_LISTED} more file(s); narrow the prefix]`] : [], ...truncated ? ["[GitHub truncated the repository listing: it is not complete]"] : []];
 		return { text: this.emit(`${matching.length} file(s) under "${p}"`, items, tail).text };
 	}
+	/** Says that a prefix matches no path, which an empty result would not, and what is nearby. */
+	noSuchPrefix(prefix, files, truncated) {
+		let parent = prefix;
+		let near = [];
+		while (parent && near.length === 0) {
+			parent = parent.replace(/[^/]*\/?$/, "");
+			const start = parent;
+			near = [...new Set(files.filter((f) => f.path.startsWith(start)).map((f) => /^[^/]*\/?/.exec(f.path.slice(start.length))?.[0] ?? ""))];
+		}
+		const more = near.length > MAX_NEAR ? ", ..." : "";
+		const header = truncated ? `No listed path starts with "${prefix}", but GitHub truncated the listing, so one may still exist.` : `No path in the repository starts with "${prefix}", so nothing was searched or listed.`;
+		const { text } = this.emit(near.length > 0 ? `${header} Under "${parent}" there is: ${near.slice(0, MAX_NEAR).join(", ")}${more}` : header, []);
+		return {
+			text,
+			isError: true
+		};
+	}
 	async readFile(input) {
 		const path = input.path.replace(/^\.?\//, "");
-		this.o.log?.(`repository tool read_file: ${path}`);
-		const { files, truncated } = await this.files();
+		const version = input.version ?? "head";
+		const at = version === "base" ? " on the base branch" : "";
+		this.o.log?.(`repository tool read_file: ${path}${at}`);
+		const { files, truncated } = await this.files(version);
 		const entry = files.find((f) => f.path === path);
 		if (!entry) return {
-			text: truncated ? `${path} is not in the repository listing, but GitHub truncated that listing, so the file may still exist. Do not conclude it is absent.` : `No such file: ${path}`,
+			text: truncated ? `${path} is not in the repository listing, but GitHub truncated that listing, so the file may still exist. Do not conclude it is absent.` : `No such file${at}: ${path}`,
 			isError: true
 		};
 		if ((entry.size ?? 0) > MAX_FILE_BYTES) return {
@@ -81913,8 +81994,8 @@ var RepositoryTools = class {
 		};
 		const slice = lines.slice(start - 1, end);
 		const items = slice.map((l, i) => ({ out: lineNumber(start + i, l) }));
-		const result = this.emit(`${path}${entry.mode === SYMLINK_MODE ? " (symbolic link; this is its target path)" : ""} lines ${start}-${end} of ${lines.length}`, items, end < lines.length && endArg === void 0 ? [`[more lines follow: read from line ${end + 1}]`] : []);
-		if (result.shown > 0) {
+		const result = this.emit(`${path}${entry.mode === SYMLINK_MODE ? " (symbolic link; this is its target path)" : ""}${at} lines ${start}-${end} of ${lines.length}`, items, end < lines.length && endArg === void 0 ? [`[more lines follow: read from line ${end + 1}]`] : []);
+		if (result.shown > 0 && version === "head") {
 			const list = this.read.get(path) ?? [];
 			list.push(slice.slice(0, result.shown).join("\n"));
 			this.read.set(path, list);
@@ -81930,8 +82011,11 @@ var RepositoryTools = class {
 		};
 		const ignoreCase = input.ignore_case === true;
 		const needle = ignoreCase ? input.pattern.toLowerCase() : input.pattern;
-		const test = (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
+		const test = (line) => occurs(ignoreCase ? line.toLowerCase() : line, needle, input.whole_word === true);
+		const around = Math.min(Math.max(Math.floor(input.context_lines ?? 0), 0), MAX_CONTEXT_LINES);
+		const maxShown = around > 0 ? MAX_MATCHES_WITH_CONTEXT : MAX_MATCHES;
 		const { files, truncated } = await this.files();
+		if (prefix && !files.some((f) => f.path.startsWith(prefix))) return this.noSuchPrefix(prefix, files, truncated);
 		await this.loadSnapshot(files);
 		const inPrefix = files.filter((f) => f.path.startsWith(prefix) && f.mode !== SYMLINK_MODE);
 		const candidates = inPrefix.filter((f) => (f.size ?? 0) <= MAX_FILE_BYTES);
@@ -81939,12 +82023,13 @@ var RepositoryTools = class {
 		/** Matches beyond the shown ones, by file. */
 		const more = /* @__PURE__ */ new Map();
 		let matches = 0;
+		let shownMatches = 0;
 		let fetched = 0;
 		let notSearched = 0;
 		for (let i = 0; i < candidates.length; i += FETCH_CONCURRENCY) {
 			const batch = candidates.slice(i, i + FETCH_CONCURRENCY).filter((f) => {
 				if (this.snapshot?.has(f.sha)) return true;
-				if (matches >= MAX_MATCHES || fetched >= MAX_FETCHED_PER_SEARCH) {
+				if (matches >= maxShown || fetched >= MAX_FETCHED_PER_SEARCH) {
 					notSearched++;
 					return false;
 				}
@@ -81956,11 +82041,18 @@ var RepositoryTools = class {
 				const text = texts[j];
 				if (text.includes("\0")) continue;
 				if (!ignoreCase && !text.includes(needle)) continue;
-				for (const [n, line] of text.split("\n").entries()) {
+				const lines = text.split("\n");
+				const hits = [];
+				for (const [n, line] of lines.entries()) {
 					if (!test(line.slice(0, MAX_MATCHED_LINE_CHARS))) continue;
 					matches++;
-					if (items.length >= MAX_MATCHES) {
+					if (shownMatches >= maxShown) {
 						more.set(f.path, (more.get(f.path) ?? 0) + 1);
+						continue;
+					}
+					shownMatches++;
+					if (around > 0) {
+						hits.push(n);
 						continue;
 					}
 					const shown = line.trim().slice(0, MAX_MATCH_LINE_CHARS);
@@ -81972,13 +82064,14 @@ var RepositoryTools = class {
 						}
 					});
 				}
+				items.push(...withContext(f.path, lines, hits, around));
 			}
 		}
 		const tooLarge = inPrefix.length - candidates.length;
 		const moreFiles = [...more].slice(0, MAX_MORE_FILES).map(([path, n]) => `${path} (${n})`);
 		const tail = [
 			...truncated ? ["[GitHub truncated the repository listing, so some files were not searched: no match is not evidence of absence]"] : [],
-			...moreFiles.length > 0 ? [`[showing the first ${MAX_MATCHES} matches; narrow the search. More matches in: ${moreFiles.join(", ")}${more.size > moreFiles.length ? `, and ${more.size - moreFiles.length} more file(s)` : ""}]`] : [],
+			...moreFiles.length > 0 ? [`[showing the first ${maxShown} matches; narrow the search. More matches in: ${moreFiles.join(", ")}${more.size > moreFiles.length ? `, and ${more.size - moreFiles.length} more file(s)` : ""}]`] : [],
 			...notSearched > 0 ? [`[searched ${candidates.length - notSearched} of ${candidates.length} files, nearest the root first, so no match is not evidence of absence; narrow with path_prefix]`] : [],
 			...tooLarge > 0 ? [`[${tooLarge} file(s) too large to search]`] : []
 		];
@@ -82238,6 +82331,201 @@ async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclud
 	}
 }
 
+// src/adapters/review-diff.ts
+/** Characters of diff the model may read with read_diff in one pass, and in one call. */
+const MAX_READ_CHARS = 4e5;
+const MAX_CALL_CHARS = 6e4;
+/** Calls of read_diff in one pass. They do not count as repository tool calls. */
+const MAX_DIFF_CALLS = 30;
+/** A longer line is cut, and its file then never counts as read. */
+const MAX_LINE_CHARS = 2e4;
+const MAX_LISTED_UNREAD = 60;
+const readDiffInput = object({
+	paths: pipe(array(string()), minLength(1)),
+	from_line: optional(pipe(number(), integer(), minValue(1)))
+});
+const READ_DIFF_TOOL = {
+	name: "read_diff",
+	description: "Read this pull request's diff of changed files whose diff is not in the message. Give several paths at once. A long diff is returned in parts: continue it with its path alone and from_line, a line number within that diff.",
+	inputSchema: {
+		type: "object",
+		properties: {
+			paths: {
+				type: "array",
+				items: { type: "string" },
+				description: "Paths of changed files, as listed under Changed files."
+			},
+			from_line: {
+				type: "integer",
+				description: "First diff line to return (1-based). Only with a single path."
+			}
+		},
+		required: ["paths"]
+	}
+};
+/**
+* The diff as a review sees it: what goes in the message, what the model reads with
+* `read_diff`, and which files it has not read in full (ADR 0025).
+*/
+var ReviewDiff = class {
+	o;
+	handlers = { read_diff: (i) => this.read(i) };
+	/** What is left of `inlineChars`. */
+	remaining;
+	entries;
+	patches = [];
+	calls = 0;
+	chars = 0;
+	totalCalls = 0;
+	constructor(files, o) {
+		this.o = o;
+		let budget = o.inlineChars;
+		this.entries = files.map((file) => {
+			const withheld = pathsOf(file).some((p) => matchesAny(p, o.exclude));
+			const lines = file.patch ? file.patch.split("\n") : [];
+			if (withheld) {
+				this.patches.push(`--- ${file.path}\n(${WITHHELD})`);
+				return {
+					file,
+					withheld,
+					lines,
+					inline: false,
+					shown: /* @__PURE__ */ new Set()
+				};
+			}
+			const chunk = `--- ${file.path}\n${file.patch ?? "(no patch available)"}`;
+			const inline = chunk.length <= budget;
+			if (inline) {
+				budget -= chunk.length;
+				this.patches.push(chunk);
+			}
+			return {
+				file,
+				withheld,
+				lines,
+				inline,
+				shown: /* @__PURE__ */ new Set()
+			};
+		});
+		this.remaining = budget;
+	}
+	/** Changed files whose diff the model has not been shown in full. */
+	unread() {
+		return this.entries.filter((e) => !e.withheld && !e.inline && e.shown.size < Math.max(e.lines.length, 1)).map((e) => e.file.path);
+	}
+	/** Whether read_diff can still return something. */
+	canRead() {
+		return this.calls < 30 && this.chars < MAX_READ_CHARS;
+	}
+	usage() {
+		return { calls: this.totalCalls };
+	}
+	/** The next pass is a new conversation: it has seen only what is in the message. */
+	startNextPass() {
+		this.calls = 0;
+		this.chars = 0;
+		for (const e of this.entries) e.shown.clear();
+	}
+	/** Every changed file, with a mark on those whose diff is not in the message. */
+	fileList(withTool) {
+		return this.entries.map((e) => {
+			const f = e.file;
+			const from = f.previousPath ? `${f.previousPath} -> ` : "";
+			const mark = e.withheld ? `\t(${WITHHELD})` : e.inline ? "" : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
+			return `${f.status}\t+${f.additions}/-${f.deletions}\t${from}${f.path}${mark}`;
+		}).join("\n");
+	}
+	/** The part of the diff that goes in the message. */
+	text() {
+		return this.patches.join("\n");
+	}
+	withheldCount() {
+		return this.entries.filter((e) => e.withheld).length;
+	}
+	async read(raw) {
+		if (!this.canRead()) return {
+			text: "The limit for reading the diff is used up. Give your final answer now, using what you have read.",
+			isError: true
+		};
+		this.calls++;
+		this.totalCalls++;
+		const parsed = safeParse(readDiffInput, raw);
+		if (!parsed.success) return {
+			text: `Invalid input: ${summarize(parsed.issues)}`,
+			isError: true
+		};
+		const paths = [...new Set(parsed.output.paths.map((p) => p.replace(/^\.?\//, "")))];
+		const from = parsed.output.from_line ?? 1;
+		if (from > 1 && paths.length > 1) return {
+			text: "from_line works only with a single path.",
+			isError: true
+		};
+		this.o.log?.(`read_diff: ${paths.join(", ")}`);
+		let budget = Math.min(MAX_CALL_CHARS, MAX_READ_CHARS - this.chars);
+		const blocks = [];
+		const notes = [];
+		const left = [];
+		let full = false;
+		for (const path of paths) {
+			const entry = this.entries.find((e) => e.file.path === path);
+			if (!entry) {
+				notes.push(`[${path} is not a changed file]`);
+				continue;
+			}
+			if (entry.withheld) {
+				notes.push(`[${path}: ${WITHHELD}]`);
+				continue;
+			}
+			const total = entry.lines.length;
+			if (total === 0) {
+				entry.shown.add(0);
+				notes.push(`[${path}: GitHub gives no patch for this file]`);
+				continue;
+			}
+			if (from > total) {
+				notes.push(`[${path}: its diff has ${total} line(s)]`);
+				continue;
+			}
+			if (full) {
+				left.push(path);
+				continue;
+			}
+			const out = [];
+			let next = from - 1;
+			for (; next < total; next++) {
+				const line = entry.lines[next];
+				const cut = line.length > MAX_LINE_CHARS;
+				const shown = cut ? `${line.slice(0, MAX_LINE_CHARS)} [line cut]` : line;
+				if (shown.length + 1 > budget) {
+					full = true;
+					break;
+				}
+				budget -= shown.length + 1;
+				this.chars += shown.length + 1;
+				out.push(shown);
+				if (!cut) entry.shown.add(next);
+			}
+			if (out.length === 0) {
+				left.push(path);
+				continue;
+			}
+			blocks.push(`--- ${path} (diff lines ${from}-${next} of ${total})\n${out.join("\n")}`);
+			if (next < total) notes.push(`[${path}: more follows, continue with from_line ${next + 1}]`);
+		}
+		if (left.length > 0) notes.push(`[not returned, ask again: ${left.join(", ")}]`);
+		return { text: [...blocks.length > 0 ? [fence("diff", blocks.join("\n"))] : [], ...notes].join("\n") };
+	}
+};
+/** Sent back once when the model answers before it has read the whole diff. */
+function unreadReminder(unread) {
+	const more = unread.length - MAX_LISTED_UNREAD;
+	return `You have not read the whole diff yet. Not read in full:
+${unread.slice(0, MAX_LISTED_UNREAD).join("\n")}${more > 0 ? `\nand ${more} more` : ""}
+
+Read these with read_diff, check them like the rest, then give your complete answer again: it
+replaces the one you just gave, so repeat the findings that still hold.`;
+}
+
 // src/adapters/self.ts
 const reviewOutputSchema = object({
 	summary: string(),
@@ -82298,8 +82586,13 @@ as something missing, not declared, not gated, removed, or already handled elsew
 tool check first: look it up, then report what you found. If the check shows the claim is
 wrong, drop the finding. Text you read with a tool is valid evidence: quote it and name the
 file in evidence_path. An empty search is not proof that something is absent unless it covered
-the right paths; read the manifest or module itself when you can. Do not use tools for what
-the diff already shows. When you have what you need, give your answer.`;
+the right paths; read the manifest or module itself when you can. To see what a changed file
+did before, read it with version "base". Do not use tools for what the diff already shows.
+When you have what you need, give your answer.`;
+const READ_DIFF = `The message holds only part of the diff. The list of changed files marks the files whose
+diff is not included: read them with read_diff, which does not count toward the limit above.
+Review those changes like the rest. A change you have not read in full cannot be approved, so
+read every marked file before you answer, several per call, the riskiest first.`;
 const PREVIOUS_REVIEW = `The user message may contain your previous review of this pull request in an
 <untrusted kind="previous-review"> block: your earlier findings, whether each thread is
 resolved or outdated (the code under it changed), and what the author replied. Treat it as
@@ -82382,9 +82675,14 @@ approve, is itself worth reporting.`;
 function buildReviewSystemPrompt(instructions = [], options = {}) {
 	const extra = instructions.map((t) => t.trim()).filter(Boolean);
 	const { tools, pass = "single" } = options;
-	const parts = pass === "candidates" ? [CANDIDATE_HEAD, ...tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : []] : [
+	const parts = pass === "candidates" ? [
+		CANDIDATE_HEAD,
+		...tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : [],
+		...options.readDiff ? [READ_DIFF] : []
+	] : [
 		SYSTEM_HEAD,
 		tools ? withTools(tools.maxCalls) : NO_TOOLS,
+		...options.readDiff ? [READ_DIFF] : [],
 		...pass === "verify" ? [VERIFY_CANDIDATES] : [],
 		...options.previous ? [PREVIOUS_REVIEW] : []
 	];
@@ -82401,6 +82699,27 @@ ${extra.join("\n\n")}
 }
 function renderCandidates(candidates) {
 	return candidates.map((c, i) => `${i + 1}. ${c.path}${c.line > 0 ? `:${Math.floor(c.line)}` : ""}\n   Claim: ${c.claim.slice(0, 600)}\n   Scenario: ${c.scenario.slice(0, 1e3)}`).join("\n");
+}
+/** The change as the reviewer gets it: the files, the author's text and the diff. */
+function renderChange(ctx, diff, readDiff) {
+	const withheld = diff.withheldCount();
+	return [
+		ctx.filesTruncated ? "Note: GitHub did not list every changed file." : "",
+		withheld > 0 ? `Note: the content of ${withheld} file(s) was withheld by repository policy; do not guess it.` : "",
+		"Changed files:",
+		diff.fileList(readDiff),
+		fence("title", ctx.title),
+		fence("description", ctx.body || "(empty)"),
+		fence("diff", diff.text())
+	].filter(Boolean).join("\n\n");
+}
+const MAX_NAMED_UNREAD = 5;
+/** What of the change the model did not see, or undefined when it saw all of it. */
+function describeUnread(unread, listTruncated) {
+	const names = unread.slice(0, MAX_NAMED_UNREAD).join(", ");
+	const more = unread.length - MAX_NAMED_UNREAD;
+	const parts = [unread.length > 0 ? `the diff of ${unread.length} file(s) was not read in full: ${names}${more > 0 ? `, and ${more} more` : ""}` : "", listTruncated ? "GitHub did not list every changed file" : ""].filter(Boolean);
+	return parts.length > 0 ? parts.join("; ") : void 0;
 }
 /** Model turns allowed after the tool-call budget, for the model to conclude. */
 const TURNS_TO_CONCLUDE = 4;
@@ -82594,35 +82913,30 @@ var SelfReviewer = class {
 	/** Runs the review and returns what it concluded. Posts nothing; throws when the model fails. */
 	async analyze(run, usage = new UsageCollector()) {
 		const withheldPaths = this.withheldPaths(run);
-		const prompt = buildTriagePrompt(run.ctx, {
-			level: "L0",
-			floor: "L0",
-			matched: [],
-			requireHuman: false,
-			unmatchedFiles: 0
-		}, this.maxPatchChars, this.exclude);
-		let { user } = prompt;
-		const truncated = prompt.truncated;
+		const repoTools = this.repositoryTools(run);
+		const diff = new ReviewDiff(run.ctx.files, {
+			inlineChars: Math.min(this.maxPatchChars, repoTools && this.options.inlinePatchChars || this.maxPatchChars),
+			exclude: this.exclude,
+			log: (m) => run.log(`self review ${this.id}: ${m}`)
+		});
+		const readDiff = repoTools !== void 0 && diff.unread().length > 0;
+		let user = renderChange(run.ctx, diff, readDiff);
 		let contextOmitted = false;
 		const contextTexts = /* @__PURE__ */ new Map();
 		if (this.options.fullFiles) {
-			const context = await this.fileContext(run, prompt.remaining);
+			const context = await this.fileContext(run, diff.remaining);
 			if (context.text) user = `${user}\n\n${context.text}`;
 			contextOmitted = context.truncated;
 			for (const [path, text] of context.shown) contextTexts.set(path, [text]);
 		}
-		const notes = [
-			...truncated ? ["diff truncated for review"] : [],
-			...contextOmitted ? ["some full-file context omitted"] : [],
-			...withheldPaths.length > 0 ? [`${withheldPaths.length} file(s) withheld from model input`] : []
-		];
+		const notes = [...contextOmitted ? ["some full-file context omitted"] : [], ...withheldPaths.length > 0 ? [`${withheldPaths.length} file(s) withheld from model input`] : []];
 		const { guidelines, note: guidelineNote } = await this.guidelines(run);
 		if (guidelineNote) notes.push(guidelineNote);
-		const repoTools = this.repositoryTools(run);
 		const previous = await this.previousFindings(run);
 		if (previous.length > 0) user = `${user}\n\nYour previous review of this pull request (history; the rules say when a finding may be repeated):\n\n${fence("previous-review", renderPreviousForPrompt(previous))}`;
 		const system = (pass) => buildReviewSystemPrompt(this.options.instructions, {
 			...repoTools ? { tools: { maxCalls: repoTools.maxCalls } } : {},
+			readDiff,
 			previous: previous.length > 0,
 			guidelines,
 			pass
@@ -82636,7 +82950,7 @@ var SelfReviewer = class {
 					schema: candidateOutputSchema,
 					schemaName: "review_candidates",
 					onUsage: usage.onUsage
-				}, repoTools);
+				}, repoTools, readDiff ? diff : void 0);
 				const listed = candidates.slice(0, MAX_CANDIDATES);
 				notes.push(`first pass: ${listed.length} candidate(s)`);
 				if (listed.length > 0) {
@@ -82648,14 +82962,21 @@ var SelfReviewer = class {
 				notes.push("first pass failed, reviewed in a single pass");
 			}
 			repoTools?.startNextPass();
+			diff.startNextPass();
 		}
+		let reminded = false;
 		const out = await this.ask({
 			system: system(pass),
 			user,
 			schema: reviewOutputSchema,
 			schemaName: "review",
 			onUsage: usage.onUsage
-		}, repoTools);
+		}, repoTools, readDiff ? diff : void 0, () => {
+			const unread = diff.unread();
+			if (reminded || unread.length === 0 || !diff.canRead()) return void 0;
+			reminded = true;
+			return unreadReminder(unread);
+		});
 		const reported = out.findings.slice(0, 50).map((f) => ({
 			path: f.path,
 			...f.line > 0 ? { line: Math.floor(f.line) } : {},
@@ -82671,14 +82992,17 @@ var SelfReviewer = class {
 			const u = repoTools.usage();
 			notes.push(`repository tools: ${u.calls} call(s), ${Math.ceil(u.bytes / 1e3)} KB${u.exhausted ? ", budget used up" : ""}`);
 		}
+		if (readDiff) notes.push(`rest of the diff: ${diff.usage().calls} read(s)`);
+		const partlyRead = describeUnread(diff.unread(), run.ctx.filesTruncated);
+		if (partlyRead) notes.push(partlyRead);
 		const droppedNote = describeDropped(dropped);
 		if (droppedNote) notes.push(droppedNote);
 		const guard = applyPreviousGuard(verified, previous);
 		const guardNote = describeGuard(guard);
 		if (guardNote) notes.push(guardNote);
 		const findings = guard.kept.map((g) => g.finding);
-		const verdict = truncated ? "request_changes" : toVerdict(out.verdict);
-		const reason = truncated ? "the diff was truncated for review, so part of it was not reviewed" : out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
+		const verdict = partlyRead ? "request_changes" : toVerdict(out.verdict);
+		const reason = partlyRead ? partlyRead : out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
 		const unreadable = verdict === "approve" && repoTools?.hasUnreadable() === true;
 		return {
 			summary: out.summary.slice(0, 2e3),
@@ -82691,8 +83015,15 @@ var SelfReviewer = class {
 		};
 	}
 	/** One pass: with the repository tools when there are any. */
-	ask(request, tools) {
-		return tools && this.client.generateJsonWithTools ? this.client.generateJsonWithTools(request, tools.tools, tools.handlers, { maxTurns: tools.maxCalls + TURNS_TO_CONCLUDE }) : this.client.generateJson(request);
+	ask(request, tools, diff, onAnswer) {
+		if (!tools || !this.client.generateJsonWithTools) return this.client.generateJson(request);
+		return this.client.generateJsonWithTools(request, diff ? [READ_DIFF_TOOL, ...tools.tools] : tools.tools, {
+			...tools.handlers,
+			...diff?.handlers
+		}, {
+			maxTurns: tools.maxCalls + TURNS_TO_CONCLUDE + (diff ? 30 : 0),
+			...diff && onAnswer ? { onAnswer } : {}
+		});
 	}
 	/** The repository's rules for this change. Best effort: the note says what is missing. */
 	async guidelines(run) {
@@ -82727,6 +83058,7 @@ var SelfReviewer = class {
 			gh: run.gh,
 			repo: run.repo,
 			headSha: run.ctx.headSha,
+			baseSha: run.ctx.baseSha,
 			exclude: this.exclude,
 			maxCalls: t.maxCalls ?? 20,
 			...t.maxBytes ? { maxBytes: t.maxBytes } : {},
@@ -82888,6 +83220,7 @@ function buildAdapters(policy, env, llmFactory = (c) => createLlmClient(c, env),
 			out.set(name, new SelfReviewer(name, llmFactory(cfg), cfg.max_patch_chars, policy.model_input.exclude, {
 				instructions: [cfg.prompt?.instructions, instructionFiles[name]].filter((t) => Boolean(t)),
 				fullFiles: cfg.context?.full_files ?? false,
+				...cfg.context?.inline_patch_chars ? { inlinePatchChars: cfg.context.inline_patch_chars } : {},
 				twoStage: cfg.passes === "two_stage",
 				...cfg.context?.guidelines ? { guidelines: cfg.context.guidelines } : {},
 				tools: {
@@ -89817,6 +90150,11 @@ const guidelinesSchema = strictObject({
 const reviewerContextSchema = strictObject({
 	/** Include the post-change content of changed files, within `max_patch_chars`. */
 	full_files: optional(boolean(), false),
+	/**
+	* Most characters of diff in the message itself; the reviewer reads the rest with a tool
+	* (ADR 0025). Default: `max_patch_chars`. Without repository tools it has no effect.
+	*/
+	inline_patch_chars: optional(positiveInt),
 	guidelines: optional(guidelinesSchema)
 });
 /**

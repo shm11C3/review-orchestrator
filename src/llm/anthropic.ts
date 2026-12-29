@@ -210,6 +210,18 @@ export async function generateWithMessagesAndTools<T>(
       if (results.length > 0) history.push({ role: "user", content: results });
       continue;
     }
+    const followUp =
+      turn < budget.maxTurns - 1 && response.content.length > 0 ? budget.onAnswer?.() : undefined;
+    if (followUp !== undefined) {
+      history.push(
+        {
+          role: "assistant",
+          content: response.content as Anthropic.Messages.ContentBlockParam[],
+        },
+        { role: "user", content: followUp },
+      );
+      continue;
+    }
     const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
     const parsed = v.safeParse(req.schema, extractJson(text));
     if (!parsed.success) {

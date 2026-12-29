@@ -5,6 +5,7 @@ import { UsageCollector } from "../core/usage.js";
 import {
   type ChangedFile,
   type Finding,
+  type PullRequestContext,
   type ReviewVerdict,
   SEVERITIES,
   type Severity,
@@ -25,7 +26,8 @@ import { type Guideline, loadGuidelines } from "./guidelines.js";
 import { RepositoryTools, DEFAULT_MAX_TOOL_CALLS } from "./repository-tools.js";
 import { describeDropped, filterFindings, type RawFinding } from "./review-filter.js";
 import type { ReviewLineComment } from "../github/port.js";
-import { buildTriagePrompt, fence } from "../triage/index.js";
+import { fence } from "../triage/index.js";
+import { MAX_DIFF_CALLS, READ_DIFF_TOOL, ReviewDiff, unreadReminder } from "./review-diff.js";
 import type { ReviewerAdapter, RunContext, StepUpdate } from "./types.js";
 
 const reviewOutputSchema = v.object({
@@ -94,8 +96,14 @@ as something missing, not declared, not gated, removed, or already handled elsew
 tool check first: look it up, then report what you found. If the check shows the claim is
 wrong, drop the finding. Text you read with a tool is valid evidence: quote it and name the
 file in evidence_path. An empty search is not proof that something is absent unless it covered
-the right paths; read the manifest or module itself when you can. Do not use tools for what
-the diff already shows. When you have what you need, give your answer.`;
+the right paths; read the manifest or module itself when you can. To see what a changed file
+did before, read it with version "base". Do not use tools for what the diff already shows.
+When you have what you need, give your answer.`;
+
+const READ_DIFF = `The message holds only part of the diff. The list of changed files marks the files whose
+diff is not included: read them with read_diff, which does not count toward the limit above.
+Review those changes like the rest. A change you have not read in full cannot be approved, so
+read every marked file before you answer, several per call, the riskiest first.`;
 
 const PREVIOUS_REVIEW = `The user message may contain your previous review of this pull request in an
 <untrusted kind="previous-review"> block: your earlier findings, whether each thread is
@@ -197,6 +205,8 @@ export function buildReviewSystemPrompt(
   instructions: readonly string[] = [],
   options: {
     tools?: { maxCalls: number };
+    /** Part of the diff is not in the message and is read with read_diff. */
+    readDiff?: boolean;
     previous?: boolean;
     guidelines?: readonly Guideline[];
     /** "candidates" and "verify" are the passes of a two-stage review. */
@@ -207,10 +217,15 @@ export function buildReviewSystemPrompt(
   const { tools, pass = "single" } = options;
   const parts =
     pass === "candidates"
-      ? [CANDIDATE_HEAD, ...(tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : [])]
+      ? [
+          CANDIDATE_HEAD,
+          ...(tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : []),
+          ...(options.readDiff ? [READ_DIFF] : []),
+        ]
       : [
           SYSTEM_HEAD,
           tools ? withTools(tools.maxCalls) : NO_TOOLS,
+          ...(options.readDiff ? [READ_DIFF] : []),
           ...(pass === "verify" ? [VERIFY_CANDIDATES] : []),
           ...(options.previous ? [PREVIOUS_REVIEW] : []),
         ];
@@ -235,6 +250,11 @@ export interface SelfReviewOptions {
   instructions?: readonly string[];
   /** Also send the post-change content of changed files, within the patch budget. */
   fullFiles?: boolean;
+  /**
+   * Most characters of diff in the message; the model reads the rest with read_diff. The
+   * patch budget applies as well, and alone when the review has no tools.
+   */
+  inlinePatchChars?: number;
   /**
    * Read-only repository tools (list_files, read_file, search) for clients that support a
    * tool loop. Ignored by a client without one.
@@ -265,6 +285,39 @@ function renderCandidates(candidates: readonly Candidate[]): string {
         `${i + 1}. ${c.path}${c.line > 0 ? `:${Math.floor(c.line)}` : ""}\n   Claim: ${c.claim.slice(0, 600)}\n   Scenario: ${c.scenario.slice(0, 1000)}`,
     )
     .join("\n");
+}
+
+/** The change as the reviewer gets it: the files, the author's text and the diff. */
+function renderChange(ctx: PullRequestContext, diff: ReviewDiff, readDiff: boolean): string {
+  const withheld = diff.withheldCount();
+  return [
+    ctx.filesTruncated ? "Note: GitHub did not list every changed file." : "",
+    withheld > 0
+      ? `Note: the content of ${withheld} file(s) was withheld by repository policy; do not guess it.`
+      : "",
+    "Changed files:",
+    diff.fileList(readDiff),
+    fence("title", ctx.title),
+    fence("description", ctx.body || "(empty)"),
+    fence("diff", diff.text()),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+const MAX_NAMED_UNREAD = 5;
+
+/** What of the change the model did not see, or undefined when it saw all of it. */
+function describeUnread(unread: readonly string[], listTruncated: boolean): string | undefined {
+  const names = unread.slice(0, MAX_NAMED_UNREAD).join(", ");
+  const more = unread.length - MAX_NAMED_UNREAD;
+  const parts = [
+    unread.length > 0
+      ? `the diff of ${unread.length} file(s) was not read in full: ${names}${more > 0 ? `, and ${more} more` : ""}`
+      : "",
+    listTruncated ? "GitHub did not list every changed file" : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join("; ") : undefined;
 }
 
 /** Model turns allowed after the tool-call budget, for the model to conclude. */
@@ -528,26 +581,27 @@ export class SelfReviewer implements ReviewerAdapter {
   /** Runs the review and returns what it concluded. Posts nothing; throws when the model fails. */
   async analyze(run: RunContext, usage = new UsageCollector()): Promise<SelfReviewAnalysis> {
     const withheldPaths = this.withheldPaths(run);
-    const prompt = buildTriagePrompt(
-      run.ctx,
-      { level: "L0", floor: "L0", matched: [], requireHuman: false, unmatchedFiles: 0 },
-      this.maxPatchChars,
-      this.exclude,
-    );
-    let { user } = prompt;
-    // Only an incomplete diff blocks approval; omitted optional full-file context does not.
-    const truncated = prompt.truncated;
+    const repoTools = this.repositoryTools(run);
+    const diff = new ReviewDiff(run.ctx.files, {
+      inlineChars: Math.min(
+        this.maxPatchChars,
+        (repoTools && this.options.inlinePatchChars) || this.maxPatchChars,
+      ),
+      exclude: this.exclude,
+      log: (m) => run.log(`self review ${this.id}: ${m}`),
+    });
+    const readDiff = repoTools !== undefined && diff.unread().length > 0;
+    let user = renderChange(run.ctx, diff, readDiff);
     let contextOmitted = false;
     // Full-file context the model was shown counts as evidence, like text read with tools.
     const contextTexts = new Map<string, string[]>();
     if (this.options.fullFiles) {
-      const context = await this.fileContext(run, prompt.remaining);
+      const context = await this.fileContext(run, diff.remaining);
       if (context.text) user = `${user}\n\n${context.text}`;
       contextOmitted = context.truncated;
       for (const [path, text] of context.shown) contextTexts.set(path, [text]);
     }
     const notes = [
-      ...(truncated ? ["diff truncated for review"] : []),
       ...(contextOmitted ? ["some full-file context omitted"] : []),
       ...(withheldPaths.length > 0
         ? [`${withheldPaths.length} file(s) withheld from model input`]
@@ -555,7 +609,6 @@ export class SelfReviewer implements ReviewerAdapter {
     ];
     const { guidelines, note: guidelineNote } = await this.guidelines(run);
     if (guidelineNote) notes.push(guidelineNote);
-    const repoTools = this.repositoryTools(run);
     const previous = await this.previousFindings(run);
     if (previous.length > 0) {
       user = `${user}\n\nYour previous review of this pull request (history; the rules say when a finding may be repeated):\n\n${fence("previous-review", renderPreviousForPrompt(previous))}`;
@@ -563,6 +616,7 @@ export class SelfReviewer implements ReviewerAdapter {
     const system = (pass: "single" | "candidates" | "verify") =>
       buildReviewSystemPrompt(this.options.instructions, {
         ...(repoTools ? { tools: { maxCalls: repoTools.maxCalls } } : {}),
+        readDiff,
         previous: previous.length > 0,
         guidelines,
         pass,
@@ -579,6 +633,7 @@ export class SelfReviewer implements ReviewerAdapter {
             onUsage: usage.onUsage,
           },
           repoTools,
+          readDiff ? diff : undefined,
         );
         const listed = candidates.slice(0, MAX_CANDIDATES);
         notes.push(`first pass: ${listed.length} candidate(s)`);
@@ -593,7 +648,9 @@ export class SelfReviewer implements ReviewerAdapter {
         notes.push("first pass failed, reviewed in a single pass");
       }
       repoTools?.startNextPass();
+      diff.startNextPass();
     }
+    let reminded = false;
     const out = await this.ask(
       {
         system: system(pass),
@@ -603,6 +660,13 @@ export class SelfReviewer implements ReviewerAdapter {
         onUsage: usage.onUsage,
       },
       repoTools,
+      readDiff ? diff : undefined,
+      () => {
+        const unread = diff.unread();
+        if (reminded || unread.length === 0 || !diff.canRead()) return undefined;
+        reminded = true;
+        return unreadReminder(unread);
+      },
     );
     const reported: RawFinding[] = out.findings.slice(0, 50).map((f) => ({
       path: f.path,
@@ -634,6 +698,10 @@ export class SelfReviewer implements ReviewerAdapter {
         `repository tools: ${u.calls} call(s), ${Math.ceil(u.bytes / 1000)} KB${u.exhausted ? ", budget used up" : ""}`,
       );
     }
+    if (readDiff) notes.push(`rest of the diff: ${diff.usage().calls} read(s)`);
+    const unread = diff.unread();
+    const partlyRead = describeUnread(unread, run.ctx.filesTruncated);
+    if (partlyRead) notes.push(partlyRead);
     const droppedNote = describeDropped(dropped);
     if (droppedNote) notes.push(droppedNote);
     // A finding that repeats an earlier one is held to what the author did about it.
@@ -642,9 +710,10 @@ export class SelfReviewer implements ReviewerAdapter {
     if (guardNote) notes.push(guardNote);
     const findings = guard.kept.map((g) => g.finding);
     // A diff the model only saw in part cannot be approved: what it did not see is unreviewed.
-    const verdict = truncated ? "request_changes" : toVerdict(out.verdict);
-    const reason = truncated
-      ? "the diff was truncated for review, so part of it was not reviewed"
+    // Omitted optional full-file context does not matter here.
+    const verdict = partlyRead ? "request_changes" : toVerdict(out.verdict);
+    const reason = partlyRead
+      ? partlyRead
       : out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
     // An approval that rests on reads GitHub refused, in either pass, is no review (ADR 0021).
     const unreadable = verdict === "approve" && repoTools?.hasUnreadable() === true;
@@ -660,12 +729,23 @@ export class SelfReviewer implements ReviewerAdapter {
   }
 
   /** One pass: with the repository tools when there are any. */
-  private ask<T>(request: JsonRequest<T>, tools: RepositoryTools | undefined): Promise<T> {
-    return tools && this.client.generateJsonWithTools
-      ? this.client.generateJsonWithTools(request, tools.tools, tools.handlers, {
-          maxTurns: tools.maxCalls + TURNS_TO_CONCLUDE,
-        })
-      : this.client.generateJson(request);
+  private ask<T>(
+    request: JsonRequest<T>,
+    tools: RepositoryTools | undefined,
+    /** Set when part of the diff is left for read_diff. */
+    diff?: ReviewDiff,
+    onAnswer?: () => string | undefined,
+  ): Promise<T> {
+    if (!tools || !this.client.generateJsonWithTools) return this.client.generateJson(request);
+    return this.client.generateJsonWithTools(
+      request,
+      diff ? [READ_DIFF_TOOL, ...tools.tools] : tools.tools,
+      { ...tools.handlers, ...diff?.handlers },
+      {
+        maxTurns: tools.maxCalls + TURNS_TO_CONCLUDE + (diff ? MAX_DIFF_CALLS : 0),
+        ...(diff && onAnswer ? { onAnswer } : {}),
+      },
+    );
   }
 
   /** The repository's rules for this change. Best effort: the note says what is missing. */
@@ -702,6 +782,7 @@ export class SelfReviewer implements ReviewerAdapter {
       gh: run.gh,
       repo: run.repo,
       headSha: run.ctx.headSha,
+      baseSha: run.ctx.baseSha,
       exclude: this.exclude,
       maxCalls: t.maxCalls ?? DEFAULT_MAX_TOOL_CALLS,
       ...(t.maxBytes ? { maxBytes: t.maxBytes } : {}),

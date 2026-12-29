@@ -201,6 +201,11 @@ export type ReviewerGuidelines = v.InferOutput<typeof guidelinesSchema>;
 const reviewerContextSchema = v.strictObject({
   /** Include the post-change content of changed files, within `max_patch_chars`. */
   full_files: v.optional(v.boolean(), false),
+  /**
+   * Most characters of diff in the message itself; the reviewer reads the rest with a tool
+   * (ADR 0025). Default: `max_patch_chars`. Without repository tools it has no effect.
+   */
+  inline_patch_chars: v.optional(positiveInt),
   guidelines: v.optional(guidelinesSchema),
 });
 export type ReviewerContext = v.InferOutput<typeof reviewerContextSchema>;

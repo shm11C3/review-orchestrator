@@ -25,5 +25,5 @@ ADR 0007は、Appのトークンでも、ボタンとフォークの再評価は
 - 切り替えた時点で開いているPRでは、以前の身元の指摘を引き継がず、以前の身元の承認も取り消さない。
 - 必須チェック `review-gate` の提供元をGitHub Actionsに固定しているルールは、変更が要る。
 - ボタンでの承認と、フォークのPRの再評価は、これまでどおりサーバーだけができる。
-- 必須の承認に数えられるのは、書き込み権限のあるレビュアーの承認だけである。Appでは、インストールのContentsの書き込みがこれに当たる。2026-12-29のHardwareVisualizerでは、Contentsが読み取りのAppだけが承認したPRは「review required」のままで、`contents: read` の `GITHUB_TOKEN` の承認は数えられた。数えられるかはトークンではなくインストールの権限で決まるので、承認を必須にするリポジトリではAppにContentsの書き込みを与え、Actionのトークンは `contents: read` のままにする。
+- 必須の承認に数えられるのは、書き込み権限のあるレビュアーの承認だけである。Appでは、インストールのContentsの書き込みがこれに当たる。2026-12-29のHardwareVisualizerでは、Contentsが読み取りのAppだけが承認したPRは「review required」のままで、`contents: read` の `GITHUB_TOKEN` の承認は数えられた。数えられるかはトークンではなくインストールの権限で決まるので、承認を必須にするリポジトリではAppにContentsの書き込みを与え、Actionのトークンは `contents: read` のままにする。その代わり、秘密鍵を手に入れた人は、別のアカウントで出したPRを、Appとして承認してマージできるようになる。
 - 実際のAppでの認証、チェック、レビュー、承認の投稿は、2026-12-29にHardwareVisualizerで確認した。Contentsを書き込みにした後の承認は未確認。

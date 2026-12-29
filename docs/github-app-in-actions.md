@@ -79,14 +79,24 @@ does not have this problem, even in a job with `contents: read`: what counts is 
 installation, not the token.
 
 So this tool keeps asking for a token with `contents: read` whatever the App has, and cannot
-push code itself. The permission matters if the private key leaks: whoever holds it can then
-push to branches your rules do not protect, merge a pull request that meets the rules, and
-create or edit releases. Before you grant it:
+push code itself. The permission matters if someone else gets the private key, from a leak or
+from a workflow on a branch they can push. As the App they can then:
 
-- Protect the default branch with a rule that requires a pull request and an approval of the
-  most recent push from someone else, and keep the App out of the bypass list. The App can
-  then neither push there nor approve what it pushed.
+- **get their own change merged.** They open a pull request from another account, set
+  `review-gate`, approve and merge as the App. A rule that asks for one approval from someone
+  other than the last pusher does not stop this; only checks and approvals the App cannot
+  give do.
+- push to branches your rules do not protect, and create or edit releases.
+
+Before you grant it:
+
+- Require a pull request on the default branch, require at least one check from another
+  source (your CI), and keep the App out of the bypass list.
+- If more people than the maintainers can push, or a leaked key must not be enough to merge,
+  also require something the App cannot give: a code owner review, or a second approval.
 - Restrict tag creation, and turn on immutable releases if you publish any.
+- Do not keep a copy of the `.pem` file outside the secret. If it may have leaked, delete the
+  key in the App's settings and create a new one.
 
 To add it to an existing App: **Permissions & events → Repository permissions → Contents →
 Read and write**, save, then accept the request under **Settings → Applications → Installed

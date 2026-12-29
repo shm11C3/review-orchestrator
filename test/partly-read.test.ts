@@ -146,6 +146,16 @@ describe("partlyReadHead", () => {
     expect(gate({}, false, fallback("completed"), "L2").conclusion).toBe("success");
   });
 
+  // Protects: at L3 a fallback's review never lifts the block of unavailable required
+  // reviewers, and reading less of the diff does not make it count for more.
+  it("does not take a partial fallback review for a required one", () => {
+    const only = [step("c", "fallback", { unread })];
+    const complete = gate({ state: "unavailable" }, true, fallback("completed"));
+    expect(complete.conclusion).toBe("action_required");
+    expect(gate({ state: "unavailable" }, true, only).conclusion).toBe("action_required");
+    expect(gate({ state: "unavailable" }, false, only, "L2").awaitingMaintainer).toBe(true);
+  });
+
   // Protects: every reviewer of a `review` strategy is required, optional ones are not.
   it("holds for each required reviewer, never for an audit or a sample", () => {
     const review: StrategyConfig = { type: "review", reviewers: ["a", "b"], require_human: false };

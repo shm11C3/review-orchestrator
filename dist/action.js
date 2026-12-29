@@ -103956,9 +103956,9 @@ function partialReviews(strategy, steps, level) {
 	if (strategy.type === "skip") return [];
 	const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
 	if (counted.some((s) => s.state === "triggered")) return [];
-	const done = counted.filter(reviewedThisHead);
-	const enough = done.filter((s) => s.role !== "fallback" || compareLevel(level, "L3") < 0);
-	if (strategy.type !== "review" && enough.some((s) => !s.unread)) return [];
+	const replaces = strategy.type !== "cascade" || compareLevel(level, "L3") < 0;
+	const done = counted.filter((s) => reviewedThisHead(s) && (replaces || s.role !== "fallback"));
+	if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
 	return done.filter((s) => s.unread);
 }
 /**

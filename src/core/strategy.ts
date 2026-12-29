@@ -474,12 +474,12 @@ export function partialReviews(
   if (strategy.type === "skip") return [];
   const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
   if (counted.some((s) => s.state === "triggered")) return [];
-  const done = counted.filter(reviewedThisHead);
+  // From L3 up a cascade's fallback does not replace a required review, complete or not.
+  const replaces = strategy.type !== "cascade" || compareLevel(level, "L3") < 0;
+  const done = counted.filter((s) => reviewedThisHead(s) && (replaces || s.role !== "fallback"));
   // In a cascade and a handoff one complete review of the head is enough; reviewers of a
   // `review` strategy are all required.
-  // From L3 up a fallback does not replace a required review, complete or not.
-  const enough = done.filter((s) => s.role !== "fallback" || compareLevel(level, "L3") < 0);
-  if (strategy.type !== "review" && enough.some((s) => !s.unread)) return [];
+  if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
   return done.filter((s) => s.unread);
 }
 

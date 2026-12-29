@@ -2,7 +2,9 @@ import type { ButtonClick } from "../adapters/human.js";
 import { buildAdapters } from "../adapters/index.js";
 import type { ReviewerAdapter, RunContext } from "../adapters/types.js";
 import { extractDecision } from "../core/decision.js";
+import { levelNotJudged } from "../core/maintainer.js";
 import { patchKey } from "../core/patch-key.js";
+import { strategyFor } from "../core/strategy.js";
 import type { Decision, ReviewStep } from "../core/types.js";
 import { collectContext } from "../github/context.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
@@ -308,7 +310,19 @@ export async function handlePullRequest(
     previous !== null &&
     previous.headSha === ctx.headSha &&
     previous.policyHash === loaded.hash &&
-    !hasLlmReviewWithoutVerdict(previous, loaded.policy);
+    !hasLlmReviewWithoutVerdict(previous, loaded.policy) &&
+    // A failed triage at a level without a reviewer is asked again: no step is lost. Not
+    // once a maintainer has approved, nor in a run without the model's credentials.
+    (opts.existingOnly ||
+      opts.noLlm ||
+      (opts.clicks ?? []).length > 0 ||
+      previous.gate.humanApproved ||
+      previous.steps.length > 0 ||
+      !levelNotJudged(
+        loaded.policy,
+        strategyFor(loaded.policy, previous.strategyLevel),
+        previous.triage,
+      ));
 
   if (opts.existingOnly && !reuse) {
     const sha = ctx.headSha.slice(0, 7);

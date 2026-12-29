@@ -76,7 +76,10 @@ policy in a PR (which is itself L4). Demotion is automatic: a PR labelled `revie
 together with `rv:class:<name>` demotes that class one stage, but never below `shadow`.
 
 Failures fail toward the rules, never toward "skip": a broken triage call, invalid output,
-or an error while counting misses keeps the rule level.
+or an error while counting misses keeps the rule level. When that level has no reviewer
+(`type: skip`), nobody would have checked whether the change needs one, so the gate waits
+for a maintainer's approval. The next pull request run or manual run for the same commit
+asks triage again, which is the only way on in a repository without a `human` reviewer ([ADR 0029](docs/adr/0029-model-outage-waits-for-a-maintainer.md)).
 
 ### Tuning how the LLM judges the review level
 
@@ -616,14 +619,14 @@ starts with `Not enforced (shadow mode):`.
 
 A gate that waits is shown as waiting, not as failed. While the required reviewers run,
 the check run stays in progress and the commit status is `pending`. When the only thing
-left is a maintainer's approval (`require_human`, or a `block_on` hold that an approval
-clears), the check run also stays in progress and the commit status is `pending`, both
+left is a maintainer's approval (`require_human`, a `block_on` hold, or a commit nobody
+reviewed because the reviewers of a `review` or `handoff` strategy were unavailable), the check run also stays in progress and the commit status is `pending`, both
 with the line above (`L1: Needs maintainer approval (rule release-and-security)`). A
 required check that is pending still blocks the merge; the approval turns both into
 `success`, so auto-merge goes ahead. The line tells this apart from `Reviewing`, which a
 run leaves when it stops before it decides. What an approval does not clear stays a
-failure: a reviewer's request for changes, an unavailable required reviewer, a fallback
-that does not satisfy the level, or a hold that a maintainer decides at merge
+failure: a reviewer's request for changes, an unavailable next reviewer of a `cascade`, a
+fallback that does not satisfy the level, or a hold that a maintainer decides at merge
 (`approval.human: [merge]`). The decision log keeps `action_required` either way, so
 `report` and the `gate` output are unchanged. With the hosted App's Approve button, the
 check run is completed as `action_required` instead, because GitHub shows a check run's

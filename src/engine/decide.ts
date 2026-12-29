@@ -1,5 +1,6 @@
 import { runCheckers } from "../checkers/index.js";
 import { changeSize } from "../core/change-size.js";
+import { TRIAGE_SKIPPED_ERROR } from "../core/maintainer.js";
 import { patchKey } from "../core/patch-key.js";
 import { auditLevel, resolveLevel } from "../core/resolve.js";
 import { evaluateRules } from "../core/rules.js";
@@ -115,7 +116,7 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
   }
   // The flag is the policy's to grant: without `triage.require_human` a stray answer is dropped.
   if (!policy.triage?.require_human) delete triage.requiresMaintainer;
-  if (opts.noLlm && policy.triage) triage.error = "triage skipped (--no-llm)";
+  if (opts.noLlm && policy.triage) triage.error = TRIAGE_SKIPPED_ERROR;
 
   const checkers = runCheckers(ctx, policy);
   let commits = null;

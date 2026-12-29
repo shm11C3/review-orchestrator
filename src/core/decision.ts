@@ -76,7 +76,11 @@ export function renderSummary(d: Decision): string {
     const answer =
       first.level === undefined
         ? `failed (${esc(first.error ?? "unknown error")})`
-        : `${first.level} (probability ${(first.probability ?? 0).toFixed(2)})`;
+        : `${first.level} (probability ${(first.probability ?? 0).toFixed(2)}${
+            first.maintainerProbability === undefined
+              ? ""
+              : `, maintainer needed ${first.maintainerProbability.toFixed(2)}`
+          })`;
     const use = first.used
       ? "used, the LLM was not asked"
       : first.stage === "shadow"

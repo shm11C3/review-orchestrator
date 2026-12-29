@@ -9,6 +9,7 @@ import { code } from "../core/markdown.js";
 import {
   blockingFinding,
   blockingHolds,
+  missingReview,
   partialReviews,
   strategyFor,
   unreviewedHead,
@@ -66,9 +67,16 @@ function whyNeeded(d: Decision, policy: Policy): string {
   }
   if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
   if (src.triage) parts.push("triage asked for a maintainer");
+  if (src.levelNotJudged) {
+    parts.push(
+      `triage failed, so nobody checked whether this change needs more than ${d.strategyLevel}, which has no reviewer`,
+    );
+  }
   if (src.size) parts.push(`the change is large: ${src.size}`);
   const strategy = strategyFor(policy, d.strategyLevel);
-  if (unreviewedHead(strategy, d.steps)) {
+  const missing = missingReview(strategy, d.steps, d.strategyLevel);
+  if (missing) parts.push(missing);
+  else if (unreviewedHead(strategy, d.steps)) {
     parts.push("a required reviewer was unavailable and no other review covers this commit");
   }
   for (const s of partialReviews(strategy, d.steps, d.strategyLevel)) {
@@ -111,8 +119,10 @@ function codeRabbitHint(d: Decision, policy: Policy): string | null {
     src.rules.length > 0 ||
     src.strategy !== undefined ||
     src.triage ||
+    src.levelNotJudged === true ||
     src.size !== undefined ||
     blockingFinding(strategy, others) !== undefined ||
+    missingReview(strategy, d.steps, d.strategyLevel) !== undefined ||
     unreviewedHead(strategy, d.steps) !== undefined ||
     partialReviews(strategy, d.steps, d.strategyLevel).length > 0;
   return more ? `${hint} The approval above is still needed for the rest.` : hint;

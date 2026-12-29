@@ -1,5 +1,10 @@
 import type { MaintainerSources } from "./maintainer.js";
-import { BLOCK_ON_MARKER, PARTLY_READ_MARKER, UNREVIEWED_HEAD_MARKER } from "./strategy.js";
+import {
+  BLOCK_ON_MARKER,
+  CLEARED_BY_MAINTAINER,
+  PARTLY_READ_MARKER,
+  UNREVIEWED_HEAD_MARKER,
+} from "./strategy.js";
 import type { GateState, ReviewStep } from "./types.js";
 
 export interface HeadlineInput {
@@ -20,9 +25,10 @@ const unique = (xs: string[]): string[] => [...new Set(xs)];
 
 const isOpen = (s: ReviewStep): boolean => s.state === "planned" || s.state === "triggered";
 
-/** `evaluateGate`'s reasons that block because a required review is missing. */
+/** `evaluateGate`'s reasons that hold because a required review is missing. */
 const isReviewerBlocker = (r: string): boolean =>
-  r.startsWith("required reviewer") || r.includes("does not satisfy the required review");
+  !r.endsWith(CLEARED_BY_MAINTAINER) &&
+  (r.startsWith("required reviewer") || r.includes("does not satisfy the required review"));
 
 /**
  * What asks for a maintainer, as short phrases: the findings that hold the gate, then the
@@ -41,6 +47,7 @@ function maintainerWhy(i: HeadlineInput): string[] {
   }
   if (i.sources.strategy) parts.push(`${i.sources.strategy} strategy`);
   if (i.sources.triage) parts.push("triage");
+  if (i.sources.levelNotJudged) parts.push("review level not judged");
   if (i.sources.size) parts.push(`large change: ${i.sources.size}`);
   return parts;
 }
@@ -84,8 +91,8 @@ function enforcedHeadline(i: HeadlineInput): string {
     }
     case "action_required": {
       // Everything that holds the gate is named, the reviewers first: a request for changes
-      // or a missing required review still holds it after a maintainer approves. The
-      // verdict reason is model output, so only the reviewer's name is shown.
+      // still holds it after a maintainer approves. The verdict reason is model output, so
+      // only the reviewer's name is shown.
       const asked = unique(
         i.steps
           .filter((s) => s.role !== "audit" && s.state === "completed")

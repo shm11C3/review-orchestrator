@@ -36,22 +36,24 @@ describe("linkedIssues", () => {
   });
 });
 
+/** What `getIssue` returns when GitHub answers with an issue of the repository `home`. */
+const fetchIssueOf = (home: string) => {
+  const body = { number: 7, title: "t", body: "b", user: { login: "boss" } };
+  const data = { ...body, repository_url: `https://api.github.com/repos/${home}` };
+  const headers = { "content-type": "application/json" };
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify(data), { headers }));
+  return new OctokitPort("token").getIssue(REPO, 7);
+};
+
 describe("OctokitPort.getIssue", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   // Protects: an issue moved to another (maybe private) repository is not read. GitHub
   // redirects to it, so the answer names the new home.
   it("returns null for a transferred issue", async () => {
-    const answer = (home: string) => {
-      const body = { number: 7, title: "t", body: "b", user: { login: "boss" } };
-      const data = { ...body, repository_url: `https://api.github.com/repos/${home}` };
-      const headers = { "content-type": "application/json" };
-      vi.stubGlobal("fetch", async () => new Response(JSON.stringify(data), { headers }));
-      return new OctokitPort("token").getIssue(REPO, 7);
-    };
-    expect(await answer("Acme/App")).toMatchObject({ number: 7, body: "b" });
-    expect(await answer("acme/secret")).toBeNull();
-    expect(await answer("other/acme/app-x")).toBeNull();
+    expect(await fetchIssueOf("Acme/App")).toMatchObject({ number: 7, body: "b" });
+    expect(await fetchIssueOf("acme/secret")).toBeNull();
+    expect(await fetchIssueOf("other/acme/app-x")).toBeNull();
   });
 });
 

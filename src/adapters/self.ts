@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { commentableLines } from "../core/diff.js";
 import { matchesAny, pathsOf } from "../core/glob.js";
+import { fileKey } from "../core/patch-key.js";
 import { code } from "../core/markdown.js";
 import { UsageCollector } from "../core/usage.js";
 import {
@@ -134,6 +135,11 @@ Review those changes like the rest. Read every marked file before you answer, se
 the riskiest first. What you cannot read goes to a maintainer, so it does not decide your
 verdict: judge what you read.`;
 
+const REREVIEW = `The list of changed files marks files you read in full in an earlier review of this pull request
+and that have not changed since. Review the files that did change. Go back to an unchanged file
+with read_diff when a change now affects it: a caller of a changed function, a test, a document
+or a type that must agree with it.`;
+
 const PARTIAL_DIFF = `The list of changed files marks files whose diff is not included. A maintainer looks at
 those, so they do not decide your verdict and are not a finding: judge what you can see.`;
 
@@ -251,6 +257,8 @@ export function buildReviewSystemPrompt(
     tools?: { maxCalls: number };
     /** Part of the diff is not in the message: read with read_diff, or not available. */
     partialDiff?: "tool" | "missing";
+    /** Some files were read in an earlier review and are not in the message. */
+    rereview?: boolean;
     previous?: boolean;
     /** The user message states the change's intent, to be checked. */
     intent?: boolean;
@@ -261,9 +269,10 @@ export function buildReviewSystemPrompt(
 ): string {
   const extra = instructions.map((t) => t.trim()).filter(Boolean);
   const { tools, pass = "single" } = options;
-  const partial = options.partialDiff
-    ? [options.partialDiff === "tool" ? READ_DIFF : PARTIAL_DIFF]
-    : [];
+  const partial = [
+    ...(options.partialDiff ? [options.partialDiff === "tool" ? READ_DIFF : PARTIAL_DIFF] : []),
+    ...(options.rereview ? [REREVIEW] : []),
+  ];
   const parts =
     pass === "candidates"
       ? [CANDIDATE_HEAD, ...(tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : []), ...partial]
@@ -306,6 +315,11 @@ export interface SelfReviewOptions {
    * tool loop. Ignored by a client without one.
    */
   tools?: { repository: boolean; maxCalls?: number; maxBytes?: number };
+  /**
+   * In a later review, send the diff of files that changed since this reviewer's last review
+   * only (ADR 0028). Needs repository tools and a known bot login.
+   */
+  changedFilesOnly?: boolean;
   /** Send commit messages and linked issues, and check the change against them (ADR 0027). */
   intent?: boolean;
   /** Send the repository's rules for the changed files (off when absent). */
@@ -326,6 +340,8 @@ export interface SelfReviewAnalysis {
   notes: string[];
   /** Set when the model was not shown the whole diff. */
   unread?: UnreadDiff;
+  /** Files read in full by now, to be recorded; only with `changedFilesOnly`. */
+  readFiles?: ChangedFile[];
 }
 
 function renderCandidates(candidates: readonly Candidate[]): string {
@@ -436,6 +452,8 @@ interface ReviewConclusion {
   verdict: ReviewVerdict | null;
   reason?: string;
   unread?: UnreadDiff;
+  /** Files to record as read, for the next review. */
+  readFiles?: readonly ChangedFile[];
 }
 
 function verdictLabel({ verdict, unread }: ReviewConclusion): string {
@@ -501,6 +519,11 @@ export function renderSelfReview(
     );
   }
   if (inlineCount > 0) lines.push("", FEEDBACK_FOOTER);
+  const readFiles = verdict?.readFiles && readFilesMarker(verdict.readFiles);
+  // The findings come first: a body over GitHub's limit would not be posted at all.
+  if (readFiles && lines.join("\n").length + readFiles.length < MAX_BODY_WITH_READ_FILES) {
+    lines.splice(1, 0, readFiles);
+  }
   return lines.join("\n");
 }
 
@@ -521,6 +544,50 @@ export function selfReviewReviewer(body: string): string | null {
 }
 
 const SUPERSEDED = "Superseded by review of";
+
+interface EarlierReviews {
+  /** Bodies of this reviewer's earlier reviews that a later one has not replaced. */
+  bodies: string[];
+  /** Whether it reviewed the pull request at all. */
+  any: boolean;
+}
+
+const READ_FILES = "<!-- review-orchestrator:read-files:";
+/** GitHub limits a review body to 65,536 characters. */
+const MAX_BODY_WITH_READ_FILES = 60_000;
+const MAX_READ_FILE_KEYS = 1000;
+
+/**
+ * Hidden line in a review: the files it read in full, as keys of their change. A key holds
+ * the file's content, so it stops matching as soon as the change to that file differs.
+ */
+function readFilesMarker(files: readonly ChangedFile[]): string | undefined {
+  const keys = files.flatMap((f) => fileKey(f) ?? []);
+  if (keys.length === 0 || keys.length > MAX_READ_FILE_KEYS) return undefined;
+  return `${READ_FILES}${keys.join(",")} -->`;
+}
+
+/** Changed files an earlier review read as they are now. Empty when that is all of them. */
+function reviewedBefore(
+  files: readonly ChangedFile[],
+  /** Bodies written by the orchestrator itself: anyone else's marker must not count. */
+  bodies: readonly string[],
+  exclude: readonly string[],
+): Set<string> {
+  const keys = new Set<string>();
+  for (const body of bodies) {
+    // Always the second line: the model's own text comes later and cannot pass for it.
+    const line = body.split("\n", 2)[1]?.trimEnd() ?? "";
+    if (!line.startsWith(READ_FILES)) continue;
+    for (const k of line.slice(READ_FILES.length, -" -->".length).split(",")) keys.add(k);
+  }
+  const same = new Set(files.filter((f) => keys.has(fileKey(f) ?? "")).map((f) => f.path));
+  // Nothing new to look at: a review asked for anyway sees the whole change. A withheld file
+  // or one without a patch is never recorded, and gives the reviewer nothing to read either.
+  const isNew = (f: ChangedFile) =>
+    f.patch !== undefined && !same.has(f.path) && !pathsOf(f).some((p) => matchesAny(p, exclude));
+  return files.some(isNew) ? same : new Set();
+}
 
 /** One review thread's text for a finding. */
 export function renderInlineFinding(f: Finding, reviewer?: string): string {
@@ -639,6 +706,7 @@ export class SelfReviewer implements ReviewerAdapter {
         verdict: a.verdict,
         ...(a.reason ? { reason: a.reason } : {}),
         ...(a.unread ? { unread: a.unread } : {}),
+        ...(a.readFiles ? { readFiles: a.readFiles } : {}),
       });
       await this.supersedeEarlier(run, continued);
       return {
@@ -674,27 +742,34 @@ export class SelfReviewer implements ReviewerAdapter {
   async analyze(run: RunContext, usage = new UsageCollector()): Promise<SelfReviewAnalysis> {
     const withheldPaths = this.withheldPaths(run);
     const repoTools = this.repositoryTools(run);
+    const earlier = await this.earlierReviews(run);
+    const reviewed =
+      this.options.changedFilesOnly && repoTools
+        ? reviewedBefore(run.ctx.files, run.botLogin ? earlier.bodies : [], this.exclude)
+        : new Set<string>();
     const diff = new ReviewDiff(run.ctx.files, {
       inlineChars: Math.min(
         this.maxPatchChars,
         (repoTools && this.options.inlinePatchChars) || this.maxPatchChars,
       ),
       exclude: this.exclude,
+      reviewed,
       lockfiles: run.policy.paths.lockfiles,
       log: (m) => run.log(`self review ${this.id}: ${m}`),
     });
-    const readDiff = repoTools !== undefined && diff.readable().length > 0;
+    const readDiff = repoTools !== undefined && diff.hasMore();
     let user = renderChange(run.ctx, diff, readDiff);
     let contextOmitted = false;
     // Full-file context the model was shown counts as evidence, like text read with tools.
     const contextTexts = new Map<string, string[]>();
     if (this.options.fullFiles) {
-      const context = await this.fileContext(run, diff.remaining);
+      const context = await this.fileContext(run, diff.remaining, reviewed);
       if (context.text) user = `${user}\n\n${context.text}`;
       contextOmitted = context.truncated;
       for (const [path, text] of context.shown) contextTexts.set(path, [text]);
     }
     const notes = [
+      ...(reviewed.size > 0 ? [`${reviewed.size} file(s) unchanged since the last review`] : []),
       ...(contextOmitted ? ["some full-file context omitted"] : []),
       ...(withheldPaths.length > 0
         ? [`${withheldPaths.length} file(s) withheld from model input`]
@@ -713,18 +788,22 @@ export class SelfReviewer implements ReviewerAdapter {
       : undefined;
     if (intent?.text) user = `${user}\n\n${intent.text}`;
     if (intent?.note) notes.push(intent.note);
-    const previous = await this.previousFindings(run);
+    const previous = await this.previousFindings(run, earlier);
     if (previous.length > 0) {
       user = `${user}\n\nYour previous review of this pull request (history; the rules say when a finding may be repeated):\n\n${fence("previous-review", renderPreviousForPrompt(previous))}`;
     }
+    // As the review starts: later the model has read some of it.
+    const partialDiff =
+      readDiff && diff.readable().length > 0
+        ? "tool"
+        : diff.unread().length > 0
+          ? "missing"
+          : undefined;
     const system = (pass: "single" | "candidates" | "verify") =>
       buildReviewSystemPrompt(this.options.instructions, {
         ...(repoTools ? { tools: { maxCalls: repoTools.maxCalls } } : {}),
-        ...(readDiff
-          ? { partialDiff: "tool" }
-          : diff.unread().length > 0
-            ? { partialDiff: "missing" }
-            : {}),
+        ...(partialDiff ? { partialDiff } : {}),
+        rereview: reviewed.size > 0,
         previous: previous.length > 0,
         intent: intent !== undefined,
         guidelines,
@@ -845,6 +924,7 @@ export class SelfReviewer implements ReviewerAdapter {
       withheldPaths,
       notes,
       ...(unread ? { unread } : {}),
+      ...(this.options.changedFilesOnly ? { readFiles: diff.seen() } : {}),
     };
   }
 
@@ -894,6 +974,34 @@ export class SelfReviewer implements ReviewerAdapter {
     }
   }
 
+  /**
+   * This reviewer's earlier reviews of the pull request. Best effort: without GitHub's answer
+   * the review goes ahead as a first one, which costs repeats, not correctness.
+   */
+  private async earlierReviews(run: RunContext): Promise<EarlierReviews> {
+    const { gh, repo } = run;
+    const number = run.ctx.number;
+    const ours = (login: string) => !run.botLogin || login === run.botLogin;
+    try {
+      const reviews = (await gh.listReviews(repo, number)).filter(
+        (r) => selfReviewSha(r.body ?? "", this.id) !== null && ours(r.userLogin),
+      );
+      const comments = (await gh.listIssueComments(repo, number)).filter(
+        (c) => selfReviewSha(c.body, this.id) !== null && ours(c.userLogin),
+      );
+      // A superseded review's body no longer holds its findings; the latest fallback
+      // comment stands in for a review that could not be posted as one.
+      const bodies = [
+        ...reviews.map((r) => r.body ?? ""),
+        ...comments.slice(-1).map((c) => c.body),
+      ].filter((b) => !b.includes(SUPERSEDED));
+      return { bodies, any: reviews.length > 0 || comments.length > 0 };
+    } catch (e) {
+      run.log(`self review ${this.id}: could not read the earlier review: ${(e as Error).message}`);
+      return { bodies: [], any: false };
+    }
+  }
+
   /** Tools for this review, or undefined when the policy or the client has none. */
   private repositoryTools(run: RunContext): RepositoryTools | undefined {
     const t = this.options.tools;
@@ -917,6 +1025,8 @@ export class SelfReviewer implements ReviewerAdapter {
   private async fileContext(
     run: RunContext,
     budget: number,
+    /** Read in an earlier review: left out like their diff. */
+    reviewed: ReadonlySet<string>,
   ): Promise<{ text: string; truncated: boolean; shown: Map<string, string> }> {
     const blocks: string[] = [];
     const shown = new Map<string, string>();
@@ -924,7 +1034,7 @@ export class SelfReviewer implements ReviewerAdapter {
     let fetched = 0;
     for (const f of run.ctx.files) {
       if (pathsOf(f).some((p) => matchesAny(p, this.exclude))) continue;
-      if (f.status === "removed") continue;
+      if (f.status === "removed" || reviewed.has(f.path)) continue;
       if (budget <= 0 || fetched >= MAX_CONTEXT_FILES) {
         truncated = true;
         break;
@@ -1035,18 +1145,15 @@ export class SelfReviewer implements ReviewerAdapter {
    * Empty on a first review. Best effort: without GitHub's answer the review goes ahead
    * without history, which costs repeats, not correctness.
    */
-  private async previousFindings(run: RunContext): Promise<PreviousFinding[]> {
+  private async previousFindings(
+    run: RunContext,
+    { bodies, any }: EarlierReviews,
+  ): Promise<PreviousFinding[]> {
+    if (!any) return [];
     const { gh, repo } = run;
     const number = run.ctx.number;
     const ours = (login: string) => !run.botLogin || login === run.botLogin;
     try {
-      const reviews = (await gh.listReviews(repo, number)).filter(
-        (r) => selfReviewSha(r.body ?? "", this.id) !== null && ours(r.userLogin),
-      );
-      const comments = (await gh.listIssueComments(repo, number)).filter(
-        (c) => selfReviewSha(c.body, this.id) !== null && ours(c.userLogin),
-      );
-      if (reviews.length === 0 && comments.length === 0) return [];
       const fromThreads = (await gh.listReviewThreads(repo, number)).flatMap((t) => {
         const root = t.comments[0];
         const p =
@@ -1055,12 +1162,6 @@ export class SelfReviewer implements ReviewerAdapter {
             : null;
         return p ? [p] : [];
       });
-      // A superseded review's body no longer holds its findings; the latest fallback
-      // comment stands in for a review that could not be posted as one.
-      const bodies = [
-        ...reviews.map((r) => r.body ?? ""),
-        ...comments.slice(-1).map((c) => c.body),
-      ].filter((b) => !b.includes(SUPERSEDED));
       // model_input.exclude covers history too: a finding (and its replies) on a withheld
       // path, including either side of a withheld rename, never reaches the model.
       const withheld = new Set(

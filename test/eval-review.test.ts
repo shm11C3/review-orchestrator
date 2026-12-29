@@ -5,7 +5,7 @@ import { type EvalCase, parseCases } from "../src/eval/cases.js";
 import { renderEvaluation } from "../src/eval/report.js";
 import { type EvalSource, runEvaluation } from "../src/eval/run.js";
 import { loadPolicy } from "../src/policy/load.js";
-import { FakeLlm, file } from "./fakes.js";
+import { FakeLlm, FakeToolLlm, file } from "./fakes.js";
 import { fixturePolicy } from "./policy-fixture.js";
 
 const SHA = (c: string) => c.repeat(40);
@@ -37,6 +37,24 @@ const answer = (...titles: string[]) => ({
   findings: titles.map(finding),
 });
 
+const source: EvalSource = {
+  compareFiles: async () => ({
+    files: [file("src/a.ts", { patch: "@@ -0,0 +1 @@\n+let x = 1;" })],
+    truncated: false,
+  }),
+  getTree: async () => ({ entries: [], truncated: false }),
+  getBlobText: async () => null,
+  getArchive: async () => Promise.reject(new Error("no archive")),
+  listCommits: async () => [
+    { sha: SHA("b"), authorLogin: null, verified: false, message: "fix: the why" },
+  ],
+};
+
+const withBlob = (path: string, blobSha: string) => ({
+  ...file(path, { patch: `@@ -0,0 +1 @@\n+${path} ${blobSha}` }),
+  blobSha,
+});
+
 function evaluate(
   cases: EvalCase[],
   review: unknown,
@@ -45,20 +63,12 @@ function evaluate(
   options: SelfReviewOptions = {},
 ) {
   const compared: string[] = [];
-  const source: EvalSource = {
-    compareFiles: async (_r, base, head) => {
+  const recording: EvalSource = {
+    ...source,
+    compareFiles: async (r, base, head) => {
       compared.push(`${base}...${head}`);
-      return {
-        files: [file("src/a.ts", { patch: "@@ -0,0 +1 @@\n+let x = 1;" })],
-        truncated: false,
-      };
+      return source.compareFiles(r, base, head);
     },
-    getTree: async () => ({ entries: [], truncated: false }),
-    getBlobText: async () => null,
-    getArchive: async () => Promise.reject(new Error("no archive")),
-    listCommits: async () => [
-      { sha: SHA("b"), authorLogin: null, verified: false, message: "fix: the why" },
-    ],
   };
   const llm = new FakeLlm({ review });
   return runEvaluation({
@@ -66,7 +76,7 @@ function evaluate(
     reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000, [], options)]]),
     judge,
     policy: fixturePolicy().policy,
-    source,
+    source: recording,
     runs,
     concurrency: 2,
     log: () => {},
@@ -94,6 +104,56 @@ describe("runEvaluation", () => {
     const { llm } = await evaluate([c], review, new FakeLlm({}), 1, { intent: true });
     expect(llm.calls[0]?.user).toContain("Keeps the order.");
     expect(llm.calls[0]?.user).toContain("fix: the why");
+  });
+
+  // Protects: `previous` says what the reviewer read before, for `changedFilesOnly`, and
+  // nothing about findings.
+  it("marks the files that did not change since the previous head", async () => {
+    const files = {
+      [SHA("b")]: [withBlob("src/a.ts", "1"), withBlob("src/b.ts", "2")],
+      [SHA("c")]: [withBlob("src/a.ts", "1"), withBlob("src/b.ts", "0")],
+    };
+    const llm = new FakeToolLlm([], () => answer());
+    const options = { changedFilesOnly: true, tools: { repository: true } };
+    const [record] = await runEvaluation({
+      cases: [{ ...CLEAN, previous: SHA("c") }],
+      reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000, [], options)]]),
+      judge: new FakeLlm({}),
+      policy: fixturePolicy().policy,
+      source: {
+        ...source,
+        compareFiles: async (_r, _base, head) => ({ files: files[head] ?? [], truncated: false }),
+      },
+      runs: 1,
+      concurrency: 1,
+      log: () => {},
+    });
+    expect(record?.notes).toContain("1 file(s) unchanged since the last review");
+    expect(llm.calls[0]?.user).toContain("+src/b.ts 2");
+    expect(llm.calls[0]?.user).not.toContain("+src/a.ts 1");
+  });
+
+  // Protects: a run that could not see `previous` would measure the wrong setup.
+  it("records an error when the previous head cannot be read", async () => {
+    const [record] = await runEvaluation({
+      cases: [{ ...CLEAN, previous: SHA("c") }],
+      reviewers: new Map([
+        ["one", new SelfReviewer("one", new FakeLlm({ review: answer() }), 100)],
+      ]),
+      judge: new FakeLlm({}),
+      policy: fixturePolicy().policy,
+      source: {
+        ...source,
+        compareFiles: async (r, base, head) => {
+          if (head === SHA("c")) throw new Error("no merge base");
+          return source.compareFiles(r, base, head);
+        },
+      },
+      runs: 1,
+      concurrency: 1,
+      log: () => {},
+    });
+    expect(record?.error).toBe("no merge base");
   });
 
   // Protects: a judge that invents numbers cannot raise the score.

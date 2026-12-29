@@ -75677,6 +75677,52 @@ function pathsOf(file) {
 	return file.previousPath && file.previousPath !== file.path ? [file.path, file.previousPath] : [file.path];
 }
 
+// src/core/patch-key.ts
+/** `@@ -a,b +c,d @@ section` becomes `@@`: line numbers and the section heading shift on a rebase. */
+const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm;
+/** One file's change as text to hash, or undefined when GitHub gives not all of it. */
+function fileContent(f) {
+	if (f.patch === void 0) return void 0;
+	if (f.status !== "removed" && !f.blobSha) return void 0;
+	return JSON.stringify([
+		f.path,
+		f.previousPath ?? null,
+		f.status,
+		f.blobSha ?? null,
+		f.patch.replace(HUNK_HEADER, "@@")
+	]);
+}
+/**
+* A short key for one file's change, stable like `patchKey`; undefined when it cannot be keyed.
+* 132 bits: an author must not be able to craft two versions of a file with the same key.
+*/
+function fileKey(f) {
+	const content = fileContent(f);
+	return content && createHash("sha256").update(content).digest("base64url").slice(0, 22);
+}
+/**
+* A key for the content of a pull request's change, independent of the commits that carry
+* it (ADR 0005 結果). Each file contributes its path, status, normalized patch and its git
+* blob at the head: the blob pins the whole post-change file, so the same hunk text applied
+* at a different place (two functions with identical context) gives a different key, while
+* a rebase onto a base that did not touch the file keeps it.
+*
+* Undefined when the change cannot be keyed completely (a file without a patch, such as a
+* binary or a very large diff, a non-removed file without a blob, or a truncated file list):
+* the review is then never reused.
+*/
+function patchKey(files, truncated) {
+	if (truncated || files.length === 0) return void 0;
+	const parts = [];
+	for (const f of files) {
+		const content = fileContent(f);
+		if (content === void 0) return void 0;
+		parts.push(content);
+	}
+	parts.sort();
+	return `sha256:${createHash("sha256").update(parts.join("\n")).digest("hex")}`;
+}
+
 // src/core/markdown.ts
 /**
 * A policy name or a login as inline code. It cannot break out of the code span, and it never
@@ -76982,11 +77028,13 @@ var ReviewDiff = class {
 					noPatch,
 					lines,
 					inline: false,
+					reviewed: false,
 					shown: /* @__PURE__ */ new Set()
 				};
 			}
 			const chunk = `--- ${file.path}\n${file.patch ?? "(no patch available)"}`;
-			const inline = chunk.length <= budget;
+			const reviewed = o.reviewed?.has(file.path) ?? false;
+			const inline = !reviewed && chunk.length <= budget;
 			if (inline) {
 				budget -= chunk.length;
 				this.patches.push(chunk);
@@ -76997,6 +77045,7 @@ var ReviewDiff = class {
 				noPatch,
 				lines,
 				inline,
+				reviewed,
 				shown: /* @__PURE__ */ new Set()
 			};
 		});
@@ -77011,7 +77060,15 @@ var ReviewDiff = class {
 		return this.entries.filter((e) => this.isLeft(e) && !e.noPatch).map((e) => e.file.path);
 	}
 	isLeft(e) {
-		return !e.withheld && !e.inline && e.shown.size < Math.max(e.lines.length, 1);
+		return !e.withheld && !e.inline && !e.reviewed && e.shown.size < Math.max(e.lines.length, 1);
+	}
+	/** Whether the message leaves out a diff that read_diff can return. */
+	hasMore() {
+		return this.entries.some((e) => !e.withheld && !e.inline && e.lines.length > 0);
+	}
+	/** Files this reviewer has now read in full, in this review or an earlier one. */
+	seen() {
+		return this.entries.filter((e) => !e.withheld && !e.noPatch && !this.isLeft(e)).map((e) => e.file);
 	}
 	/** Whether read_diff can still return something. */
 	canRead() {
@@ -77031,7 +77088,7 @@ var ReviewDiff = class {
 		return this.entries.map((e) => {
 			const f = e.file;
 			const from = f.previousPath ? `${f.previousPath} -> ` : "";
-			const mark = e.withheld ? `\t(${WITHHELD})` : e.noPatch ? "	(GitHub gives no diff: too large)" : e.inline ? "" : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
+			const mark = e.withheld ? `\t(${WITHHELD})` : e.reviewed ? "	(you read it before, unchanged since: use read_diff if you need it)" : e.noPatch ? "	(GitHub gives no diff: too large)" : e.inline ? "" : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
 			return `${f.status}\t+${f.additions}/-${f.deletions}\t${from}${f.path}${mark}`;
 		}).join("\n");
 	}
@@ -77209,6 +77266,10 @@ diff is not included: read them with read_diff, which does not count toward the 
 Review those changes like the rest. Read every marked file before you answer, several per call,
 the riskiest first. What you cannot read goes to a maintainer, so it does not decide your
 verdict: judge what you read.`;
+const REREVIEW = `The list of changed files marks files you read in full in an earlier review of this pull request
+and that have not changed since. Review the files that did change. Go back to an unchanged file
+with read_diff when a change now affects it: a caller of a changed function, a test, a document
+or a type that must agree with it.`;
 const PARTIAL_DIFF = `The list of changed files marks files whose diff is not included. A maintainer looks at
 those, so they do not decide your verdict and are not a finding: judge what you can see.`;
 const PREVIOUS_REVIEW = `The user message may contain your previous review of this pull request in an
@@ -77304,7 +77365,7 @@ approve, is itself worth reporting.`;
 function buildReviewSystemPrompt(instructions = [], options = {}) {
 	const extra = instructions.map((t) => t.trim()).filter(Boolean);
 	const { tools, pass = "single" } = options;
-	const partial = options.partialDiff ? [options.partialDiff === "tool" ? READ_DIFF : PARTIAL_DIFF] : [];
+	const partial = [...options.partialDiff ? [options.partialDiff === "tool" ? READ_DIFF : PARTIAL_DIFF] : [], ...options.rereview ? [REREVIEW] : []];
 	const parts = pass === "candidates" ? [
 		CANDIDATE_HEAD,
 		...tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : [],
@@ -77431,6 +77492,8 @@ function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = 
 		lines.push("", `_Not reviewed: ${withheldPaths.length} file(s) withheld from model input by policy: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}._`);
 	}
 	if (inlineCount > 0) lines.push("", FEEDBACK_FOOTER);
+	const readFiles = verdict?.readFiles && readFilesMarker(verdict.readFiles);
+	if (readFiles && lines.join("\n").length + readFiles.length < MAX_BODY_WITH_READ_FILES) lines.splice(1, 0, readFiles);
 	return lines.join("\n");
 }
 /** The sha an earlier self review of `reviewer` was made for, or null when `body` is not one. */
@@ -77446,6 +77509,31 @@ function selfReviewReviewer(body) {
 	return /^(.+):[0-9a-f]{7,64} -->/i.exec(body.slice(prefix.length).split("\n")[0] ?? "")?.[1] ?? null;
 }
 const SUPERSEDED = "Superseded by review of";
+const READ_FILES = "<!-- review-orchestrator:read-files:";
+/** GitHub limits a review body to 65,536 characters. */
+const MAX_BODY_WITH_READ_FILES = 6e4;
+const MAX_READ_FILE_KEYS = 1e3;
+/**
+* Hidden line in a review: the files it read in full, as keys of their change. A key holds
+* the file's content, so it stops matching as soon as the change to that file differs.
+*/
+function readFilesMarker(files) {
+	const keys = files.flatMap((f) => fileKey(f) ?? []);
+	if (keys.length === 0 || keys.length > MAX_READ_FILE_KEYS) return void 0;
+	return `${READ_FILES}${keys.join(",")} -->`;
+}
+/** Changed files an earlier review read as they are now. Empty when that is all of them. */
+function reviewedBefore(files, bodies, exclude) {
+	const keys = /* @__PURE__ */ new Set();
+	for (const body of bodies) {
+		const line = body.split("\n", 2)[1]?.trimEnd() ?? "";
+		if (!line.startsWith(READ_FILES)) continue;
+		for (const k of line.slice(36, -4).split(",")) keys.add(k);
+	}
+	const same = new Set(files.filter((f) => keys.has(fileKey(f) ?? "")).map((f) => f.path));
+	const isNew = (f) => f.patch !== void 0 && !same.has(f.path) && !pathsOf(f).some((p) => matchesAny(p, exclude));
+	return files.some(isNew) ? same : /* @__PURE__ */ new Set();
+}
 /** One review thread's text for a finding. */
 function renderInlineFinding(f, reviewer) {
 	return [
@@ -77551,7 +77639,8 @@ var SelfReviewer = class {
 			const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
 				verdict: a.verdict,
 				...a.reason ? { reason: a.reason } : {},
-				...a.unread ? { unread: a.unread } : {}
+				...a.unread ? { unread: a.unread } : {},
+				...a.readFiles ? { readFiles: a.readFiles } : {}
 			});
 			await this.supersedeEarlier(run, continued);
 			return {
@@ -77583,23 +77672,30 @@ var SelfReviewer = class {
 	async analyze(run, usage = new UsageCollector()) {
 		const withheldPaths = this.withheldPaths(run);
 		const repoTools = this.repositoryTools(run);
+		const earlier = await this.earlierReviews(run);
+		const reviewed = this.options.changedFilesOnly && repoTools ? reviewedBefore(run.ctx.files, run.botLogin ? earlier.bodies : [], this.exclude) : /* @__PURE__ */ new Set();
 		const diff = new ReviewDiff(run.ctx.files, {
 			inlineChars: Math.min(this.maxPatchChars, repoTools && this.options.inlinePatchChars || this.maxPatchChars),
 			exclude: this.exclude,
+			reviewed,
 			lockfiles: run.policy.paths.lockfiles,
 			log: (m) => run.log(`self review ${this.id}: ${m}`)
 		});
-		const readDiff = repoTools !== void 0 && diff.readable().length > 0;
+		const readDiff = repoTools !== void 0 && diff.hasMore();
 		let user = renderChange(run.ctx, diff, readDiff);
 		let contextOmitted = false;
 		const contextTexts = /* @__PURE__ */ new Map();
 		if (this.options.fullFiles) {
-			const context = await this.fileContext(run, diff.remaining);
+			const context = await this.fileContext(run, diff.remaining, reviewed);
 			if (context.text) user = `${user}\n\n${context.text}`;
 			contextOmitted = context.truncated;
 			for (const [path, text] of context.shown) contextTexts.set(path, [text]);
 		}
-		const notes = [...contextOmitted ? ["some full-file context omitted"] : [], ...withheldPaths.length > 0 ? [`${withheldPaths.length} file(s) withheld from model input`] : []];
+		const notes = [
+			...reviewed.size > 0 ? [`${reviewed.size} file(s) unchanged since the last review`] : [],
+			...contextOmitted ? ["some full-file context omitted"] : [],
+			...withheldPaths.length > 0 ? [`${withheldPaths.length} file(s) withheld from model input`] : []
+		];
 		const { guidelines, note: guidelineNote } = await this.guidelines(run);
 		if (guidelineNote) notes.push(guidelineNote);
 		const intent = this.options.intent ? await loadIntent({
@@ -77611,11 +77707,13 @@ var SelfReviewer = class {
 		}) : void 0;
 		if (intent?.text) user = `${user}\n\n${intent.text}`;
 		if (intent?.note) notes.push(intent.note);
-		const previous = await this.previousFindings(run);
+		const previous = await this.previousFindings(run, earlier);
 		if (previous.length > 0) user = `${user}\n\nYour previous review of this pull request (history; the rules say when a finding may be repeated):\n\n${fence("previous-review", renderPreviousForPrompt(previous))}`;
+		const partialDiff = readDiff && diff.readable().length > 0 ? "tool" : diff.unread().length > 0 ? "missing" : void 0;
 		const system = (pass) => buildReviewSystemPrompt(this.options.instructions, {
 			...repoTools ? { tools: { maxCalls: repoTools.maxCalls } } : {},
-			...readDiff ? { partialDiff: "tool" } : diff.unread().length > 0 ? { partialDiff: "missing" } : {},
+			...partialDiff ? { partialDiff } : {},
+			rereview: reviewed.size > 0,
 			previous: previous.length > 0,
 			intent: intent !== void 0,
 			guidelines,
@@ -77700,7 +77798,8 @@ var SelfReviewer = class {
 			reason: unreadable ? UNREADABLE : reason,
 			withheldPaths,
 			notes,
-			...unread ? { unread } : {}
+			...unread ? { unread } : {},
+			...this.options.changedFilesOnly ? { readFiles: diff.seen() } : {}
 		};
 	}
 	/** One pass: with the repository tools when there are any. */
@@ -77739,6 +77838,29 @@ var SelfReviewer = class {
 			};
 		}
 	}
+	/**
+	* This reviewer's earlier reviews of the pull request. Best effort: without GitHub's answer
+	* the review goes ahead as a first one, which costs repeats, not correctness.
+	*/
+	async earlierReviews(run) {
+		const { gh, repo } = run;
+		const number = run.ctx.number;
+		const ours = (login) => !run.botLogin || login === run.botLogin;
+		try {
+			const reviews = (await gh.listReviews(repo, number)).filter((r) => selfReviewSha(r.body ?? "", this.id) !== null && ours(r.userLogin));
+			const comments = (await gh.listIssueComments(repo, number)).filter((c) => selfReviewSha(c.body, this.id) !== null && ours(c.userLogin));
+			return {
+				bodies: [...reviews.map((r) => r.body ?? ""), ...comments.slice(-1).map((c) => c.body)].filter((b) => !b.includes(SUPERSEDED)),
+				any: reviews.length > 0 || comments.length > 0
+			};
+		} catch (e) {
+			run.log(`self review ${this.id}: could not read the earlier review: ${e.message}`);
+			return {
+				bodies: [],
+				any: false
+			};
+		}
+	}
 	/** Tools for this review, or undefined when the policy or the client has none. */
 	repositoryTools(run) {
 		const t = this.options.tools;
@@ -77758,14 +77880,14 @@ var SelfReviewer = class {
 	* Post-change content of the changed files the model may see, at the head commit, until
 	* the remaining patch budget is used. Excluded files are never fetched.
 	*/
-	async fileContext(run, budget) {
+	async fileContext(run, budget, reviewed) {
 		const blocks = [];
 		const shown = /* @__PURE__ */ new Map();
 		let truncated = false;
 		let fetched = 0;
 		for (const f of run.ctx.files) {
 			if (pathsOf(f).some((p) => matchesAny(p, this.exclude))) continue;
-			if (f.status === "removed") continue;
+			if (f.status === "removed" || reviewed.has(f.path)) continue;
 			if (budget <= 0 || fetched >= MAX_CONTEXT_FILES) {
 				truncated = true;
 				break;
@@ -77832,20 +77954,17 @@ var SelfReviewer = class {
 	* Empty on a first review. Best effort: without GitHub's answer the review goes ahead
 	* without history, which costs repeats, not correctness.
 	*/
-	async previousFindings(run) {
+	async previousFindings(run, { bodies, any }) {
+		if (!any) return [];
 		const { gh, repo } = run;
 		const number = run.ctx.number;
 		const ours = (login) => !run.botLogin || login === run.botLogin;
 		try {
-			const reviews = (await gh.listReviews(repo, number)).filter((r) => selfReviewSha(r.body ?? "", this.id) !== null && ours(r.userLogin));
-			const comments = (await gh.listIssueComments(repo, number)).filter((c) => selfReviewSha(c.body, this.id) !== null && ours(c.userLogin));
-			if (reviews.length === 0 && comments.length === 0) return [];
 			const fromThreads = (await gh.listReviewThreads(repo, number)).flatMap((t) => {
 				const root = t.comments[0];
 				const p = root && ours(root.userLogin) ? previousFromThread(t, this.id, run.ctx.author.login) : null;
 				return p ? [p] : [];
 			});
-			const bodies = [...reviews.map((r) => r.body ?? ""), ...comments.slice(-1).map((c) => c.body)].filter((b) => !b.includes(SUPERSEDED));
 			const withheld = new Set(run.ctx.files.flatMap((f) => pathsOf(f).some((p) => matchesAny(p, this.exclude)) ? pathsOf(f) : []));
 			return [...fromThreads, ...bodies.flatMap((b) => parseReviewBodyFindings(b))].filter((p) => !matchesAny(p.path, this.exclude) && !withheld.has(p.path));
 		} catch (e) {
@@ -77910,6 +78029,7 @@ function buildAdapters(policy, env, llmFactory = (c) => createLlmClient(c, env),
 				instructions: [cfg.prompt?.instructions, instructionFiles[name]].filter((t) => Boolean(t)),
 				fullFiles: cfg.context?.full_files ?? false,
 				...cfg.context?.inline_patch_chars ? { inlinePatchChars: cfg.context.inline_patch_chars } : {},
+				changedFilesOnly: cfg.context?.rereview === "changed_files",
 				intent: cfg.context?.intent ?? false,
 				twoStage: cfg.passes === "two_stage",
 				...cfg.context?.guidelines ? { guidelines: cfg.context.guidelines } : {},
@@ -79503,38 +79623,6 @@ async function replyReader(gh, repo, number, counts) {
 			commitConfirmed: label === "accepted" && body !== void 0 && finding !== void 0 ? await confirmed(finding, body) : false
 		};
 	};
-}
-
-// src/core/patch-key.ts
-/** `@@ -a,b +c,d @@ section` becomes `@@`: line numbers and the section heading shift on a rebase. */
-const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm;
-/**
-* A key for the content of a pull request's change, independent of the commits that carry
-* it (ADR 0005 結果). Each file contributes its path, status, normalized patch and its git
-* blob at the head: the blob pins the whole post-change file, so the same hunk text applied
-* at a different place (two functions with identical context) gives a different key, while
-* a rebase onto a base that did not touch the file keeps it.
-*
-* Undefined when the change cannot be keyed completely (a file without a patch, such as a
-* binary or a very large diff, a non-removed file without a blob, or a truncated file list):
-* the review is then never reused.
-*/
-function patchKey(files, truncated) {
-	if (truncated || files.length === 0) return void 0;
-	const parts = [];
-	for (const f of files) {
-		if (f.patch === void 0) return void 0;
-		if (f.status !== "removed" && !f.blobSha) return void 0;
-		parts.push(JSON.stringify([
-			f.path,
-			f.previousPath ?? null,
-			f.status,
-			f.blobSha ?? null,
-			f.patch.replace(HUNK_HEADER, "@@")
-		]));
-	}
-	parts.sort();
-	return `sha256:${createHash("sha256").update(parts.join("\n")).digest("hex")}`;
 }
 
 // src/github/context.ts
@@ -86430,6 +86518,11 @@ const reviewerContextSchema = strictObject({
 	* check what they say against the code (ADR 0027).
 	*/
 	intent: optional(boolean(), false),
+	/**
+	* `changed_files`: a later review gets the diff of the files that changed since this
+	* reviewer's last review, and reads the others with a tool when it needs them (ADR 0028).
+	*/
+	rereview: optional(picklist(["full", "changed_files"]), "full"),
 	guidelines: optional(guidelinesSchema)
 });
 /**
@@ -88555,6 +88648,8 @@ const caseSchema = strictObject({
 	head: sha,
 	/** The description the reviewer gets. It must not hint at an expected problem or its fix. */
 	body: optional(string(), ""),
+	/** For a later push: the head this reviewer reviewed before (for `context.rereview`). */
+	previous: optional(sha),
 	expected: array(expectedSchema)
 });
 /** Reads a JSON Lines case file. Errors name the line. */
@@ -88760,6 +88855,7 @@ function renderEvaluation(records) {
 }
 
 // src/eval/run.ts
+const BOT = "review-orchestrator[bot]";
 const judgeSchema = object({ matches: array(object({
 	problem: number(),
 	finding: number()
@@ -88791,10 +88887,31 @@ async function judge(client, expected, findings) {
 	}));
 }
 /**
-* GitHub as the reviewer sees it in an evaluation: the repository at the case's commits and no
-* earlier reviews (the real pull request holds the answers). Any other call is an error.
+* The review of the case's `previous` head. It says which files were read and nothing about
+* findings, since the real review may hold the answers.
 */
-function readOnlyPort(source, c) {
+async function earlierReview(source, repo, c, reviewer) {
+	if (!c.previous) return [];
+	const { files } = await source.compareFiles(repo, c.base, c.previous);
+	const read = {
+		verdict: "approve",
+		readFiles: files
+	};
+	return [{
+		id: 1,
+		userLogin: BOT,
+		state: "COMMENTED",
+		commitId: c.previous,
+		submittedAt: null,
+		body: renderSelfReview(reviewer, c.previous, "", [], [], 0, read)
+	}];
+}
+/**
+* GitHub as the reviewer sees it in an evaluation: the repository at the case's commits and no
+* findings of earlier reviews (the real pull request holds the answers). Any other call is an
+* error.
+*/
+function readOnlyPort(source, c, earlier) {
 	return new Proxy({
 		getTree: (r, sha) => source.getTree(r, sha),
 		getBlobText: (r, sha) => source.getBlobText(r, sha),
@@ -88803,7 +88920,7 @@ function readOnlyPort(source, c) {
 			commits: await source.listCommits(r, c.base, c.head),
 			truncated: false
 		}),
-		listReviews: async () => [],
+		listReviews: async () => [...earlier],
 		listIssueComments: async () => [],
 		listReviewThreads: async () => []
 	}, { get(target, name) {
@@ -88847,8 +88964,10 @@ async function runEvaluation(o) {
 		};
 		try {
 			const { files, truncated } = await job.getFiles();
+			const earlier = await earlierReview(o.source, job.repo, c, job.reviewer.id);
 			const a = await job.reviewer.analyze({
-				gh: readOnlyPort(o.source, c),
+				gh: readOnlyPort(o.source, c, earlier),
+				botLogin: BOT,
 				repo: job.repo,
 				ctx: {
 					repo: {

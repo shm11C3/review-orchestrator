@@ -211,6 +211,11 @@ const reviewerContextSchema = v.strictObject({
    * check what they say against the code (ADR 0027).
    */
   intent: v.optional(v.boolean(), false),
+  /**
+   * `changed_files`: a later review gets the diff of the files that changed since this
+   * reviewer's last review, and reads the others with a tool when it needs them (ADR 0028).
+   */
+  rereview: v.optional(v.picklist(["full", "changed_files"]), "full"),
   guidelines: v.optional(guidelinesSchema),
 });
 export type ReviewerContext = v.InferOutput<typeof reviewerContextSchema>;

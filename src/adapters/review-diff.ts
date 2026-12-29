@@ -47,6 +47,8 @@ interface Entry {
   /** Lines of the patch; empty when GitHub gave none. */
   lines: string[];
   inline: boolean;
+  /** Read in full in an earlier review and unchanged since. */
+  reviewed: boolean;
   /** Indexes of `lines` the model was shown with read_diff in this pass. */
   shown: Set<number>;
 }
@@ -55,6 +57,8 @@ export interface ReviewDiffOptions {
   /** Most characters of diff in the message itself. */
   inlineChars: number;
   exclude: readonly string[];
+  /** Paths this reviewer read in full before and that are unchanged since (ADR 0028). */
+  reviewed?: ReadonlySet<string>;
   /** Files that need no reading when GitHub gives no patch for them (`paths.lockfiles`). */
   lockfiles?: readonly string[];
   /** Receives the tool and its paths (never file contents). */
@@ -87,15 +91,24 @@ export class ReviewDiff {
         lines.length === 0 && file.changes > 0 && !matchesAny(file.path, o.lockfiles ?? []);
       if (withheld) {
         this.patches.push(`--- ${file.path}\n(${WITHHELD})`);
-        return { file, withheld, noPatch, lines, inline: false, shown: new Set<number>() };
+        return {
+          file,
+          withheld,
+          noPatch,
+          lines,
+          inline: false,
+          reviewed: false,
+          shown: new Set<number>(),
+        };
       }
       const chunk = `--- ${file.path}\n${file.patch ?? "(no patch available)"}`;
-      const inline = chunk.length <= budget;
+      const reviewed = o.reviewed?.has(file.path) ?? false;
+      const inline = !reviewed && chunk.length <= budget;
       if (inline) {
         budget -= chunk.length;
         this.patches.push(chunk);
       }
-      return { file, withheld, noPatch, lines, inline, shown: new Set<number>() };
+      return { file, withheld, noPatch, lines, inline, reviewed, shown: new Set<number>() };
     });
     this.remaining = budget;
   }
@@ -113,7 +126,19 @@ export class ReviewDiff {
   }
 
   private isLeft(e: Entry): boolean {
-    return !e.withheld && !e.inline && e.shown.size < Math.max(e.lines.length, 1);
+    return !e.withheld && !e.inline && !e.reviewed && e.shown.size < Math.max(e.lines.length, 1);
+  }
+
+  /** Whether the message leaves out a diff that read_diff can return. */
+  hasMore(): boolean {
+    return this.entries.some((e) => !e.withheld && !e.inline && e.lines.length > 0);
+  }
+
+  /** Files this reviewer has now read in full, in this review or an earlier one. */
+  seen(): ChangedFile[] {
+    return this.entries
+      .filter((e) => !e.withheld && !e.noPatch && !this.isLeft(e))
+      .map((e) => e.file);
   }
 
   /** Whether read_diff can still return something. */
@@ -140,11 +165,13 @@ export class ReviewDiff {
         const from = f.previousPath ? `${f.previousPath} -> ` : "";
         const mark = e.withheld
           ? `\t(${WITHHELD})`
-          : e.noPatch
-            ? "\t(GitHub gives no diff: too large)"
-            : e.inline
-              ? ""
-              : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
+          : e.reviewed
+            ? "\t(you read it before, unchanged since: use read_diff if you need it)"
+            : e.noPatch
+              ? "\t(GitHub gives no diff: too large)"
+              : e.inline
+                ? ""
+                : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
         return `${f.status}\t+${f.additions}/-${f.deletions}\t${from}${f.path}${mark}`;
       })
       .join("\n");

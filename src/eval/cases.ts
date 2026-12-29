@@ -26,6 +26,8 @@ const caseSchema = v.strictObject({
   head: sha,
   /** The description the reviewer gets. It must not hint at an expected problem or its fix. */
   body: v.optional(v.string(), ""),
+  /** For a later push: the head this reviewer reviewed before (for `context.rereview`). */
+  previous: v.optional(sha),
   expected: v.array(expectedSchema),
 });
 export type EvalCase = v.InferInput<typeof caseSchema>;

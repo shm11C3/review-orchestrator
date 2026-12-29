@@ -31,7 +31,10 @@ add `--apply`. It needs two credentials:
 - GitHub: `GITHUB_TOKEN`, or `gh auth login`, with admin rights on the repository.
 - Anthropic: an OAuth access token with the `org:admin` scope in `ANTHROPIC_AUTH_TOKEN`,
   for example from `ant auth login --scope org:admin`. API keys and Admin API keys are not
-  accepted for federation rules.
+  accepted for federation rules. The user needs the admin role. An individual Console
+  account [must first set up an organization](https://platform.claude.com/docs/en/manage-claude/admin-api#availability);
+  until then the command can stop with `403 Missing permissions`. Create the rule by hand
+  instead (step 2) with the values the command prints.
 
 With `--apply` it restricts the environment `review-orchestrator` to the default branch
 (other deployment branch policies are removed), creates the federation rule through the

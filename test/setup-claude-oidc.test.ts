@@ -200,6 +200,21 @@ describe("applySetup", () => {
     expect(f.calls).not.toContain("policy+main");
   });
 
+  it("on a 403, names the failed step and says an individual account cannot use the Admin API", async () => {
+    // Protects: "Missing permissions" alone sends the adopter back to log in again, which
+    // cannot help an individual Console account.
+    const f = fakes();
+    f.anthropic.ensureIssuer = async () => {
+      throw Object.assign(new Error("403 Missing permissions"), { status: 403 });
+    };
+    const error = await applySetup(input, undefined, f.gh, f.anthropic, () => undefined).catch(
+      (e: Error) => e,
+    );
+    expect((error as Error).message).toContain("while finding or creating the GitHub issuer");
+    expect((error as Error).message).toContain("individual Console account");
+    expect(f.variables.size).toBe(0);
+  });
+
   it("when the Claude side fails, keeps the GitHub environment and prints the Console values", async () => {
     // Protects: an adopter without an org:admin token still gets the restriction and can finish by hand.
     const f = fakes();

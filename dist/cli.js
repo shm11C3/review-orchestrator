@@ -91270,19 +91270,25 @@ async function applySetup(input, requestedWorkspace, gh, anthropic, log) {
 	let saved;
 	let organizationId;
 	let workspaceId;
+	let step = "reading the organization";
 	try {
 		organizationId = await anthropic.organizationId();
+		step = "listing the workspaces";
 		workspaceId = await resolveWorkspace(anthropic, requestedWorkspace);
+		step = "finding or creating the GitHub issuer";
 		const issuer = await anthropic.ensureIssuer(rule.issuerUrl, "github-actions");
 		log(`issuer ${issuer.id}: ${issuer.created ? "created" : "found"}`);
+		step = "finding or creating the service account";
 		const account = await anthropic.ensureServiceAccount(rule.serviceAccountName);
 		log(`service account ${account.id}: ${account.created ? "created" : "found"}`);
+		step = "adding the service account to the workspace";
 		try {
 			await anthropic.addServiceAccountToWorkspace(account.id, workspaceId);
 		} catch (e) {
 			if (!await anthropic.isServiceAccountInWorkspace(account.id, workspaceId)) throw e;
 			log(`service account ${account.id}: already a member of workspace ${workspaceId}`);
 		}
+		step = "creating or updating the federation rule";
 		saved = await anthropic.upsertRule({
 			spec: rule,
 			issuerId: issuer.id,
@@ -91291,9 +91297,7 @@ async function applySetup(input, requestedWorkspace, gh, anthropic, log) {
 		});
 		log(`federation rule ${saved.id}: ${saved.created ? "created" : "updated"}`);
 	} catch (e) {
-		throw new Error(`the Claude side failed after the GitHub environment was set up: ${errorMessage(e)}\nCreating federation rules needs an OAuth token with the org:admin scope (\`ant auth login --scope org:admin\`, then export it as ANTHROPIC_AUTH_TOKEN); an API key or Admin API key is not accepted. Run the command again, or:
-
-` + consoleInstructions(input, rule, requestedWorkspace ?? null), { cause: e });
+		throw new Error(`the Claude side failed after the GitHub environment was set up, while ${step}: ${errorMessage(e)}\n` + (isForbidden(e) ? `${FORBIDDEN_HINT}\n` : "") + "Creating federation rules needs an OAuth token with the org:admin scope (`ant auth login --scope org:admin`, then export it as ANTHROPIC_AUTH_TOKEN); an API key or Admin API key is not accepted. Run the command again, or:\n\n" + consoleInstructions(input, rule, requestedWorkspace ?? null), { cause: e });
 	}
 	for (const [name, value] of [[RULE_VARIABLE, saved.id], [ORG_VARIABLE, organizationId]]) log(`environment variable ${name}: ${await gh.setVariable(input.repo, input.environment, name, value)}`);
 	return {
@@ -91301,6 +91305,10 @@ async function applySetup(input, requestedWorkspace, gh, anthropic, log) {
 		organizationId,
 		workspaceId
 	};
+}
+const FORBIDDEN_HINT = "A 403 means the token may not manage the organization. Its user needs the admin role, and an individual Console account must first set up an organization (platform.claude.com/settings/organization) before it can use the Admin API. Creating the rule by hand, as below, does not use that API.";
+function isForbidden(e) {
+	return typeof e === "object" && e !== null && e.status === 403;
 }
 function errorMessage(e) {
 	return e instanceof Error ? e.message : String(e);

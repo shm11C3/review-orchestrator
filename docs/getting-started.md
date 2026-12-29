@@ -40,7 +40,8 @@ nothing is gated until you switch to `enforce`.
    at startup with no job: GitHub blocks that event by default since 2026-12-02. In
    Settings > Actions > Policies, add an active policy that targets
    `.github/workflows/review-orchestrator.yml`, with "Restrict events" allowing
-   `pull_request_target`, `pull_request_review`, `issue_comment` and `workflow_dispatch`.
+   `pull_request_target`, `pull_request_review`, `issue_comment` and `workflow_dispatch`. The
+   README has a `gh api` command that creates it.
 
 5. Open a pull request. It gets a `review:L0`-`review:L4` label and a neutral `review-gate`
    check that explains the decision.

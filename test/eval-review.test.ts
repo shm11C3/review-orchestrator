@@ -133,6 +133,29 @@ describe("runEvaluation", () => {
     expect(llm.calls[0]?.user).not.toContain("+src/a.ts 1");
   });
 
+  // Protects: a run that could not see `previous` would measure the wrong setup.
+  it("records an error when the previous head cannot be read", async () => {
+    const [record] = await runEvaluation({
+      cases: [{ ...CLEAN, previous: SHA("c") }],
+      reviewers: new Map([
+        ["one", new SelfReviewer("one", new FakeLlm({ review: answer() }), 100)],
+      ]),
+      judge: new FakeLlm({}),
+      policy: fixturePolicy().policy,
+      source: {
+        ...source,
+        compareFiles: async (r, base, head) => {
+          if (head === SHA("c")) throw new Error("no merge base");
+          return source.compareFiles(r, base, head);
+        },
+      },
+      runs: 1,
+      concurrency: 1,
+      log: () => {},
+    });
+    expect(record?.error).toBe("no merge base");
+  });
+
   // Protects: a judge that invents numbers cannot raise the score.
   it("ignores matches that name no problem or finding", async () => {
     const judge = new FakeLlm({

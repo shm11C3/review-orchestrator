@@ -90,6 +90,17 @@ describe("a later review with changedFilesOnly", () => {
     expect(third.user).toContain("beta();");
   });
 
+  // Protects: `full_files` spends its budget on the files that changed.
+  it("leaves unchanged files out of the full-file context", async () => {
+    const { gh, push } = pullRequest();
+    for (const f of [A, B, B2]) gh.blobs.set(f.blobSha!, `whole ${f.blobSha}`);
+    const options = { fullFiles: true };
+    expect((await push([A, B], { options })).user).toContain("whole blob-alpha();");
+    const { user } = await push([A, B2], { options });
+    expect(user).toContain("whole blob-beta2();");
+    expect(user).not.toContain("whole blob-alpha();");
+  });
+
   // Protects: a file that was never read in full is not taken as read later.
   it("does not record files that were left unread", async () => {
     const { push } = pullRequest();

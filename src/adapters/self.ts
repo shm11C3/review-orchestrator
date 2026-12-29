@@ -759,7 +759,7 @@ export class SelfReviewer implements ReviewerAdapter {
     // Full-file context the model was shown counts as evidence, like text read with tools.
     const contextTexts = new Map<string, string[]>();
     if (this.options.fullFiles) {
-      const context = await this.fileContext(run, diff.remaining);
+      const context = await this.fileContext(run, diff.remaining, reviewed);
       if (context.text) user = `${user}\n\n${context.text}`;
       contextOmitted = context.truncated;
       for (const [path, text] of context.shown) contextTexts.set(path, [text]);
@@ -1021,6 +1021,8 @@ export class SelfReviewer implements ReviewerAdapter {
   private async fileContext(
     run: RunContext,
     budget: number,
+    /** Read in an earlier review: left out like their diff. */
+    reviewed: ReadonlySet<string>,
   ): Promise<{ text: string; truncated: boolean; shown: Map<string, string> }> {
     const blocks: string[] = [];
     const shown = new Map<string, string>();
@@ -1028,7 +1030,7 @@ export class SelfReviewer implements ReviewerAdapter {
     let fetched = 0;
     for (const f of run.ctx.files) {
       if (pathsOf(f).some((p) => matchesAny(p, this.exclude))) continue;
-      if (f.status === "removed") continue;
+      if (f.status === "removed" || reviewed.has(f.path)) continue;
       if (budget <= 0 || fetched >= MAX_CONTEXT_FILES) {
         truncated = true;
         break;

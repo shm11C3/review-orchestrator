@@ -104,7 +104,7 @@ async function earlierReview(
  * findings of earlier reviews (the real pull request holds the answers). Any other call is an
  * error.
  */
-function readOnlyPort(source: EvalSource, c: EvalCase, reviewer: string): GitHubPort {
+function readOnlyPort(source: EvalSource, c: EvalCase, earlier: readonly ReviewInfo[]): GitHubPort {
   const allowed: Partial<GitHubPort> = {
     getTree: (r, sha) => source.getTree(r, sha),
     getBlobText: (r, sha) => source.getBlobText(r, sha),
@@ -113,7 +113,7 @@ function readOnlyPort(source: EvalSource, c: EvalCase, reviewer: string): GitHub
       commits: await source.listCommits(r, c.base, c.head),
       truncated: false,
     }),
-    listReviews: (r) => earlierReview(source, r, c, reviewer),
+    listReviews: async () => [...earlier],
     listIssueComments: async () => [],
     listReviewThreads: async () => [],
   };
@@ -172,9 +172,11 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
     };
     try {
       const { files, truncated } = await job.getFiles();
+      // Here, not in the port: the reviewer would go on without it and send the whole diff.
+      const earlier = await earlierReview(o.source, job.repo, c, job.reviewer.id);
       const a = await job.reviewer.analyze(
         {
-          gh: readOnlyPort(o.source, c, job.reviewer.id),
+          gh: readOnlyPort(o.source, c, earlier),
           botLogin: BOT,
           repo: job.repo,
           ctx: {

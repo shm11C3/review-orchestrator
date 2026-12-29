@@ -95634,7 +95634,7 @@ var SelfReviewer = class {
 		let contextOmitted = false;
 		const contextTexts = /* @__PURE__ */ new Map();
 		if (this.options.fullFiles) {
-			const context = await this.fileContext(run, diff.remaining);
+			const context = await this.fileContext(run, diff.remaining, reviewed);
 			if (context.text) user = `${user}\n\n${context.text}`;
 			contextOmitted = context.truncated;
 			for (const [path, text] of context.shown) contextTexts.set(path, [text]);
@@ -95828,14 +95828,14 @@ var SelfReviewer = class {
 	* Post-change content of the changed files the model may see, at the head commit, until
 	* the remaining patch budget is used. Excluded files are never fetched.
 	*/
-	async fileContext(run, budget) {
+	async fileContext(run, budget, reviewed) {
 		const blocks = [];
 		const shown = /* @__PURE__ */ new Map();
 		let truncated = false;
 		let fetched = 0;
 		for (const f of run.ctx.files) {
 			if (pathsOf(f).some((p) => matchesAny(p, this.exclude))) continue;
-			if (f.status === "removed") continue;
+			if (f.status === "removed" || reviewed.has(f.path)) continue;
 			if (budget <= 0 || fetched >= MAX_CONTEXT_FILES) {
 				truncated = true;
 				break;

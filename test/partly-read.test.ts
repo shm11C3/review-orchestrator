@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { changeSize } from "../src/core/change-size.js";
 import { advance, evaluateGate, partlyReadHead } from "../src/core/strategy.js";
+import type { Level } from "../src/core/levels.js";
 import type { ReviewStep } from "../src/core/types.js";
 import { handlePullRequest } from "../src/engine/handle.js";
 import { loadPolicy, PolicyError } from "../src/policy/load.js";
@@ -88,15 +89,20 @@ const cascade: StrategyConfig = {
 };
 
 /** The gate after a partial first review and an unavailable next reviewer. */
-const gate = (first: Partial<ReviewStep>, humanApproved: boolean, more: ReviewStep[] = []) => {
+const gate = (
+  first: Partial<ReviewStep>,
+  humanApproved: boolean,
+  more: ReviewStep[] = [],
+  level: Level = "L3",
+) => {
   const steps = [
     step("a", "primary", { unread, ...first }),
     step("b", "cascade", { state: "unavailable" }),
     ...more,
   ];
-  const blockReason = partlyReadHead(cascade, steps);
+  const blockReason = partlyReadHead(cascade, steps, level);
   return evaluateGate({
-    level: "L3",
+    level,
     strategy: cascade,
     steps,
     humanRequired: blockReason !== undefined,
@@ -114,11 +120,13 @@ describe("partlyReadHead", () => {
     const first = step("a", "primary", { unread });
     const planned = step("b", "cascade", { state: "planned" });
     expect(advance([first, planned], cascade).toTrigger).toEqual([1]);
-    expect(partlyReadHead(cascade, [first, step("b", "cascade")])).toBeUndefined();
-    expect(partlyReadHead(cascade, [first, step("b", "cascade", { unread })])).toContain("a, b");
+    expect(partlyReadHead(cascade, [first, step("b", "cascade")], "L3")).toBeUndefined();
+    expect(partlyReadHead(cascade, [first, step("b", "cascade", { unread })], "L3")).toContain(
+      "a, b",
+    );
     // A review of an earlier commit did not read this one.
     const old = step("b", "cascade", { reviewedHead: "old" });
-    expect(partlyReadHead(cascade, [first, old])).toContain("a did not read everything");
+    expect(partlyReadHead(cascade, [first, old], "L3")).toContain("a did not read everything");
   });
 
   // Protects: when the next reviewer cannot review, a maintainer can still clear the partial
@@ -131,17 +139,22 @@ describe("partlyReadHead", () => {
     expect(gate({}, true).conclusion).toBe("success");
     expect(gate({ maxSeverity: "high" }, true).conclusion).toBe("action_required");
     expect(gate({}, false, fallback("triggered")).conclusion).toBe("pending");
-    // The fallback read everything, but at L3 it does not replace the required review.
-    expect(gate({}, false, fallback("completed")).conclusion).toBe("action_required");
+    // From L3 up a complete fallback does not replace the required review, so a maintainer
+    // still decides, and can. Below, it is enough.
+    expect(gate({}, false, fallback("completed")).awaitingMaintainer).toBe(true);
+    expect(gate({}, true, fallback("completed")).conclusion).toBe("success");
+    expect(gate({}, false, fallback("completed"), "L2").conclusion).toBe("success");
   });
 
   // Protects: every reviewer of a `review` strategy is required, optional ones are not.
   it("holds for each required reviewer, never for an audit or a sample", () => {
     const review: StrategyConfig = { type: "review", reviewers: ["a", "b"], require_human: false };
     const complete = step("b", "primary");
-    expect(partlyReadHead(review, [step("a", "primary", { unread }), complete])).toBeDefined();
+    expect(
+      partlyReadHead(review, [step("a", "primary", { unread }), complete], "L3"),
+    ).toBeDefined();
     for (const role of ["audit", "sample"] as const) {
-      expect(partlyReadHead(review, [step("a", role, { unread }), complete])).toBeUndefined();
+      expect(partlyReadHead(review, [step("a", role, { unread }), complete], "L3")).toBeUndefined();
     }
   });
 });

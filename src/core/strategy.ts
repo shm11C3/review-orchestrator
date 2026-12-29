@@ -255,7 +255,7 @@ export function evaluateGate(input: GateInput): GateState {
       // In a handoff either reviewer's review of this head is enough, also one that came late.
       const satisfied =
         (strategy.type === "handoff" && live.some(reviewedThisHead)) ||
-        (strategy.type === "cascade" && heldAsPartial(strategy, steps));
+        (strategy.type === "cascade" && heldAsPartial(strategy, steps, input.level));
       const last = strategy.type === "review" ? live : live.slice(-1);
       const dead = satisfied ? [] : last.filter(isDead);
       if (dead.length > 0) {
@@ -452,8 +452,9 @@ export function unreviewedHead(
 function heldAsPartial(
   strategy: Extract<StrategyConfig, { type: "cascade" }>,
   steps: ReviewStep[],
+  level: Level,
 ): boolean {
-  const partial = partialReviews(strategy, steps);
+  const partial = partialReviews(strategy, steps, level);
   return (
     partial.length > 0 &&
     !steps.some((s) => s.role === "fallback" && isOpen(s)) &&
@@ -465,14 +466,20 @@ function heldAsPartial(
 export const PARTLY_READ_MARKER = "(diff not read in full)";
 
 /** The required reviews of this head that cover only part of the diff, if nothing covers it all. */
-export function partialReviews(strategy: StrategyConfig, steps: ReviewStep[]): ReviewStep[] {
+export function partialReviews(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  level: Level,
+): ReviewStep[] {
   if (strategy.type === "skip") return [];
   const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
   if (counted.some((s) => s.state === "triggered")) return [];
   const done = counted.filter(reviewedThisHead);
   // In a cascade and a handoff one complete review of the head is enough; reviewers of a
   // `review` strategy are all required.
-  if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
+  // From L3 up a fallback does not replace a required review, complete or not.
+  const enough = done.filter((s) => s.role !== "fallback" || compareLevel(level, "L3") < 0);
+  if (strategy.type !== "review" && enough.some((s) => !s.unread)) return [];
   return done.filter((s) => s.unread);
 }
 
@@ -483,9 +490,10 @@ export function partialReviews(strategy: StrategyConfig, steps: ReviewStep[]): R
 export function partlyReadHead(
   strategy: StrategyConfig,
   steps: ReviewStep[],
+  level: Level,
   atMerge = false,
 ): string | undefined {
-  const partial = partialReviews(strategy, steps);
+  const partial = partialReviews(strategy, steps, level);
   if (partial.length === 0) return undefined;
   const names = [...new Set(partial.map((s) => s.reviewer))].join(", ");
   const files = Math.max(...partial.map((s) => s.unread?.files ?? 0));

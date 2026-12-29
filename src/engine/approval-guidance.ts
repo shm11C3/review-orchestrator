@@ -71,7 +71,7 @@ function whyNeeded(d: Decision, policy: Policy): string {
   if (unreviewedHead(strategy, d.steps)) {
     parts.push("a required reviewer was unavailable and no other review covers this commit");
   }
-  for (const s of partialReviews(strategy, d.steps)) {
+  for (const s of partialReviews(strategy, d.steps, d.strategyLevel)) {
     parts.push(`${code(s.reviewer)} could not read the whole diff: ${unreadList(s)}`);
   }
   if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
@@ -114,7 +114,7 @@ function codeRabbitHint(d: Decision, policy: Policy): string | null {
     src.size !== undefined ||
     blockingFinding(strategy, others) !== undefined ||
     unreviewedHead(strategy, d.steps) !== undefined ||
-    partialReviews(strategy, d.steps).length > 0;
+    partialReviews(strategy, d.steps, d.strategyLevel).length > 0;
   return more ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 

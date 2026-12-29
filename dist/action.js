@@ -103813,7 +103813,7 @@ function evaluateGate(input) {
 			reasons.push("waiting for required reviewers");
 		} else {
 			const live = required.filter((s) => s.state !== "skipped");
-			const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead) || strategy.type === "cascade" && heldAsPartial(strategy, steps);
+			const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead) || strategy.type === "cascade" && heldAsPartial(strategy, steps, input.level);
 			const last = strategy.type === "review" ? live : live.slice(-1);
 			const dead = satisfied ? [] : last.filter(isDead$1);
 			if (dead.length > 0) {
@@ -103945,27 +103945,28 @@ function unreviewedHead(strategy, steps, atMerge = false) {
 * review: the partial review stands and `partlyReadHead` holds the gate, so a maintainer's
 * approval clears it. A dead reviewer after a serious finding still blocks.
 */
-function heldAsPartial(strategy, steps) {
-	const partial = partialReviews(strategy, steps);
+function heldAsPartial(strategy, steps, level) {
+	const partial = partialReviews(strategy, steps, level);
 	return partial.length > 0 && !steps.some((s) => s.role === "fallback" && isOpen$1(s)) && partial.every(({ unread: _unread, ...s }) => !escalates(s, strategy.escalate_on.min_severity));
 }
 /** Present in the reason that `partlyReadHead` produces. */
 const PARTLY_READ_MARKER = "(diff not read in full)";
 /** The required reviews of this head that cover only part of the diff, if nothing covers it all. */
-function partialReviews(strategy, steps) {
+function partialReviews(strategy, steps, level) {
 	if (strategy.type === "skip") return [];
 	const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
 	if (counted.some((s) => s.state === "triggered")) return [];
 	const done = counted.filter(reviewedThisHead);
-	if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
+	const enough = done.filter((s) => s.role !== "fallback" || compareLevel(level, "L3") < 0);
+	if (strategy.type !== "review" && enough.some((s) => !s.unread)) return [];
 	return done.filter((s) => s.unread);
 }
 /**
 * The reason the gate waits for a maintainer because a reviewer was not shown the whole diff
 * (ADR 0026). That is no fault of the change, so it is not a request for changes.
 */
-function partlyReadHead(strategy, steps, atMerge = false) {
-	const partial = partialReviews(strategy, steps);
+function partlyReadHead(strategy, steps, level, atMerge = false) {
+	const partial = partialReviews(strategy, steps, level);
 	if (partial.length === 0) return void 0;
 	const names = [...new Set(partial.map((s) => s.reviewer))].join(", ");
 	const files = Math.max(...partial.map((s) => s.unread?.files ?? 0));
@@ -104681,7 +104682,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	const blockReason = [
 		blockingFinding(strategy, steps, atMerge),
 		unreviewedHead(strategy, steps, atMerge),
-		partlyReadHead(strategy, steps, atMerge)
+		partlyReadHead(strategy, steps, decision.strategyLevel, atMerge)
 	].filter(Boolean).join("; ") || void 0;
 	const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage, decision.size);
 	const humanRequired = requirement.required || blockReason !== void 0;
@@ -104857,7 +104858,7 @@ function whyNeeded(d, policy) {
 	if (src.size) parts.push(`the change is large: ${src.size}`);
 	const strategy = strategyFor(policy, d.strategyLevel);
 	if (unreviewedHead(strategy, d.steps)) parts.push("a required reviewer was unavailable and no other review covers this commit");
-	for (const s of partialReviews(strategy, d.steps)) parts.push(`${code(s.reviewer)} could not read the whole diff: ${unreadList(s)}`);
+	for (const s of partialReviews(strategy, d.steps, d.strategyLevel)) parts.push(`${code(s.reviewer)} could not read the whole diff: ${unreadList(s)}`);
 	if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
 	return `${parts.join("; ")}.`;
 }
@@ -104880,7 +104881,7 @@ function codeRabbitHint(d, policy) {
 		...s,
 		changesRequested: false
 	} : s);
-	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.size !== void 0 || blockingFinding(strategy, others) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
+	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.size !== void 0 || blockingFinding(strategy, others) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps, d.strategyLevel).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 /**
 * The comment saying how to approve while the gate waits for a maintainer, or a short note

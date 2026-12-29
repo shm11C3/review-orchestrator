@@ -179,7 +179,7 @@ export async function progress(
     [
       blockingFinding(strategy, steps, atMerge),
       unreviewedHead(strategy, steps, atMerge),
-      partlyReadHead(strategy, steps, atMerge),
+      partlyReadHead(strategy, steps, decision.strategyLevel, atMerge),
     ]
       .filter(Boolean)
       .join("; ") || undefined;

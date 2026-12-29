@@ -93,6 +93,22 @@ const strategySchema = v.variant("type", [
     block_on: blockOn,
     require_human: v.optional(v.boolean(), false),
   }),
+  /**
+   * Two reviewers, one at a time (ADR 0024). The first reviews the pull request once; the
+   * second reviews later commits, and stands in when the first is unavailable or gives no
+   * review within `wait_minutes`. Either one's review of the head satisfies the gate.
+   */
+  v.strictObject({
+    type: v.literal("handoff"),
+    reviewers: v.pipe(
+      v.array(v.string()),
+      v.length(2, "handoff needs exactly two reviewers: the first one, then who takes over"),
+      v.check((r) => r[0] !== r[1], "handoff needs two different reviewers"),
+    ),
+    wait_minutes: v.optional(v.pipe(positiveInt, v.maxValue(60)), 15),
+    block_on: blockOn,
+    require_human: v.optional(v.boolean(), false),
+  }),
 ]);
 export type StrategyConfig = v.InferOutput<typeof strategySchema>;
 
@@ -372,12 +388,21 @@ function crossFieldIssues(p: PolicyShape): string[] {
   const known = new Set(Object.keys(p.reviewers));
   for (const [l, s] of Object.entries(p.strategies)) {
     if (!s || s.type === "skip") continue;
-    for (const r of [...s.reviewers, ...(s.fallback ? [s.fallback] : [])]) {
+    for (const r of [...s.reviewers, ...("fallback" in s && s.fallback ? [s.fallback] : [])]) {
       if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
+      else if (s.type === "handoff" && p.reviewers[r]?.adapter === "human") {
+        issues.push(`strategies.${l}: reviewer "${r}" is a human reviewer`);
+      }
+    }
+    // Only CodeRabbit reviews a pull request once and carries that review to later commits
+    // (ADR 0019); an LLM first reviewer would review every push and never hand over.
+    const first = s.type === "handoff" ? p.reviewers[s.reviewers[0] ?? ""] : undefined;
+    if (first && first.adapter !== "coderabbit" && first.adapter !== "human") {
+      issues.push(`strategies.${l}: the first reviewer of a handoff must be a coderabbit reviewer`);
     }
   }
   for (const [l, s] of Object.entries(p.strategies)) {
-    if (!s || s.type === "skip" || !s.sample) continue;
+    if (!s || !("sample" in s) || !s.sample) continue;
     for (const r of s.sample.reviewers) {
       const cfg = p.reviewers[r];
       if (!cfg) issues.push(`strategies.${l}.sample: unknown reviewer "${r}"`);

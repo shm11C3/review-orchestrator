@@ -37,7 +37,7 @@ export function sampleFor(
   key: SampleKey | undefined,
 ): { reviewers: string[]; rate: number } | null {
   const s = strategyFor(policy, level);
-  if (!key || s.type === "skip" || !s.sample) return null;
+  if (!key || !("sample" in s) || !s.sample) return null;
   const { reviewers, rate } = s.sample;
   if (!(deterministicUnit(key.repo, String(key.pr), level, "sample") < rate)) return null;
   return { reviewers: [...reviewers], rate };
@@ -57,12 +57,12 @@ export function planSteps(
   const steps: ReviewStep[] = [];
   if (s.type === "review") {
     for (const r of s.reviewers) steps.push(step(r, "primary"));
-  } else if (s.type === "cascade") {
+  } else if (s.type === "cascade" || s.type === "handoff") {
     s.reviewers.forEach((r, i) => {
       steps.push(step(r, i === 0 ? "primary" : "cascade"));
     });
   }
-  if (s.type !== "skip" && s.fallback) steps.push(step(s.fallback, "fallback"));
+  if ("fallback" in s && s.fallback) steps.push(step(s.fallback, "fallback"));
   // A sample reviewer that is also a cascade or fallback reviewer still gets its own step:
   // the sample means it reviews this pull request whatever the cascade decides.
   const sampled = sampleFor(policy, level, sampleKey);
@@ -86,6 +86,9 @@ export function planSteps(
 
 const isOpen = (s: ReviewStep) => s.state === "planned" || s.state === "triggered";
 const isDead = (s: ReviewStep) => s.state === "unavailable" || s.state === "failed";
+/** Completed by a review of this very head, not one carried from an earlier commit. */
+const reviewedThisHead = (s: ReviewStep) =>
+  s.state === "completed" && s.reviewedHead === undefined && !s.approvalOnly;
 
 function escalates(s: ReviewStep, min: Severity): boolean {
   if (isDead(s)) return true;
@@ -132,6 +135,16 @@ export function advance(
       } else {
         nxt.s.state = "skipped";
       }
+    }
+  }
+
+  if (strategy.type === "handoff") {
+    const first = next.find((s) => s.role === "primary");
+    const second = next.findIndex((s) => s.role === "cascade");
+    const s = next[second];
+    if (first && s?.state === "planned" && !isOpen(first)) {
+      if (first.state === "skipped" || reviewedThisHead(first)) s.state = "skipped";
+      else toTrigger.push(second);
     }
   }
 
@@ -237,12 +250,19 @@ export function evaluateGate(input: GateInput): GateState {
       reasons.push("waiting for required reviewers");
     } else {
       const live = required.filter((s) => s.state !== "skipped");
-      const dead = strategy.type === "review" ? live.filter(isDead) : live.slice(-1).filter(isDead);
+      // In a handoff either reviewer's review of this head is enough, also one that came late.
+      const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead);
+      const last = strategy.type === "review" ? live : live.slice(-1);
+      const dead = satisfied ? [] : last.filter(isDead);
       if (dead.length > 0) {
         const names = dead.map((d) => d.reviewer).join(", ");
         if (!fb) {
           blocked = true;
-          reasons.push(`required reviewer unavailable (${names}) and no fallback configured`);
+          reasons.push(
+            strategy.type === "handoff"
+              ? `required reviewer unavailable (${names}) and nobody else reviewed this commit`
+              : `required reviewer unavailable (${names}) and no fallback configured`,
+          );
         } else if (isOpen(fb)) {
           pending = true;
           reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);

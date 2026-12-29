@@ -5060,7 +5060,7 @@ function step(reviewer, role) {
 */
 function sampleFor(policy, level, key) {
 	const s = strategyFor(policy, level);
-	if (!key || s.type === "skip" || !s.sample) return null;
+	if (!key || !("sample" in s) || !s.sample) return null;
 	const { reviewers, rate } = s.sample;
 	if (!(deterministicUnit(key.repo, String(key.pr), level, "sample") < rate)) return null;
 	return {
@@ -5076,10 +5076,10 @@ function planSteps(policy, level, auditLevel, sampleKey) {
 	const s = strategyFor(policy, level);
 	const steps = [];
 	if (s.type === "review") for (const r of s.reviewers) steps.push(step(r, "primary"));
-	else if (s.type === "cascade") s.reviewers.forEach((r, i) => {
+	else if (s.type === "cascade" || s.type === "handoff") s.reviewers.forEach((r, i) => {
 		steps.push(step(r, i === 0 ? "primary" : "cascade"));
 	});
-	if (s.type !== "skip" && s.fallback) steps.push(step(s.fallback, "fallback"));
+	if ("fallback" in s && s.fallback) steps.push(step(s.fallback, "fallback"));
 	const sampled = sampleFor(policy, level, sampleKey);
 	if (sampled) {
 		const primaries = new Set(steps.filter((x) => x.role === "primary").map((x) => x.reviewer));
@@ -5095,6 +5095,8 @@ function planSteps(policy, level, auditLevel, sampleKey) {
 }
 const isOpen$1 = (s) => s.state === "planned" || s.state === "triggered";
 const isDead$1 = (s) => s.state === "unavailable" || s.state === "failed";
+/** Completed by a review of this very head, not one carried from an earlier commit. */
+const reviewedThisHead = (s) => s.state === "completed" && s.reviewedHead === void 0 && !s.approvalOnly;
 function escalates(s, min) {
 	if (isDead$1(s)) return true;
 	if (s.state !== "completed") return false;
@@ -5127,6 +5129,15 @@ function advance(steps, strategy) {
 			if (nxt.s.state !== "planned") continue;
 			if (escalates(cur, strategy.escalate_on.min_severity)) toTrigger.push(nxt.i);
 			else nxt.s.state = "skipped";
+		}
+	}
+	if (strategy.type === "handoff") {
+		const first = next.find((s) => s.role === "primary");
+		const second = next.findIndex((s) => s.role === "cascade");
+		const s = next[second];
+		if (first && s?.state === "planned" && !isOpen$1(first)) {
+			if (first.state === "skipped" || reviewedThisHead(first)) s.state = "skipped";
+			else toTrigger.push(second);
 		}
 	}
 	if (strategy.type !== "skip") {
@@ -5195,12 +5206,14 @@ function evaluateGate(input) {
 			reasons.push("waiting for required reviewers");
 		} else {
 			const live = required.filter((s) => s.state !== "skipped");
-			const dead = strategy.type === "review" ? live.filter(isDead$1) : live.slice(-1).filter(isDead$1);
+			const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead);
+			const last = strategy.type === "review" ? live : live.slice(-1);
+			const dead = satisfied ? [] : last.filter(isDead$1);
 			if (dead.length > 0) {
 				const names = dead.map((d) => d.reviewer).join(", ");
 				if (!fb) {
 					blocked = true;
-					reasons.push(`required reviewer unavailable (${names}) and no fallback configured`);
+					reasons.push(strategy.type === "handoff" ? `required reviewer unavailable (${names}) and nobody else reviewed this commit` : `required reviewer unavailable (${names}) and no fallback configured`);
 				} else if (isOpen$1(fb)) {
 					pending = true;
 					reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
@@ -39271,6 +39284,22 @@ function getDotPath(issue) {
 	return null;
 }
 /* @__NO_SIDE_EFFECTS__ */
+function check(requirement, message$1) {
+	return {
+		kind: "validation",
+		type: "check",
+		reference: check,
+		async: false,
+		expects: null,
+		requirement,
+		message: message$1,
+		"~run"(dataset, config$1) {
+			if (dataset.typed && !this.requirement(dataset.value)) _addIssue(this, "input", dataset, config$1);
+			return dataset;
+		}
+	};
+}
+/* @__NO_SIDE_EFFECTS__ */
 function endsWith(requirement, message$1) {
 	return {
 		kind: "validation",
@@ -39298,6 +39327,22 @@ function integer(message$1) {
 		message: message$1,
 		"~run"(dataset, config$1) {
 			if (dataset.typed && !this.requirement(dataset.value)) _addIssue(this, "integer", dataset, config$1);
+			return dataset;
+		}
+	};
+}
+/* @__NO_SIDE_EFFECTS__ */
+function length(requirement, message$1) {
+	return {
+		kind: "validation",
+		type: "length",
+		reference: length,
+		async: false,
+		expects: `${requirement}`,
+		requirement,
+		message: message$1,
+		"~run"(dataset, config$1) {
+			if (dataset.typed && dataset.value.length !== this.requirement) _addIssue(this, "length", dataset, config$1, { received: `${dataset.value.length}` });
 			return dataset;
 		}
 	};
@@ -89684,6 +89729,13 @@ const strategySchema = variant("type", [
 		sample: sampleSchema,
 		block_on: blockOn,
 		require_human: optional(boolean(), false)
+	}),
+	strictObject({
+		type: literal("handoff"),
+		reviewers: pipe(array(string()), length(2, "handoff needs exactly two reviewers: the first one, then who takes over"), check((r) => r[0] !== r[1], "handoff needs two different reviewers")),
+		wait_minutes: optional(pipe(positiveInt, maxValue(60)), 15),
+		block_on: blockOn,
+		require_human: optional(boolean(), false)
 	})
 ]);
 const openAiCompatibleConfig = strictObject({
@@ -89961,10 +90013,13 @@ function crossFieldIssues(p) {
 	const known = new Set(Object.keys(p.reviewers));
 	for (const [l, s] of Object.entries(p.strategies)) {
 		if (!s || s.type === "skip") continue;
-		for (const r of [...s.reviewers, ...s.fallback ? [s.fallback] : []]) if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
+		for (const r of [...s.reviewers, ..."fallback" in s && s.fallback ? [s.fallback] : []]) if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
+		else if (s.type === "handoff" && p.reviewers[r]?.adapter === "human") issues.push(`strategies.${l}: reviewer "${r}" is a human reviewer`);
+		const first = s.type === "handoff" ? p.reviewers[s.reviewers[0] ?? ""] : void 0;
+		if (first && first.adapter !== "coderabbit" && first.adapter !== "human") issues.push(`strategies.${l}: the first reviewer of a handoff must be a coderabbit reviewer`);
 	}
 	for (const [l, s] of Object.entries(p.strategies)) {
-		if (!s || s.type === "skip" || !s.sample) continue;
+		if (!s || !("sample" in s) || !s.sample) continue;
 		for (const r of s.sample.reviewers) {
 			const cfg = p.reviewers[r];
 			if (!cfg) issues.push(`strategies.${l}.sample: unknown reviewer "${r}"`);
@@ -91074,6 +91129,7 @@ const isDead = (s) => s.state === "unavailable" || s.state === "failed";
 /** What the step before a cascade step did that moved the chain on (see `advance`). */
 function escalatedBy(prev) {
 	if (isDead(prev)) return `${names([prev])} could not complete its review`;
+	if (prev.reviewedHead !== void 0 && !prev.findingsCount) return `${names([prev])} reviewed an earlier commit`;
 	if (prev.maxSeverity) return `${names([prev])} reported a finding of ${prev.maxSeverity} severity`;
 	return `${names([prev])} reported findings`;
 }
@@ -91104,6 +91160,19 @@ function requestReason(d, steps, index) {
 const MAX_ROUNDS = 10;
 /** Note on a step a run without credentials left for one with them. */
 const NEEDS_CREDENTIALED_RUN = "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)";
+/** The first reviewer of a handoff that was asked and has not answered, if any. */
+function awaited(strategy, steps) {
+	if (strategy.type !== "handoff") return null;
+	const index = steps.findIndex((s) => s.role === "primary" && s.state === "triggered");
+	const s = steps[index];
+	if (!s?.triggeredAt || s.passive) return null;
+	const minutes = strategy.wait_minutes;
+	return {
+		index,
+		deadline: new Date(Date.parse(s.triggeredAt) + minutes * 6e4),
+		minutes
+	};
+}
 /**
 * Observe triggered reviewers, trigger what the plan needs next, and re-evaluate the
 * gate. Safe to call repeatedly (on every review event) for the same decision.
@@ -91124,70 +91193,107 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 			run.log(`refresh ${s.reviewer} failed: ${e.message}`);
 		}
 	}
-	const deferred = /* @__PURE__ */ new Set();
-	if (!run.ctx.draft) for (let round = 0; round < MAX_ROUNDS; round++) {
-		for (const [i, s] of steps.entries()) {
-			if (s.state !== "triggered") continue;
-			const adapter = adapters.get(s.reviewer);
-			if (!adapter) continue;
-			try {
+	for (const [i, s] of steps.entries()) {
+		const adapter = adapters.get(s.reviewer);
+		if (!s.timedOut || !adapter) continue;
+		try {
+			const update = await adapter.observe(run, {
+				...s,
+				state: "triggered"
+			});
+			if (update.state === "completed") {
+				const { timedOut: _timedOut, note: _note, ...rest } = s;
 				steps[i] = {
-					...s,
-					...await adapter.observe(run, s)
-				};
-			} catch (e) {
-				run.log(`observe ${s.reviewer} failed: ${e.message}`);
-			}
-		}
-		const next = advance(steps, strategy);
-		steps = next.steps;
-		const toTrigger = next.toTrigger.filter((i) => !deferred.has(i));
-		if (toTrigger.length === 0) break;
-		for (const i of toTrigger) {
-			const s = steps[i];
-			const adapter = adapters.get(s.reviewer);
-			if (!adapter && leaveUnstarted.has(s.reviewer)) {
-				steps[i] = {
-					...s,
-					note: NEEDS_CREDENTIALED_RUN
-				};
-				deferred.add(i);
-				continue;
-			}
-			if (!adapter) {
-				steps[i] = {
-					...s,
-					state: "unavailable",
-					note: "reviewer not configured or missing credentials"
-				};
-				continue;
-			}
-			if (shadow && adapter.capabilities.costHint === "quota") {
-				steps[i] = {
-					...s,
-					state: "triggered",
-					passive: true,
-					triggeredAt: decision.decidedAt,
-					note: "shadow: observing the service's own review"
-				};
-				continue;
-			}
-			try {
-				const { note, ...rest } = s;
-				const base = note === "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)" ? rest : s;
-				const update = await adapter.trigger(run, base, requestReason(decision, steps, i));
-				steps[i] = {
-					...base,
+					...rest,
 					...update
 				};
-				if (steps[i].state === "planned") deferred.add(i);
-			} catch (e) {
-				steps[i] = {
-					...s,
-					state: "failed",
-					note: e.message.slice(0, 200)
-				};
 			}
+		} catch (e) {
+			run.log(`observe ${s.reviewer} failed: ${e.message}`);
+		}
+	}
+	const deferred = /* @__PURE__ */ new Set();
+	const runRounds = async () => {
+		for (let round = 0; round < MAX_ROUNDS; round++) {
+			for (const [i, s] of steps.entries()) {
+				if (s.state !== "triggered") continue;
+				const adapter = adapters.get(s.reviewer);
+				if (!adapter) continue;
+				try {
+					steps[i] = {
+						...s,
+						...await adapter.observe(run, s)
+					};
+				} catch (e) {
+					run.log(`observe ${s.reviewer} failed: ${e.message}`);
+				}
+			}
+			const next = advance(steps, strategy);
+			steps = next.steps;
+			const toTrigger = next.toTrigger.filter((i) => !deferred.has(i));
+			if (toTrigger.length === 0) break;
+			for (const i of toTrigger) {
+				const s = steps[i];
+				const adapter = adapters.get(s.reviewer);
+				if (!adapter && leaveUnstarted.has(s.reviewer)) {
+					steps[i] = {
+						...s,
+						note: NEEDS_CREDENTIALED_RUN
+					};
+					deferred.add(i);
+					continue;
+				}
+				if (!adapter) {
+					steps[i] = {
+						...s,
+						state: "unavailable",
+						note: "reviewer not configured or missing credentials"
+					};
+					continue;
+				}
+				if (shadow && adapter.capabilities.costHint === "quota") {
+					steps[i] = {
+						...s,
+						state: "triggered",
+						passive: true,
+						triggeredAt: decision.decidedAt,
+						note: "shadow: observing the service's own review"
+					};
+					continue;
+				}
+				try {
+					const { note, ...rest } = s;
+					const base = note === "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)" ? rest : s;
+					const update = await adapter.trigger(run, base, requestReason(decision, steps, i));
+					steps[i] = {
+						...base,
+						...update
+					};
+					if (steps[i].state === "planned") deferred.add(i);
+				} catch (e) {
+					steps[i] = {
+						...s,
+						state: "failed",
+						note: e.message.slice(0, 200)
+					};
+				}
+			}
+		}
+	};
+	if (!run.ctx.draft) {
+		await runRounds();
+		for (let looks = 0; run.awaitReviewer; looks++) {
+			const waiting = awaited(strategy, steps);
+			if (!waiting) break;
+			const { index, deadline, minutes } = waiting;
+			if (run.now() >= deadline || looks > 2 * minutes) steps[index] = {
+				...steps[index],
+				state: "unavailable",
+				timedOut: true,
+				note: `no review within ${minutes} minutes`
+			};
+			else if (await run.awaitReviewer(deadline) !== "ready") break;
+			await runRounds();
 		}
 	}
 	const methods = run.policy.approval.human;
@@ -91307,6 +91413,8 @@ const LLM_ADAPTERS = /* @__PURE__ */ new Set([
 function hasLlmReviewWithoutVerdict(d, policy) {
 	return d.steps.some((s) => s.state === "completed" && s.verdict === void 0 && LLM_ADAPTERS.has(policy.reviewers[s.reviewer]?.adapter ?? ""));
 }
+/** How often an awaited reviewer is looked at; each look costs a few API requests. */
+const AWAIT_POLL_MS = 6e4;
 /** Earlier heads looked at for a decision to reuse; each costs one check run lookup. */
 const MAX_EARLIER_HEADS = 5;
 /**
@@ -91316,13 +91424,17 @@ const MAX_EARLIER_HEADS = 5;
 */
 function carryOver(previous, head, at) {
 	const note = `unchanged since ${previous.headSha.slice(0, 7)}`;
-	const steps = previous.steps.map((s) => s.state === "completed" ? {
-		...s,
-		note: [s.note, note].filter(Boolean).join("; ")
-	} : {
-		reviewer: s.reviewer,
-		role: s.role,
-		state: "planned"
+	const steps = previous.steps.map((s, i) => {
+		if (s.state === "completed") return {
+			...s,
+			note: [s.note, note].filter(Boolean).join("; ")
+		};
+		const settled = s.role === "cascade" && s.state === "skipped" && previous.steps[i - 1]?.state === "completed";
+		return {
+			reviewer: s.reviewer,
+			role: s.role,
+			state: settled ? "skipped" : "planned"
+		};
 	});
 	const { merge: _merge, policyDrift: _drift, ...rest } = previous;
 	return {
@@ -91456,6 +91568,13 @@ async function handlePullRequest(opts) {
 			now,
 			log
 		});
+		const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+		const stillLatest = async () => (await gh.getPull(repo, ctx.number)).headSha === ctx.headSha ? "ready" : "superseded";
+		const awaitReviewer = opts.awaitReviewer ?? (async (deadline) => {
+			const left = deadline.getTime() - now().getTime();
+			await sleep(Math.min(Math.max(left, 0), 6e4));
+			return stillLatest();
+		});
 		const run = {
 			gh,
 			repo,
@@ -91465,9 +91584,10 @@ async function handlePullRequest(opts) {
 			dryRun: opts.dryRun ?? false,
 			now,
 			debounce: opts.debounce ?? (async (seconds) => {
-				await (opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(seconds * 1e3);
-				return (await gh.getPull(repo, ctx.number)).headSha === ctx.headSha ? "ready" : "superseded";
+				await sleep(seconds * 1e3);
+				return stillLatest();
 			}),
+			...opts.dryRun || opts.existingOnly ? {} : { awaitReviewer },
 			log,
 			...opts.botLogin ? { botLogin: opts.botLogin } : {},
 			clicks: opts.clicks ?? [],
@@ -91554,6 +91674,10 @@ async function processPullRequest(state, deps) {
 				const readyAt = (state.headSeenAt ? Date.parse(state.headSeenAt) : now().getTime()) + seconds * 1e3;
 				if (now().getTime() >= readyAt) return "ready";
 				await deps.schedule(new Date(readyAt));
+				return "wait";
+			},
+			awaitReviewer: async (deadline) => {
+				await deps.schedule(deadline);
 				return "wait";
 			}
 		})).decision.headSha;

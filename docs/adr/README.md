@@ -27,3 +27,4 @@
 | [0021](0021-unreadable-code-is-not-a-review.md)                   | コードを読めなかったレビューの承認は数えず、headのコードは一括で取得する               |
 | [0022](0022-decision-model-before-the-triage-llm.md)              | トリアージは判定モデルに先に尋ね、確度が低いときだけLLMに回す                          |
 | [0023](0023-own-github-app-in-actions.md)                         | Actionを、利用者のGitHub Appの身元でも動かせるようにする                               |
+| [0024](0024-handoff-between-two-reviewers.md)                     | 最初のレビューと、その後のpushのレビューを、別のレビュアーに分ける                     |

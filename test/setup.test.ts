@@ -65,7 +65,9 @@ describe("renderStarterPolicy", () => {
       const strategies = Object.values(render("anthropic", cr).strategies);
       for (const s of strategies) {
         if (s?.type === "skip") continue;
-        const usesSelf = s?.reviewers.includes("self") || s?.fallback === "self";
+        const usesSelf =
+          s?.reviewers.includes("self") ||
+          ("fallback" in (s ?? {}) && s?.type !== "handoff" && s?.fallback === "self");
         expect(Boolean(s?.block_on)).toBe(Boolean(usesSelf));
       }
       expect(strategies.some((s) => s?.type !== "skip" && s?.block_on)).toBe(true);

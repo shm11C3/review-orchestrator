@@ -310,6 +310,28 @@ strategies:
   L2: { type: review, reviewers: [self], block_on: { min_severity: high } }
 ```
 
+### One reviewer first, another for later pushes
+
+`handoff` uses two reviewers one at a time, for example a subscription service for the first
+review and an API-billed model after it
+([ADR 0024](docs/adr/0024-handoff-between-two-reviewers.md)):
+
+```yaml
+strategies:
+  L3:
+    type: handoff
+    reviewers: [coderabbit, claude-opus-high] # the first one, then who takes over
+    wait_minutes: 15 # the default, at most 60
+    block_on: { min_severity: high }
+```
+
+- The first reviewer must use `adapter: coderabbit`. It reviews the pull request once. While its review is of the current head, the second one does not run.
+- The second reviewer reviews every later commit. It also stands in when the first is unavailable (for example rate limited), fails, or gives no review within `wait_minutes`. The first is then asked again on the next push, until it has reviewed once.
+- A review of the head by either one satisfies the gate, at every level. If neither could review it, the gate is `action_required`.
+- A change request of the first reviewer carries to later commits (`block_on`), as in the other strategies. One that arrives after the wait counts too, once a review event or a new run reads it.
+- The pull request run stays alive while it waits, because later review events have no LLM credential. Set the workflow's `timeout-minutes` above the debounce, `wait_minutes` and one LLM review together: with a 180-second debounce and 15 minutes, use 30.
+- In `mode: shadow` nothing is awaited.
+
 ### Sampling a second reviewer
 
 A cascade that rarely escalates never shows what its first reviewer misses. Add `sample` to a `review` or `cascade` strategy and a share of the pull requests at that level also get a second reviewer, so the two can be compared (`report` shows how often they agree):

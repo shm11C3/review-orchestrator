@@ -16,12 +16,26 @@ import {
   unreviewedHead,
 } from "../core/strategy.js";
 import type { Decision, ReviewStep } from "../core/types.js";
+import type { StrategyConfig } from "../policy/schema.js";
 
 const MAX_ROUNDS = 10;
 
 /** Note on a step a run without credentials left for one with them. */
 export const NEEDS_CREDENTIALED_RUN =
   "waiting for a run with this reviewer's credential: push a commit, or run the workflow for this pull request (workflow_dispatch with pr-number)";
+
+/** The first reviewer of a handoff that was asked and has not answered, if any. */
+function awaited(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+): { index: number; deadline: Date; minutes: number } | null {
+  if (strategy.type !== "handoff") return null;
+  const index = steps.findIndex((s) => s.role === "primary" && s.state === "triggered");
+  const s = steps[index];
+  if (!s?.triggeredAt || s.passive) return null;
+  const minutes = strategy.wait_minutes;
+  return { index, deadline: new Date(Date.parse(s.triggeredAt) + minutes * 60_000), minutes };
+}
 
 /**
  * Observe triggered reviewers, trigger what the plan needs next, and re-evaluate the
@@ -52,9 +66,24 @@ export async function progress(
     }
   }
 
+  // A review that came after the wait still counts: its change request must reach the gate.
+  for (const [i, s] of steps.entries()) {
+    const adapter = adapters.get(s.reviewer);
+    if (!s.timedOut || !adapter) continue;
+    try {
+      const update = await adapter.observe(run, { ...s, state: "triggered" });
+      if (update.state === "completed") {
+        const { timedOut: _timedOut, note: _note, ...rest } = s;
+        steps[i] = { ...rest, ...update };
+      }
+    } catch (e) {
+      run.log(`observe ${s.reviewer} failed: ${(e as Error).message}`);
+    }
+  }
+
   // Steps that asked to wait (debounce) are not triggered again in this run.
   const deferred = new Set<number>();
-  if (!run.ctx.draft) {
+  const runRounds = async () => {
     for (let round = 0; round < MAX_ROUNDS; round++) {
       for (const [i, s] of steps.entries()) {
         if (s.state !== "triggered") continue;
@@ -111,6 +140,27 @@ export async function progress(
           steps[i] = { ...s, state: "failed", note: (e as Error).message.slice(0, 200) };
         }
       }
+    }
+  };
+  if (!run.ctx.draft) {
+    await runRounds();
+    // In a handoff the next reviewer needs this run's credentials, so the run waits.
+    for (let looks = 0; run.awaitReviewer; looks++) {
+      const waiting = awaited(strategy, steps);
+      if (!waiting) break;
+      const { index, deadline, minutes } = waiting;
+      // The count bounds the wait even if the clock does not move.
+      if (run.now() >= deadline || looks > 2 * minutes) {
+        steps[index] = {
+          ...(steps[index] as ReviewStep),
+          state: "unavailable",
+          timedOut: true,
+          note: `no review within ${minutes} minutes`,
+        };
+      } else if ((await run.awaitReviewer(deadline)) !== "ready") {
+        break;
+      }
+      await runRounds();
     }
   }
 

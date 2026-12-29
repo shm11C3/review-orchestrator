@@ -45,6 +45,10 @@ export async function processPullRequest(state: PrState, deps: ProcessDeps): Pro
         await deps.schedule(new Date(readyAt));
         return "wait";
       },
+      awaitReviewer: async (deadline) => {
+        await deps.schedule(deadline);
+        return "wait";
+      },
     });
     const head = result.decision.headSha;
     // Recorded approvals live in the check run now; keep only clicks for a newer head.

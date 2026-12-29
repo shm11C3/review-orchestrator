@@ -20,6 +20,9 @@ How a policy is evaluated:
   CodeRabbit) finds something at or above the threshold, or when a CodeRabbit review
   requests changes (`change_requests`, default true), until a maintainer approves.
   It needs a `human` reviewer. It does not change `escalate_on`.
+- `handoff` runs two reviewers one at a time: `reviewers: [first, second]`. The first reviews
+  the PR once; the second reviews later commits and stands in when the first is unavailable or
+  silent for `wait_minutes` (default 15). Raise the workflow's `timeout-minutes` above it.
 - The `self` reviewer returns a verdict (`approve` / `request_changes`, anything else counts
   as `request_changes`). Once the required reviews are done, any completed step that
   requested changes holds the gate (`action_required`; in a cascade every completed step

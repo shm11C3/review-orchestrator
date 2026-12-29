@@ -27,6 +27,12 @@ export interface RunContext {
    * "superseded": a newer commit arrived; "wait": not yet, a re-evaluation is scheduled.
    */
   debounce: (seconds: number) => Promise<"ready" | "superseded" | "wait">;
+  /**
+   * Wait for a reviewer that was asked, at most until `deadline`, then look again
+   * ("ready"). The other answers are those of `debounce`. Absent on a run that must not
+   * wait or start the next reviewer (a dry run, a run without credentials).
+   */
+  awaitReviewer?: (deadline: Date) => Promise<"ready" | "superseded" | "wait">;
   log: (message: string) => void;
   /** Approve-button clicks received by the GitHub App since the last run. */
   clicks?: ButtonClick[];

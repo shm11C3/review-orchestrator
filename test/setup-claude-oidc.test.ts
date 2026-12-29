@@ -12,6 +12,7 @@ import {
   resolveWorkspace,
   type SetupInput,
   slug,
+  subjectHasIds,
 } from "../src/setup/claude-oidc.js";
 
 const input: SetupInput = {
@@ -20,6 +21,7 @@ const input: SetupInput = {
   branch: "main",
   ownerId: 7,
   repoId: 42,
+  subjectHasIds: false,
   pinWorkflow: true,
 };
 
@@ -36,6 +38,7 @@ function fakes(
       ownerId: 7,
       repoId: 42,
       defaultBranch: "main",
+      subjectHasIds: false,
     }),
     ensureEnvironment: async () => (calls.push("env"), "created"),
     listBranchPolicies: async () => policies,
@@ -87,6 +90,23 @@ describe("buildRuleSpec", () => {
     );
     expect(r.oauthScope).toBe("workspace:developer");
     expect(r.name).toBe("review-orchestrator-acme-bookmarks-42");
+  });
+
+  it("uses the ID-based subject when GitHub issues it for the repository", () => {
+    // Protects: the subject is matched exactly, so the name-only form rejects every token
+    // of a repository created since 2026-07-15.
+    expect(buildRuleSpec({ ...input, subjectHasIds: true }).subject).toBe(
+      "repo:Acme@7/bookmarks@42:environment:review-orchestrator",
+    );
+  });
+
+  it("takes the subject form from GitHub's prefix, and from the creation date without one", () => {
+    // Protects: an old repository renamed later has IDs, and an unreadable setting does not
+    // fall back to the form new repositories never get.
+    expect(subjectHasIds("repo:Acme@7/bookmarks@42", "2024-01-01T00:00:00Z")).toBe(true);
+    expect(subjectHasIds("repo:Acme/bookmarks", "2026-11-29T09:48:51Z")).toBe(false);
+    expect(subjectHasIds(null, "2026-11-29T09:48:51Z")).toBe(true);
+    expect(subjectHasIds(null, "2024-01-01T00:00:00Z")).toBe(false);
   });
 
   it("omits the CEL condition when the workflow pin is switched off", () => {

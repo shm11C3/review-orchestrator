@@ -52,6 +52,10 @@ the policy to `mode: enforce`, so start in shadow mode and say so.
      settings and is theirs to run), or to create the `review-orchestrator` environment first and
      then the Console rule by hand (docs/anthropic-oidc.md), then run the `check-claude-auth`
      workflow to verify it;
+   - on a public repository: to allow `pull_request_target` for this workflow file in
+     Settings > Actions > Policies ("Restrict events", with `pull_request_review`,
+     `issue_comment` and `workflow_dispatch`); GitHub blocks it by default since 2026-12-02 and
+     the run fails at startup with no job;
    - to replace the action reference in the workflow with a pinned commit SHA;
    - to commit both files to the default branch (the policy is read from the base
      branch, so it applies to PRs opened after the merge).

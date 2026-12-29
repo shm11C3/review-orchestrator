@@ -6,6 +6,10 @@
 #
 # Claude credentials come from GitHub OIDC (docs/anthropic-oidc.md). Create the environment
 # `review-orchestrator` before the first run: naming a missing one creates it unrestricted.
+#
+# This repository is public, so GitHub blocks pull_request_target unless an Actions policy
+# (Settings > Actions > Policies) allows it for this file, together with the other events below.
+# Without that policy the run ends as a startup failure with no job.
 name: review-orchestrator
 
 on:

@@ -560,6 +560,14 @@ is completed as `cancelled`, titled
 `Superseded by <commit>`, with the commit status set to `error`. Gates that had finished are
 left as they were.
 
+On a public repository, GitHub blocks `pull_request_target`
+[by default since 2026-12-02](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/):
+the run ends as "Startup failure" with no job, no label and no gate. Allow it for this workflow
+only, in Settings > Actions > Policies: a new active policy that targets
+`.github/workflows/review-orchestrator.yml`, with "Restrict events" allowing
+`pull_request_target`, `pull_request_review`, `issue_comment` and `workflow_dispatch` (it is
+an allowlist, so an event left out is blocked too). Private repositories are not affected.
+
 The workflow uses `pull_request_target` so it works for forks. That is safe only because
 nothing from the PR is checked out or executed. The policy is always read from the base
 commit, so a PR cannot change the rules it is judged by.

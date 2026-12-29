@@ -451,6 +451,13 @@ CodeRabbitには、そのPRを一度レビューするまで依頼します。�
 
 新しいコミットが来ると、それより前のコミットに開いたまま残った `review-gate`（pendingのゲート、メンテナの承認待ちのゲート、pushでキャンセルされた実行の仮チェック）を `cancelled` で完了させ、タイトルを `Superseded by <commit>`、コミットステータスを `error` にします。完了済みのゲートはそのままです。
 
+公開リポジトリでは、GitHubが `pull_request_target` を
+[2026-12-02 から既定でブロックします](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)。
+実行はジョブもラベルもゲートもないまま「Startup failure」で終わります。Settings > Actions > Policies で、
+`.github/workflows/review-orchestrator.yml` だけを対象にした有効なポリシーを作り、「Restrict events」で
+`pull_request_target`、`pull_request_review`、`issue_comment`、`workflow_dispatch` を許可してください
+（許可リストなので、書かなかったイベントもブロックされます）。非公開リポジトリには影響しません。
+
 ワークフローは `pull_request_target` を使うので、フォークからのPRでも動きます。これが安全なのは、
 PRの内容をチェックアウトも実行もしないからです。ポリシーは常にベースコミットから読むので、PRが
 自分を判定するルールを書き換えることはできません。

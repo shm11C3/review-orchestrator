@@ -245,6 +245,13 @@ changed files at the head commit after the diff, inside the same `max_patch_char
 (files that do not fit are left out). Files matching `model_input.exclude` are never fetched
 or sent.
 
+A diff that does not fit in `max_patch_chars` is not cut off for a Claude reviewer: the message
+marks the files whose diff is missing, and the reviewer reads them with a tool (`read_diff`, up to
+400,000 characters per review). It is reminded once if it answers before it has read everything,
+and a change with unread files is never approved. `context: { inline_patch_chars: 100000 }` puts
+less of the diff in the message and leaves the rest to that tool; the default is
+`max_patch_chars`. See [ADR 0025](docs/adr/0025-read-the-diff-with-tools.md).
+
 The `self` reviewer posts only findings it has verified (precision over recall). Each finding
 quotes the exact lines it is about, and a deterministic filter drops findings whose quote is not
 in the diff (or in a file the reviewer read), that ask the author to "confirm" or "verify"

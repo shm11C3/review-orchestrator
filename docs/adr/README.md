@@ -28,3 +28,4 @@
 | [0022](0022-decision-model-before-the-triage-llm.md)              | トリアージは判定モデルに先に尋ね、確度が低いときだけLLMに回す                          |
 | [0023](0023-own-github-app-in-actions.md)                         | Actionを、利用者のGitHub Appの身元でも動かせるようにする                               |
 | [0024](0024-handoff-between-two-reviewers.md)                     | 最初のレビューと、その後のpushのレビューを、別のレビュアーに分ける                     |
+| [0025](0025-read-the-diff-with-tools.md)                          | 大きい差分はツールで読ませ、読んだ範囲で承認の可否を決める                             |

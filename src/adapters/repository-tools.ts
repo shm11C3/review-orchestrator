@@ -24,6 +24,11 @@ const MAX_ARCHIVE_ATTEMPTS = 2;
 /** Files named as having more matches than were shown. */
 const MAX_MORE_FILES = 20;
 const MAX_MATCHES = 60;
+/** Matches shown when each comes with the lines around it. */
+const MAX_MATCHES_WITH_CONTEXT = 20;
+const MAX_CONTEXT_LINES = 5;
+/** Neighbours named when a prefix matches nothing. */
+const MAX_NEAR = 30;
 const MAX_MATCH_LINE_CHARS = 240;
 /** A longer line is cut before it is matched, which also bounds a regex's work. */
 const MAX_MATCHED_LINE_CHARS = 2000;
@@ -40,11 +45,14 @@ const readInput = v.object({
   path: v.string(),
   start_line: v.optional(v.number()),
   end_line: v.optional(v.number()),
+  version: v.optional(v.picklist(["head", "base"])),
 });
 const searchInput = v.object({
   pattern: v.string(),
   path_prefix: v.optional(v.string()),
   ignore_case: v.optional(v.boolean()),
+  whole_word: v.optional(v.boolean()),
+  context_lines: v.optional(v.number()),
 });
 
 export const REPOSITORY_TOOLS: readonly LlmTool[] = [
@@ -60,13 +68,14 @@ export const REPOSITORY_TOOLS: readonly LlmTool[] = [
   {
     name: "read_file",
     description:
-      "Read a file at the pull request's head commit, with line numbers. Give start_line and end_line (1-based, inclusive) to read part of a long file; at most 400 lines are returned per call.",
+      "Read a file at the pull request's head commit, with line numbers. Give start_line and end_line (1-based, inclusive) to read part of a long file; at most 400 lines are returned per call. With version \"base\" it reads the file on the base branch instead, without this pull request's changes.",
     inputSchema: {
       type: "object",
       properties: {
         path: { type: "string", description: "Repository-relative path." },
         start_line: { type: "integer" },
         end_line: { type: "integer" },
+        version: { type: "string", enum: ["head", "base"], description: "Default: head." },
       },
       required: ["path"],
     },
@@ -74,13 +83,15 @@ export const REPOSITORY_TOOLS: readonly LlmTool[] = [
   {
     name: "search",
     description:
-      "Search file contents at the pull request's head commit for a literal string (no regular expressions), optionally under `path_prefix`. Returns matching lines as path:line: text. Covers every file under the prefix unless the output says that some were not searched.",
+      "Search file contents at the pull request's head commit for a literal string (no regular expressions), optionally under `path_prefix`. Returns matching lines as path:line: text. Set whole_word to skip longer names that contain the pattern, and context_lines (up to 5) to see the lines around each match without another read. Covers every file under the prefix unless the output says that some were not searched.",
     inputSchema: {
       type: "object",
       properties: {
         pattern: { type: "string" },
         path_prefix: { type: "string" },
         ignore_case: { type: "boolean" },
+        whole_word: { type: "boolean" },
+        context_lines: { type: "integer" },
       },
       required: ["pattern"],
     },
@@ -92,6 +103,8 @@ export interface RepositoryToolsOptions {
   repo: RepoRef;
   /** The pull request's head commit: every read is at this commit. */
   headSha: string;
+  /** Commit that read_file's `version: "base"` reads. */
+  baseSha: string;
   /** `model_input.exclude`: matching paths are invisible to every tool. */
   exclude: readonly string[];
   maxCalls?: number;
@@ -100,6 +113,12 @@ export interface RepositoryToolsOptions {
   retryDelayMs?: number;
   /** Receives the tool and its path (never file contents). */
   log?: (message: string) => void;
+}
+
+type Version = "head" | "base";
+interface Listing {
+  files: TreeEntry[];
+  truncated: boolean;
 }
 
 interface Item {
@@ -115,10 +134,51 @@ function isRateLimit(e: unknown): boolean {
   return status === 429 || /rate limit/i.test(message ?? "");
 }
 
+const WORD = /[\p{L}\p{N}_$]/u;
+
+/** Whether `needle` occurs in `line`, as a whole word when asked. */
+function occurs(line: string, needle: string, wholeWord: boolean): boolean {
+  if (!wholeWord) return line.includes(needle);
+  for (let i = line.indexOf(needle); i >= 0; i = line.indexOf(needle, i + 1)) {
+    const before = line[i - 1];
+    const after = line[i + needle.length];
+    if (!(before && WORD.test(before)) && !(after && WORD.test(after))) return true;
+  }
+  return false;
+}
+
 const lineNumber = (n: number, text: string) => `${n}| ${text}`;
 
+/** Matches with the lines around them; windows that touch become one block, as in `grep -C`. */
+function withContext(
+  path: string,
+  lines: readonly string[],
+  hits: readonly number[],
+  around: number,
+): Item[] {
+  const items: Item[] = [];
+  const matched = new Set(hits);
+  for (let i = 0; i < hits.length; i++) {
+    const start = Math.max((hits[i] as number) - around, 0);
+    while (
+      i + 1 < hits.length &&
+      (hits[i + 1] as number) - around <= (hits[i] as number) + around + 1
+    )
+      i++;
+    const end = Math.min((hits[i] as number) + around, lines.length - 1);
+    const block = lines.slice(start, end + 1).map((l) => l.slice(0, MAX_MATCH_LINE_CHARS));
+    items.push({
+      out: `${path}\n${block
+        .map((l, j) => `${start + j + 1}${matched.has(start + j) ? ":" : "-"} ${l}`)
+        .join("\n")}`,
+      record: { path, text: block.join("\n") },
+    });
+  }
+  return items;
+}
+
 /**
- * Read-only repository tools for a review, at the head commit and through GitHubPort only.
+ * Read-only repository tools for a review, at the head commit (read_file also at the base) and through GitHubPort only.
  * Excluded paths are invisible (not listed, not readable, not searched), reads are git
  * blobs (a symlink yields its target path, never the target's content), and one budget of
  * calls and bytes covers the whole review. What the model read is kept so the post-filter
@@ -133,11 +193,11 @@ export class RepositoryTools {
   private calls = 0;
   private bytes = 0;
   private exhausted = false;
-  private tree: Promise<{ files: TreeEntry[]; truncated: boolean }> | undefined;
+  private readonly trees = new Map<Version, Promise<Listing>>();
   private readonly blobs = new Map<string, Promise<string | null>>();
   private snapshot: Map<string, Buffer> | undefined;
   private archiveAttempts = 0;
-  /** Reads that failed and have not succeeded since: "tree", or a blob's sha. */
+  /** Reads that failed and have not succeeded since: a tree, or a blob's sha. */
   private readonly failed = new Set<string>();
   private readonly read = new Map<string, string[]>();
 
@@ -221,23 +281,28 @@ export class RepositoryTools {
     }
   }
 
-  /** Every readable file at the head commit, loaded once per review; a failure is not kept. */
-  private async files(): Promise<{ files: TreeEntry[]; truncated: boolean }> {
-    this.tree ??= this.loadFiles();
+  /** Every readable file at a commit, loaded once per review; a failure is not kept. */
+  private async files(version: Version = "head"): Promise<Listing> {
+    const key = version === "head" ? "tree" : "base tree";
+    let tree = this.trees.get(version);
+    if (!tree) {
+      tree = this.loadFiles(version === "head" ? this.o.headSha : this.o.baseSha);
+      this.trees.set(version, tree);
+    }
     try {
-      const loaded = await this.tree;
-      this.failed.delete("tree");
+      const loaded = await tree;
+      this.failed.delete(key);
       return loaded;
     } catch (e) {
-      this.tree = undefined;
-      this.failed.add("tree");
+      this.trees.delete(version);
+      this.failed.add(key);
       throw e;
     }
   }
 
-  private async loadFiles(): Promise<{ files: TreeEntry[]; truncated: boolean }> {
+  private async loadFiles(commitSha: string): Promise<Listing> {
     const { entries, truncated } = await this.withRetry(() =>
-      this.o.gh.getTree(this.o.repo, this.o.headSha),
+      this.o.gh.getTree(this.o.repo, commitSha),
     );
     return {
       files: entries
@@ -331,6 +396,7 @@ export class RepositoryTools {
     this.o.log?.(`repository tool list_files: ${p || "(root)"}`);
     const { files, truncated } = await this.files();
     const matching = files.filter((f) => f.path.startsWith(p));
+    if (matching.length === 0) return this.noSuchPrefix(p, files, truncated);
     const items: Item[] = matching
       .slice(0, MAX_LISTED)
       .map((f) => ({ out: `${f.path}${f.size !== undefined ? ` (${f.size} bytes)` : ""}` }));
@@ -343,10 +409,44 @@ export class RepositoryTools {
     return { text: this.emit(`${matching.length} file(s) under "${p}"`, items, tail).text };
   }
 
+  /** Says that a prefix matches no path, which an empty result would not, and what is nearby. */
+  private noSuchPrefix(
+    prefix: string,
+    files: readonly TreeEntry[],
+    truncated: boolean,
+  ): ToolResult {
+    let parent = prefix;
+    let near: string[] = [];
+    while (parent && near.length === 0) {
+      parent = parent.replace(/[^/]*\/?$/, "");
+      const start = parent;
+      near = [
+        ...new Set(
+          files
+            .filter((f) => f.path.startsWith(start))
+            .map((f) => /^[^/]*\/?/.exec(f.path.slice(start.length))?.[0] ?? ""),
+        ),
+      ];
+    }
+    const more = near.length > MAX_NEAR ? ", ..." : "";
+    const header = truncated
+      ? `No listed path starts with "${prefix}", but GitHub truncated the listing, so one may still exist.`
+      : `No path in the repository starts with "${prefix}", so nothing was searched or listed.`;
+    const { text } = this.emit(
+      near.length > 0
+        ? `${header} Under "${parent}" there is: ${near.slice(0, MAX_NEAR).join(", ")}${more}`
+        : header,
+      [],
+    );
+    return { text, isError: true };
+  }
+
   private async readFile(input: v.InferOutput<typeof readInput>): Promise<ToolResult> {
     const path = input.path.replace(/^\.?\//, "");
-    this.o.log?.(`repository tool read_file: ${path}`);
-    const { files, truncated } = await this.files();
+    const version = input.version ?? "head";
+    const at = version === "base" ? " on the base branch" : "";
+    this.o.log?.(`repository tool read_file: ${path}${at}`);
+    const { files, truncated } = await this.files(version);
     const entry = files.find((f) => f.path === path);
     // An excluded path answers exactly like a missing one. With a truncated listing, a file
     // that is not in it may still exist: never assert absence then.
@@ -354,7 +454,7 @@ export class RepositoryTools {
       return {
         text: truncated
           ? `${path} is not in the repository listing, but GitHub truncated that listing, so the file may still exist. Do not conclude it is absent.`
-          : `No such file: ${path}`,
+          : `No such file${at}: ${path}`,
         isError: true,
       };
     }
@@ -388,14 +488,15 @@ export class RepositoryTools {
     const slice = lines.slice(start - 1, end);
     const items: Item[] = slice.map((l, i) => ({ out: lineNumber(start + i, l) }));
     const result = this.emit(
-      `${path}${entry.mode === SYMLINK_MODE ? " (symbolic link; this is its target path)" : ""} lines ${start}-${end} of ${lines.length}`,
+      `${path}${entry.mode === SYMLINK_MODE ? " (symbolic link; this is its target path)" : ""}${at} lines ${start}-${end} of ${lines.length}`,
       items,
       end < lines.length && endArg === undefined
         ? [`[more lines follow: read from line ${end + 1}]`]
         : [],
     );
-    // Keep what was actually shown as one text, so a multi-line quote can be matched.
-    if (result.shown > 0) {
+    // Keep what was actually shown as one text, so a multi-line quote can be matched. The base
+    // version is not evidence: what it has and the head has not is in the diff.
+    if (result.shown > 0 && version === "head") {
       const list = this.read.get(path) ?? [];
       list.push(slice.slice(0, result.shown).join("\n"));
       this.read.set(path, list);
@@ -415,8 +516,14 @@ export class RepositoryTools {
     // Literal only: a model-supplied regular expression runs synchronously and can backtrack
     // catastrophically, blocking the run; no pattern guard can rule that out.
     const needle = ignoreCase ? input.pattern.toLowerCase() : input.pattern;
-    const test = (line: string) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
+    const test = (line: string) =>
+      occurs(ignoreCase ? line.toLowerCase() : line, needle, input.whole_word === true);
+    const around = Math.min(Math.max(Math.floor(input.context_lines ?? 0), 0), MAX_CONTEXT_LINES);
+    const maxShown = around > 0 ? MAX_MATCHES_WITH_CONTEXT : MAX_MATCHES;
     const { files, truncated } = await this.files();
+    if (prefix && !files.some((f) => f.path.startsWith(prefix))) {
+      return this.noSuchPrefix(prefix, files, truncated);
+    }
     await this.loadSnapshot(files);
     const inPrefix = files.filter((f) => f.path.startsWith(prefix) && f.mode !== SYMLINK_MODE);
     const candidates = inPrefix.filter((f) => (f.size ?? 0) <= MAX_FILE_BYTES);
@@ -424,13 +531,14 @@ export class RepositoryTools {
     /** Matches beyond the shown ones, by file. */
     const more = new Map<string, number>();
     let matches = 0;
+    let shownMatches = 0;
     let fetched = 0;
     let notSearched = 0;
     for (let i = 0; i < candidates.length; i += FETCH_CONCURRENCY) {
       const batch = candidates.slice(i, i + FETCH_CONCURRENCY).filter((f) => {
         if (this.snapshot?.has(f.sha)) return true;
         // Enough matches to show, or enough requests spent: leave the rest and say so.
-        if (matches >= MAX_MATCHES || fetched >= MAX_FETCHED_PER_SEARCH) {
+        if (matches >= maxShown || fetched >= MAX_FETCHED_PER_SEARCH) {
           notSearched++;
           return false;
         }
@@ -443,11 +551,18 @@ export class RepositoryTools {
         if (text.includes("\u0000")) continue;
         // Cheap way past the many files without a match.
         if (!ignoreCase && !text.includes(needle)) continue;
-        for (const [n, line] of text.split("\n").entries()) {
+        const lines = text.split("\n");
+        const hits: number[] = [];
+        for (const [n, line] of lines.entries()) {
           if (!test(line.slice(0, MAX_MATCHED_LINE_CHARS))) continue;
           matches++;
-          if (items.length >= MAX_MATCHES) {
+          if (shownMatches >= maxShown) {
             more.set(f.path, (more.get(f.path) ?? 0) + 1);
+            continue;
+          }
+          shownMatches++;
+          if (around > 0) {
+            hits.push(n);
             continue;
           }
           const shown = line.trim().slice(0, MAX_MATCH_LINE_CHARS);
@@ -456,6 +571,7 @@ export class RepositoryTools {
             record: { path: f.path, text: shown },
           });
         }
+        items.push(...withContext(f.path, lines, hits, around));
       }
     }
     const tooLarge = inPrefix.length - candidates.length;
@@ -468,7 +584,7 @@ export class RepositoryTools {
         : []),
       ...(moreFiles.length > 0
         ? [
-            `[showing the first ${MAX_MATCHES} matches; narrow the search. More matches in: ${moreFiles.join(", ")}${more.size > moreFiles.length ? `, and ${more.size - moreFiles.length} more file(s)` : ""}]`,
+            `[showing the first ${maxShown} matches; narrow the search. More matches in: ${moreFiles.join(", ")}${more.size > moreFiles.length ? `, and ${more.size - moreFiles.length} more file(s)` : ""}]`,
           ]
         : []),
       ...(notSearched > 0

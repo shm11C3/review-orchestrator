@@ -89,7 +89,7 @@ export function fence(tag: string, body: string): string {
   return `<untrusted kind="${tag}">\n${safe}\n</untrusted>`;
 }
 
-const WITHHELD = "content withheld by policy";
+export const WITHHELD = "content withheld by policy";
 
 export function buildTriagePrompt(
   ctx: PullRequestContext,

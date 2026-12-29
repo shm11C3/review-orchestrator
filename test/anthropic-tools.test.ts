@@ -74,6 +74,38 @@ describe("generateWithMessagesAndTools", () => {
     ]);
   });
 
+  // Protects: an answer can be sent back once with a message, on an append-only history, and
+  // never on the last turn, where the answer would be lost.
+  it("sends an answer back when onAnswer returns text, except on the last turn", async () => {
+    const run = async (maxTurns: number) => {
+      const { messages, requests } = fakeMessages([
+        done('{"answer":"early"}'),
+        done('{"answer":"complete"}'),
+      ]);
+      const texts = ["read the rest"];
+      const out = await generateWithMessagesAndTools(
+        messages,
+        opts,
+        req,
+        tools,
+        {},
+        {
+          maxTurns,
+          onAnswer: () => texts.shift(),
+        },
+      );
+      return { out, requests };
+    };
+    const { out, requests } = await run(3);
+    expect(out).toEqual({ answer: "complete" });
+    expect(requests[1]?.messages).toEqual([
+      { role: "user", content: "go" },
+      { role: "assistant", content: done('{"answer":"early"}').content },
+      { role: "user", content: "read the rest" },
+    ]);
+    expect((await run(1)).out).toEqual({ answer: "early" });
+  });
+
   // Protects: an unknown tool, a failing handler and an error result reach the model as is_error
   // results; none of them aborts the review.
   it("answers an unknown tool, a throwing handler and an error result with is_error", async () => {

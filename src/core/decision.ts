@@ -71,6 +71,21 @@ export function renderSummary(d: Decision): string {
         : `unavailable (${esc(d.triage.error ?? "not configured")})`
     } |`,
   );
+  const first = d.triage.decisionModel;
+  if (first) {
+    const answer =
+      first.level === undefined
+        ? `failed (${esc(first.error ?? "unknown error")})`
+        : `${first.level} (probability ${(first.probability ?? 0).toFixed(2)})`;
+    const use = first.used
+      ? "used, the LLM was not asked"
+      : first.stage === "shadow"
+        ? "recorded only"
+        : first.level === undefined
+          ? "the LLM decided"
+          : `not sure enough (needs ${first.minConfidence}), the LLM decided`;
+    lines.push(`| Triage decision model | ${esc(first.model)}: ${answer}; ${use} |`);
+  }
   const verified = Object.entries(d.checkers)
     .filter(([, v]) => v)
     .map(([k]) => k);
@@ -130,6 +145,7 @@ export function renderSummary(d: Decision): string {
     usageRows.push(
       `| ${esc(who)} | ${u.calls} | ${u.inputTokens} | ${u.cacheReadTokens} | ${u.cacheWriteTokens} | ${u.outputTokens} |`,
     );
+  if (first?.usage) usageRow(`triage decision model (${first.model})`, first.usage);
   if (d.triage.usage) usageRow("triage", d.triage.usage);
   for (const s of d.steps) if (s.usage) usageRow(`${s.reviewer} (${s.role})`, s.usage);
   if (usageRows.length > 0) {

@@ -36,7 +36,7 @@ export interface ActionIdentity {
 
 /**
  * Who the Action acts as: github-actions[bot] with the workflow token, or the user's own
- * GitHub App with an installation token limited to this repository (ADR 0022).
+ * GitHub App with an installation token limited to this repository (ADR 0023).
  *
  * A half-configured App is an error, never a fallback to the workflow token: the identity
  * would change between runs, and each one ignores the other's reviews and check runs.

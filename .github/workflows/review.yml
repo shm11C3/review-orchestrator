@@ -49,6 +49,9 @@ on:
       OPENAI_API_KEY:
         description: API key for an OpenAI-compatible provider that a policy names OPENAI_API_KEY.
         required: false
+      GEMINI_API_KEY:
+        description: Gemini API key, for a policy with `triage.decision_model`.
+        required: false
       TRIAGE_API_KEY:
         description: API key of the OpenAI-compatible triage model (the `init` name).
         required: false
@@ -179,6 +182,7 @@ jobs:
           # Secrets: those the caller passed (or all of them, with `secrets: inherit`).
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
           REVIEW_API_KEY: ${{ secrets.REVIEW_API_KEY }}
 

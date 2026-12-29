@@ -1,4 +1,4 @@
-# ADR 0022: Actionを、利用者のGitHub Appの身元でも動かせるようにする
+# ADR 0023: Actionを、利用者のGitHub Appの身元でも動かせるようにする
 
 - ステータス: 採用（[ADR 0007](0007-delivery-action-and-self-hosted-app.md) の「利用者のAppのトークンでActionを動かす形は用意しない」を改める）
 - 日付: 2026-12-29

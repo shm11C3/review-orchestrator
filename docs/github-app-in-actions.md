@@ -48,7 +48,10 @@ jobs:
       REVIEW_APP_PRIVATE_KEY: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
 ```
 
-With the action directly, pass `app-id`, `app-slug` and `app-private-key`. If one of the
+With the action directly, pass `app-id`, `app-slug` and `app-private-key`. Also add
+`github.event.sender.login != 'my-reviewer[bot]'` to the condition of the job that handles
+reviews and comments: unlike the workflow token's, an App's own reviews start workflows. The
+reusable workflow does this itself. If one of the
 three is missing, the run fails instead of falling back to `github-actions[bot]`.
 
 ## 3. Switch over

@@ -235,7 +235,7 @@ strategies:
 
 ### Claudeが判断し、人はマージで承認する
 
-`self` のレビュアーは、短い理由とともに `approve` か `request_changes` の判定も返し、レビューの先頭に出します。`approve` と完全に一致しない判定は `request_changes` として扱います。必要なレビューが完了したあと、どれかが `request_changes` を出していれば、ゲートは `action_required`（shadowでは neutral）です。cascadeでは、完了したすべてのステップを数えます。判定のないレビュアー（CodeRabbit）はこれでは止まらず、`block_on` はこれまでどおり並行して働きます。`approval.bot: when_gate_passes` はゲートが通ったときに承認するので、ボットの承認はClaudeの判定に従います。
+`self` のレビュアーは、短い理由とともに `approve` か `request_changes` の判定も返し、レビューの先頭に出します。`approve` と完全に一致しない判定は `request_changes` として扱います。必要なレビューが完了したあと、どれかが `request_changes` を出していれば、ゲートは `action_required`（shadowでは neutral）です。cascadeでは、完了したすべてのステップを数えます。判定のないレビュアー（CodeRabbit）はこれでは止まらず、`block_on` はこれまでどおり並行して働きます。`approval.bot: when_gate_passes` はゲートが通ったときに承認するので、ボットの承認はClaudeの判定に従います。ゲートを止めない指摘があっても承認し、承認の本文にその件数と最も高い重大度を書きます。
 
 メンテナが1人のリポジトリでは、`approval.human: [merge]` で、マージすることをメンテナの承認にできます。ゲートは承認を待たず、`require_human` と `block_on` の保留は `humanAtMerge` として記録され、その判断をボットは承認しません（`approval.bot_approves_require_human: true` で許可できます。ポリシーとプロンプトの変更は、`approval.bot_approves_policy_changes: true` で、メンテナが明示的に承認したときだけボットが承認します）。ワークフローの `pull_request_target` の `types` に `closed` を足すと、Actionがマージを各レビュアーの判定とともに判断ログに記録し、`report` が `approve` のあとのマージと `request_changes` に逆らったマージを数えます。詳しくは [ADR 0016](docs/adr/0016-claude-verdict-and-merge-as-human-approval.md) を参照してください。
 

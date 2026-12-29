@@ -110318,7 +110318,11 @@ function toPkcs8(pem) {
 }
 
 // src/apps/action/identity.ts
-/** What the Action writes with; a token never gets more than this, whatever the App has. */
+/**
+* What the Action writes with; a token never gets more than this, whatever the App has.
+* An App needs `contents: write` for its approval to count as a required one, but GitHub
+* looks at the installation for that, so the token stays read-only (ADR 0023).
+*/
 const TOKEN_PERMISSIONS = {
 	checks: "write",
 	statuses: "write",

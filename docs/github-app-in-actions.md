@@ -22,7 +22,9 @@ organization):
 
 - Turn **Webhook → Active** off. No events are needed.
 - Repository permissions: **Checks**, **Commit statuses**, **Issues** and **Pull requests**
-  read and write; **Contents** read-only.
+  read and write; **Contents** read-only, or read and write if a branch rule requires an
+  approving review and the App's approval (`approval.bot`) should satisfy it. See
+  [Contents write](#contents-write-and-required-approvals).
 - Installable on this account only.
 
 Note the **App ID** and the slug (the last part of `github.com/apps/<slug>`), generate a
@@ -65,8 +67,46 @@ three is missing, the run fails instead of falling back to `github-actions[bot]`
    left on them: the App does not manage those, and unless your branch rule dismisses stale
    approvals on push they keep counting.
 3. Check on the first pull request that the App's approval counts, if you rely on
-   `approval.bot`.
+   `approval.bot`: a search for `is:pr review:approved` lists the pull request.
 4. Set the source of `review-gate` to your App, so nothing else can satisfy it.
+
+## Contents write and required approvals
+
+GitHub counts a required approval only from a reviewer with write access to the repository.
+For an App that is the **Contents: write** permission of its installation. Without it the App
+still posts its approval, but the pull request stays at "review required". `GITHUB_TOKEN`
+does not have this problem, even in a job with `contents: read`: what counts is the
+installation, not the token.
+
+So this tool keeps asking for a token with `contents: read` whatever the App has, and cannot
+push code itself. The permission matters if someone else gets the private key, from a leak or
+from a workflow on a branch they can push. As the App they can then:
+
+- **get their own change merged.** They open a pull request from another account, set
+  `review-gate`, approve and merge as the App. A rule that asks for one approval from someone
+  other than the last pusher does not stop this; only checks and approvals the App cannot
+  give do.
+- push to branches your rules do not protect, and create or edit releases.
+
+Before you grant it:
+
+- Require a pull request on the default branch, require at least one check from another
+  source (your CI), and keep the App out of the bypass list.
+- If more people than the maintainers can push, or a leaked key must not be enough to merge,
+  also require something the App cannot give: a code owner review, or a second approval.
+- Restrict tag creation, and turn on immutable releases if you publish any.
+- Do not keep a copy of the `.pem` file outside the secret. If it may have leaked, delete the
+  key in the App's settings and create a new one.
+
+To add it to an existing App: **Permissions & events → Repository permissions → Contents →
+Read and write**, save, then accept the request under **Settings → Applications → Installed
+GitHub Apps** of the account that installed it. It has no effect until it is accepted.
+Approvals posted earlier should start to count without being posted again.
+
+Without the permission, let another reviewer with write access give the required approval, or
+do not require one and rely on `review-gate`.
+
+## Going back
 
 To go back, remove the settings, reverse step 1, push to the open pull requests again and
 dismiss the App's approvals on them.

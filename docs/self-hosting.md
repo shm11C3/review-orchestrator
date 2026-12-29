@@ -76,6 +76,11 @@ approval:
   human: [review, button] # maintainers may approve with a review or the Approve button
 ```
 
+- If a branch rule requires an approving review, the App's approval counts only when its
+  installation has **Contents: write**; `create-app` asks for read. Raise it in the App's
+  settings and accept it on the installation, after reading
+  [what it allows](github-app-in-actions.md#contents-write-and-required-approvals). Unlike the
+  Action, the server does not narrow its token, so the token then has write access too.
 - The bot approval is withdrawn when new commits are pushed or the gate stops passing.
 - For levels that require a maintainer, the bot only approves after a maintainer has
   approved by one of the accepted methods.

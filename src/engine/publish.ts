@@ -68,6 +68,28 @@ export function botApprovalExclusion(decision: Decision, policy: Policy): string
   return null;
 }
 
+/**
+ * The findings the approval goes past, one entry per reviewer. A step that ended unavailable
+ * counts too: the findings it verified are posted on the pull request.
+ */
+function reportedFindings(decision: Decision): string[] {
+  const byReviewer = new Map<string, string>();
+  for (const s of decision.steps) {
+    if (s.role === "audit" || (s.state !== "completed" && s.state !== "unavailable")) continue;
+    // Steps of one reviewer share one review (`viaSample`), so the first one speaks for it.
+    if (!s.findingsCount || byReviewer.has(s.reviewer)) continue;
+    const details = [
+      s.maxSeverity ? `highest severity: ${s.maxSeverity}` : "",
+      s.reviewedHead ? `on ${s.reviewedHead.slice(0, 7)}` : "",
+    ].filter(Boolean);
+    byReviewer.set(
+      s.reviewer,
+      `${s.reviewer}: ${s.findingsCount}${details.length > 0 ? ` (${details.join(", ")})` : ""}`,
+    );
+  }
+  return [...byReviewer.values()];
+}
+
 function botApprovalBody(decision: Decision): string {
   const g = decision.gate;
   const reviewed = decision.steps
@@ -77,12 +99,18 @@ function botApprovalBody(decision: Decision): string {
   const verdicts = decision.steps
     .filter((s) => s.role !== "audit" && s.state === "completed" && s.verdict)
     .map((s) => `${s.reviewer}: ${s.verdict}`);
+  const findings = reportedFindings(decision);
   return [
     BOT_REVIEW_MARKER,
     `review-orchestrator: review level ${decision.resolution.finalLevel}, every requirement for this level is met.`,
     "",
     `- Reviews completed: ${reviewed.join(", ") || "none required"}`,
     ...(verdicts.length > 0 ? [`- Verdicts: ${verdicts.join(", ")}`] : []),
+    ...(findings.length > 0
+      ? [
+          `- Findings reported: ${findings.join(", ")}. This approval does not mean they are resolved.`,
+        ]
+      : []),
     `- Maintainer approval: ${g.humanRequired ? humans.join(", ") || (g.humanAtMerge ? "decided at merge" : "required") : "not required"}`,
     `- Commit: ${decision.headSha}`,
   ].join("\n");

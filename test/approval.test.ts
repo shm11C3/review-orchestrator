@@ -141,6 +141,41 @@ describe("syncBotApproval", () => {
     expect(gh.createdReviews).toHaveLength(1);
   });
 
+  const approvalBody = async (steps: object[]) => {
+    const gh = new FakeGitHub();
+    gh.addPr(1, [file("a.ts")]);
+    const d = { ...(decision("h1", "success") as object), steps } as never;
+    await syncBotApproval(gh, REPO, d, enforce, gh.botLogin);
+    return gh.createdReviews[0]?.body ?? "";
+  };
+  const done = { reviewer: "self", role: "primary", state: "completed" };
+
+  // Protects: an approval given over findings below the threshold must not read as a clean one.
+  it("names the findings it approves past, once per reviewer", async () => {
+    const coderabbit = { reviewer: "coderabbit", state: "completed", findingsCount: 2 };
+    const body = await approvalBody([
+      { ...done, findingsCount: 1, maxSeverity: "medium" },
+      { ...coderabbit, role: "sample", reviewedHead: "abcdef1234567890" },
+      { ...coderabbit, role: "cascade", viaSample: true, reviewedHead: "abcdef1234567890" },
+      { reviewer: "auditor", role: "audit", state: "completed", findingsCount: 4 },
+    ]);
+    expect(body).toContain(
+      "- Findings reported: self: 1 (highest severity: medium), coderabbit: 2 (on abcdef1). This approval does not mean they are resolved.",
+    );
+  });
+
+  it("counts the findings of a reviewer that ended unavailable", async () => {
+    const body = await approvalBody([
+      { ...done, state: "unavailable", findingsCount: 1, maxSeverity: "low" },
+      { reviewer: "coderabbit", role: "fallback", state: "completed", findingsCount: 0 },
+    ]);
+    expect(body).toContain("- Findings reported: self: 1 (highest severity: low).");
+  });
+
+  it("has no findings line after a clean review", async () => {
+    expect(await approvalBody([{ ...done, findingsCount: 0 }])).not.toContain("Findings");
+  });
+
   it("does nothing in shadow mode or when turned off", async () => {
     const gh = new FakeGitHub();
     gh.addPr(1, [file("a.ts")]);

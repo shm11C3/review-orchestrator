@@ -79,7 +79,7 @@ Failures fail toward the rules, never toward "skip": a broken triage call, inval
 or an error while counting misses keeps the rule level. When that level has no reviewer
 (`type: skip`), nobody would have checked whether the change needs one, so the gate waits
 for a maintainer's approval. The next pull request run or manual run for the same commit
-asks triage again ([ADR 0029](docs/adr/0029-model-outage-waits-for-a-maintainer.md)).
+asks triage again, which is the only way on in a repository without a `human` reviewer ([ADR 0029](docs/adr/0029-model-outage-waits-for-a-maintainer.md)).
 
 ### Tuning how the LLM judges the review level
 

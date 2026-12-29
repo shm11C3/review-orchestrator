@@ -6,6 +6,7 @@ import { isPolicyProblem, reportPolicyError } from "../../engine/report-error.js
 import { OctokitPort } from "../../github/octokit.js";
 import { runClaudeAuthCheck } from "./anthropic-check.js";
 import { provideAnthropicIdentityToken } from "./anthropic-oidc.js";
+import { resolveIdentity } from "./identity.js";
 
 const SUPPORTED = new Set([
   "issue_comment",
@@ -35,7 +36,6 @@ async function main(): Promise<void> {
     await runClaudeAuthCheck(process.env);
     return;
   }
-  const token = core.getInput("github-token", { required: true });
   const policyPath = core.getInput("policy-path") || ".review-policy.yaml";
   const dryRun = core.getBooleanInput("dry-run");
   const builtinPolicyWhenMissing = core.getBooleanInput("builtin-policy-when-missing");
@@ -62,41 +62,77 @@ async function main(): Promise<void> {
     core.info("pull request closed without merging; nothing to do");
     return;
   }
-  if (merged) {
-    if (dryRun) {
-      core.info(`dry run: not recording the merge of #${number}`);
-      return;
-    }
-    const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
-    const recorded = await recordMerge({
-      gh,
-      repo: { owner, repo: repoName },
-      number,
-      ...merged,
-      log: (m) => core.info(m),
-    });
-    core.info(
-      recorded
-        ? `PR #${number}: merge by ${merged.by} recorded in the decision log`
-        : `PR #${number}: no merge to record`,
-    );
+  if (merged && dryRun) {
+    core.info(`dry run: not recording the merge of #${number}`);
     return;
   }
 
-  const tokenRefresher = await provideAnthropicIdentityToken(process.env);
+  const identity = await resolveIdentity(
+    {
+      githubToken: core.getInput("github-token"),
+      appId: core.getInput("app-id"),
+      appSlug: core.getInput("app-slug"),
+      appPrivateKey: core.getInput("app-private-key"),
+      owner,
+      repo: repoName,
+      ...(process.env.GITHUB_API_URL ? { apiUrl: process.env.GITHUB_API_URL } : {}),
+    },
+    { setSecret: core.setSecret },
+  );
+  const gh = new OctokitPort(identity.token, process.env.GITHUB_API_URL, identity.app);
+  core.info(`acting as ${identity.botLogin}`);
   try {
-    await handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number, {
-      // These runs have no Claude credential: they fold approvals and reviews into the
-      // decision the pull request run recorded, and never decide on their own.
-      existingOnly: eventName === "issue_comment" || eventName === "pull_request_review",
-    });
+    if (merged) {
+      const recorded = await recordMerge({
+        gh,
+        repo: { owner, repo: repoName },
+        number,
+        ...merged,
+        log: (m) => core.info(m),
+      });
+      core.info(
+        recorded
+          ? `PR #${number}: merge by ${merged.by} recorded in the decision log`
+          : `PR #${number}: no merge to record`,
+      );
+      return;
+    }
+
+    const tokenRefresher = await provideAnthropicIdentityToken(process.env);
+    try {
+      await handle(
+        gh,
+        identity.botLogin,
+        policyPath,
+        dryRun,
+        builtinPolicyWhenMissing,
+        owner,
+        repoName,
+        number,
+        {
+          // These runs have no Claude credential: they fold approvals and reviews into the
+          // decision the pull request run recorded, and never decide on their own.
+          existingOnly: eventName === "issue_comment" || eventName === "pull_request_review",
+        },
+      );
+    } finally {
+      tokenRefresher.stop();
+    }
   } finally {
-    tokenRefresher.stop();
+    const { requests, rest } = gh.usage;
+    core.info(
+      `GitHub API: ${requests} request(s)${rest ? `, ${rest.remaining} of ${rest.limit} REST requests left this hour` : ""}`,
+    );
+    // The token expires within the hour anyway.
+    await identity.revoke().catch((e: unknown) => {
+      core.info(`could not revoke the App token: ${(e as Error).message}`);
+    });
   }
 }
 
 async function handle(
-  token: string,
+  gh: OctokitPort,
+  botLogin: string,
   policyPath: string,
   dryRun: boolean,
   builtinPolicyWhenMissing: boolean,
@@ -105,7 +141,6 @@ async function handle(
   number: number,
   { existingOnly }: { existingOnly: boolean },
 ): Promise<void> {
-  const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
   const repo = { owner, repo: repoName };
   try {
     const result = await handlePullRequest({
@@ -116,9 +151,9 @@ async function handle(
       policyPath,
       dryRun,
       builtinPolicyWhenMissing,
-      // The Action acts as github-actions[bot]; `approval.bot` also needs the repository
-      // setting "Allow GitHub Actions to create and approve pull requests" (spec §17.2).
-      botLogin: "github-actions[bot]",
+      // As github-actions[bot], `approval.bot` also needs the repository setting "Allow
+      // GitHub Actions to create and approve pull requests" (spec §17.2).
+      botLogin,
       existingOnly,
       log: (m) => core.info(m),
     });

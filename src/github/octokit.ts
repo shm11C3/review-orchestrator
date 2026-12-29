@@ -67,11 +67,51 @@ interface ThreadsResponse {
   };
 }
 
+/** The GitHub App a port acts as. */
+export interface AppIdentity {
+  id: number;
+  slug: string;
+}
+
+export interface ApiUsage {
+  /** Requests sent through this port, GraphQL included. */
+  requests: number;
+  /** The REST budget as GitHub last reported it; shared with everything using the same one. */
+  rest?: { remaining: number; limit: number };
+}
+
 export class OctokitPort implements GitHubPort {
   readonly octokit: Octokit;
+  readonly usage: ApiUsage = { requests: 0 };
 
-  constructor(token: string, baseUrl?: string) {
+  /**
+   * `app`: set when the token belongs to the user's own App. Only that App's check runs are
+   * then read: GitHub lets no App update another's, and a decision another App recorded is
+   * not this one's.
+   */
+  constructor(
+    token: string,
+    baseUrl?: string,
+    private readonly app?: AppIdentity,
+  ) {
     this.octokit = new Octokit({ auth: token, ...(baseUrl ? { baseUrl } : {}) });
+    this.octokit.hook.before("request", () => {
+      this.usage.requests++;
+    });
+    this.octokit.hook.after("request", (response) => this.recordBudget(response.headers));
+    this.octokit.hook.error("request", (error) => {
+      this.recordBudget((error as { response?: { headers?: object } }).response?.headers);
+      throw error;
+    });
+  }
+
+  private recordBudget(headers: object | undefined): void {
+    const h = (headers ?? {}) as Record<string, string | undefined>;
+    if (h["x-ratelimit-resource"] !== "core") return;
+    const remaining = Number(h["x-ratelimit-remaining"]);
+    const limit = Number(h["x-ratelimit-limit"]);
+    if (Number.isFinite(remaining) && Number.isFinite(limit))
+      this.usage.rest = { remaining, limit };
   }
 
   async getPull(r: RepoRef, number: number): Promise<PullInfo> {
@@ -466,6 +506,7 @@ export class OctokitPort implements GitHubPort {
       ...r,
       ref: headSha,
       check_name: name,
+      ...(this.app ? { app_id: this.app.id } : {}),
       filter: "latest",
       per_page: 10,
     });

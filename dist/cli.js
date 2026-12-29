@@ -77908,7 +77908,9 @@ function evaluateGate(input) {
 			reasons.push("waiting for required reviewers");
 		} else {
 			const live = required.filter((s) => s.state !== "skipped");
-			const dead = strategy.type === "review" ? live.filter(isDead$1) : live.slice(-1).filter(isDead$1);
+			const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead);
+			const last = strategy.type === "review" ? live : live.slice(-1);
+			const dead = satisfied ? [] : last.filter(isDead$1);
 			if (dead.length > 0) {
 				const names = dead.map((d) => d.reviewer).join(", ");
 				if (!fb) {
@@ -86053,6 +86055,8 @@ function crossFieldIssues(p) {
 		if (!s || s.type === "skip") continue;
 		for (const r of [...s.reviewers, ..."fallback" in s && s.fallback ? [s.fallback] : []]) if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
 		else if (s.type === "handoff" && p.reviewers[r]?.adapter === "human") issues.push(`strategies.${l}: reviewer "${r}" is a human reviewer`);
+		const first = s.type === "handoff" ? p.reviewers[s.reviewers[0] ?? ""] : void 0;
+		if (first && first.adapter !== "coderabbit" && first.adapter !== "human") issues.push(`strategies.${l}: the first reviewer of a handoff must be a coderabbit reviewer`);
 	}
 	for (const [l, s] of Object.entries(p.strategies)) {
 		if (!s || !("sample" in s) || !s.sample) continue;
@@ -91049,12 +91053,38 @@ function restLogin(actor) {
 	return type === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
 }
 var OctokitPort = class {
+	app;
 	octokit;
-	constructor(token, baseUrl) {
+	usage = { requests: 0 };
+	/**
+	* `app`: set when the token belongs to the user's own App. Only that App's check runs are
+	* then read: GitHub lets no App update another's, and a decision another App recorded is
+	* not this one's.
+	*/
+	constructor(token, baseUrl, app) {
+		this.app = app;
 		this.octokit = new Octokit({
 			auth: token,
 			...baseUrl ? { baseUrl } : {}
 		});
+		this.octokit.hook.before("request", () => {
+			this.usage.requests++;
+		});
+		this.octokit.hook.after("request", (response) => this.recordBudget(response.headers));
+		this.octokit.hook.error("request", (error) => {
+			this.recordBudget(error.response?.headers);
+			throw error;
+		});
+	}
+	recordBudget(headers) {
+		const h = headers ?? {};
+		if (h["x-ratelimit-resource"] !== "core") return;
+		const remaining = Number(h["x-ratelimit-remaining"]);
+		const limit = Number(h["x-ratelimit-limit"]);
+		if (Number.isFinite(remaining) && Number.isFinite(limit)) this.usage.rest = {
+			remaining,
+			limit
+		};
 	}
 	async getPull(r, number) {
 		const { data } = await this.octokit.pulls.get({
@@ -91419,6 +91449,7 @@ var OctokitPort = class {
 			...r,
 			ref: headSha,
 			check_name: name,
+			...this.app ? { app_id: this.app.id } : {},
 			filter: "latest",
 			per_page: 10
 		});

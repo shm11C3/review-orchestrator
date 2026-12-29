@@ -94,7 +94,7 @@ const strategySchema = v.variant("type", [
     require_human: v.optional(v.boolean(), false),
   }),
   /**
-   * Two reviewers, one at a time (ADR 0023). The first reviews the pull request once; the
+   * Two reviewers, one at a time (ADR 0024). The first reviews the pull request once; the
    * second reviews later commits, and stands in when the first is unavailable or gives no
    * review within `wait_minutes`. Either one's review of the head satisfies the gate.
    */

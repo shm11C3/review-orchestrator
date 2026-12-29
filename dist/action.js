@@ -12,7 +12,7 @@ import * as https from "https";
 import * as events from "events";
 import { setTimeout as setTimeout$1 } from "timers";
 import * as crypto$1 from "node:crypto";
-import { createHash, createHmac, getRandomValues } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, getRandomValues, subtle } from "node:crypto";
 import * as util from "node:util";
 import * as os from "node:os";
 import { homedir, platform as platform$1, release, tmpdir } from "node:os";
@@ -18392,9 +18392,9 @@ var init_sleep$1 = __esmMin((() => {
 }));
 
 // node_modules/@anthropic-ai/sdk/version.mjs
-var VERSION$8;
+var VERSION$12;
 var init_version$1 = __esmMin((() => {
-	VERSION$8 = "1.14.0";
+	VERSION$12 = "1.14.0";
 }));
 
 // node_modules/@anthropic-ai/sdk/internal/detect-platform.mjs
@@ -18453,7 +18453,7 @@ var init_detect_platform = __esmMin((() => {
 		const detectedPlatform = getDetectedPlatform();
 		if (detectedPlatform === "deno") return {
 			"X-Stainless-Lang": "js",
-			"X-Stainless-Package-Version": VERSION$8,
+			"X-Stainless-Package-Version": VERSION$12,
 			"X-Stainless-OS": normalizePlatform(Deno.build.os),
 			"X-Stainless-Arch": normalizeArch(Deno.build.arch),
 			"X-Stainless-Runtime": "deno",
@@ -18461,7 +18461,7 @@ var init_detect_platform = __esmMin((() => {
 		};
 		if (typeof EdgeRuntime !== "undefined") return {
 			"X-Stainless-Lang": "js",
-			"X-Stainless-Package-Version": VERSION$8,
+			"X-Stainless-Package-Version": VERSION$12,
 			"X-Stainless-OS": "Unknown",
 			"X-Stainless-Arch": `other:${EdgeRuntime}`,
 			"X-Stainless-Runtime": "edge",
@@ -18469,7 +18469,7 @@ var init_detect_platform = __esmMin((() => {
 		};
 		if (detectedPlatform === "node") return {
 			"X-Stainless-Lang": "js",
-			"X-Stainless-Package-Version": VERSION$8,
+			"X-Stainless-Package-Version": VERSION$12,
 			"X-Stainless-OS": normalizePlatform(globalThis.process.platform ?? "unknown"),
 			"X-Stainless-Arch": normalizeArch(globalThis.process.arch ?? "unknown"),
 			"X-Stainless-Runtime": "node",
@@ -18478,7 +18478,7 @@ var init_detect_platform = __esmMin((() => {
 		const browserInfo = getBrowserInfo();
 		if (browserInfo) return {
 			"X-Stainless-Lang": "js",
-			"X-Stainless-Package-Version": VERSION$8,
+			"X-Stainless-Package-Version": VERSION$12,
 			"X-Stainless-OS": "Unknown",
 			"X-Stainless-Arch": "unknown",
 			"X-Stainless-Runtime": `browser:${browserInfo.browser}`,
@@ -18486,7 +18486,7 @@ var init_detect_platform = __esmMin((() => {
 		};
 		return {
 			"X-Stainless-Lang": "js",
-			"X-Stainless-Package-Version": VERSION$8,
+			"X-Stainless-Package-Version": VERSION$12,
 			"X-Stainless-OS": "Unknown",
 			"X-Stainless-Arch": "unknown",
 			"X-Stainless-Runtime": "unknown",
@@ -18644,9 +18644,9 @@ var init_request_options = __esmMin((() => {
 }));
 
 // node_modules/@opentelemetry/api/dist/version.mjs
-var VERSION$7;
+var VERSION$11;
 var init_version = __esmMin((() => {
-	VERSION$7 = "1.10.0";
+	VERSION$11 = "1.10.0";
 }));
 
 // node_modules/@opentelemetry/api/dist/internal/semver.mjs
@@ -18713,13 +18713,13 @@ var re, isCompatible;
 var init_semver = __esmMin((() => {
 	init_version();
 	re = /^(\d+)\.(\d+)\.(\d+)(-(.+))?$/;
-	isCompatible = _makeCompatibilityCheck(VERSION$7);
+	isCompatible = _makeCompatibilityCheck(VERSION$11);
 }));
 
 // node_modules/@opentelemetry/api/dist/internal/global-utils.mjs
 function _makeGlobalApi() {
 	return Object.defineProperty({}, "version", {
-		value: VERSION$7,
+		value: VERSION$11,
 		enumerable: true,
 		writable: false,
 		configurable: false
@@ -18734,12 +18734,12 @@ function registerGlobal(type, instance, diag, allowOverride = false) {
 		return false;
 	}
 	if (api.version !== "1.10.0") {
-		const err = /* @__PURE__ */ new Error(`@opentelemetry/api: Registration of version v${api.version} for ${type} does not match previously registered API v${VERSION$7}`);
+		const err = /* @__PURE__ */ new Error(`@opentelemetry/api: Registration of version v${api.version} for ${type} does not match previously registered API v${VERSION$11}`);
 		diag.error(err.stack || err.message);
 		return false;
 	}
 	api[type] = instance;
-	diag.debug(`@opentelemetry/api: Registered a global for ${type} v${VERSION$7}.`);
+	diag.debug(`@opentelemetry/api: Registered a global for ${type} v${VERSION$11}.`);
 	return true;
 }
 function getGlobal(type) {
@@ -18752,7 +18752,7 @@ function getGlobal(type) {
 	return api[type];
 }
 function unregisterGlobal(type, diag) {
-	diag.debug(`@opentelemetry/api: Unregistering a global for ${type} v${VERSION$7}.`);
+	diag.debug(`@opentelemetry/api: Unregistering a global for ${type} v${VERSION$11}.`);
 	const api = _global[GLOBAL_OPENTELEMETRY_API_KEY];
 	if (api) delete api[type];
 }
@@ -18760,7 +18760,7 @@ var major, GLOBAL_OPENTELEMETRY_API_KEY, _global, _compatibleGlobalApi;
 var init_global_utils = __esmMin((() => {
 	init_version();
 	init_semver();
-	major = VERSION$7.split(".")[0];
+	major = VERSION$11.split(".")[0];
 	GLOBAL_OPENTELEMETRY_API_KEY = Symbol.for(`opentelemetry.js.api.${major}`);
 	_global = typeof globalThis === "object" ? globalThis : typeof self === "object" ? self : typeof window === "object" ? window : typeof global === "object" ? global : {};
 	;
@@ -25218,10 +25218,10 @@ var init_poller$1 = __esmMin((() => {
 }));
 
 // node_modules/@anthropic-ai/sdk/internal/utils/base64.mjs
-var fromBase64$3;
+var fromBase64$4;
 var init_base64 = __esmMin((() => {
 	init_error$1();
-	fromBase64$3 = (str) => {
+	fromBase64$4 = (str) => {
 		if (typeof globalThis.Buffer !== "undefined") {
 			const buf = globalThis.Buffer.from(str, "base64");
 			return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -29020,7 +29020,7 @@ function sessionsTokenFromSecret(secret) {
 	try {
 		const normalized = secret.replace(/-/g, "+").replace(/_/g, "/");
 		const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
-		parsed = JSON.parse(decodeUTF8(fromBase64$3(padded)));
+		parsed = JSON.parse(decodeUTF8(fromBase64$4(padded)));
 	} catch {
 		return null;
 	}
@@ -50202,7 +50202,7 @@ var init_client$3 = __esmMin((() => {
 			* @internal
 			*/
 			_instrumentationScope() {
-				return { version: VERSION$8 };
+				return { version: VERSION$12 };
 			}
 			/**
 			* API Client for interfacing with the Anthropic API.
@@ -50518,7 +50518,7 @@ var init_client$3 = __esmMin((() => {
 				return stringifyQuery(query);
 			}
 			getUserAgent() {
-				return `Anthropic/JS ${VERSION$8}`;
+				return `Anthropic/JS ${VERSION$12}`;
 			}
 			makeStatusError(status, error, message, headers) {
 				const errorCode = (error ?? {}).error?.details?.error_code;
@@ -53012,7 +53012,7 @@ var AnthropicClient = class {
 };
 
 // node_modules/@anthropic-ai/bedrock-sdk/version.mjs
-const VERSION$6 = "1.1.3";
+const VERSION$10 = "1.1.3";
 
 // node_modules/@aws-crypto/sha256-js/node_modules/tslib/tslib.es6.js
 var tslib_es6_exports$1 = /* @__PURE__ */ __exportAll({
@@ -53823,11 +53823,11 @@ var init_buffer_from = __esmMin((() => {
 }));
 
 // node_modules/@smithy/core/dist-es/submodules/serde/util-base64/fromBase64.js
-var BASE64_REGEX, fromBase64$2;
+var BASE64_REGEX, fromBase64$3;
 var init_fromBase64 = __esmMin((() => {
 	init_buffer_from();
 	BASE64_REGEX = /^[A-Za-z0-9+/]*={0,2}$/;
-	fromBase64$2 = (input) => {
+	fromBase64$3 = (input) => {
 		if (input.length * 3 % 4 !== 0) throw new TypeError(`Incorrect padding on base64 string.`);
 		if (!BASE64_REGEX.exec(input)) throw new TypeError(`Invalid base64 string.`);
 		const buffer = fromString(input, "base64");
@@ -59358,7 +59358,7 @@ var serde_exports = /* @__PURE__ */ __exportAll({
 	expectString: () => expectString,
 	expectUnion: () => expectUnion,
 	fromArrayBuffer: () => fromArrayBuffer,
-	fromBase64: () => fromBase64$2,
+	fromBase64: () => fromBase64$3,
 	fromHex: () => fromHex,
 	fromString: () => fromString,
 	fromUtf8: () => fromUtf8$2,
@@ -59442,7 +59442,7 @@ var init_serde = __esmMin((() => {
 	init_stream_collector();
 	init_transport();
 	/* @__PURE__ */ init_writeKey$1();
-	Uint8ArrayBlobAdapter = class extends bindUint8ArrayBlobAdapter(toUtf8$2, fromUtf8$2, toBase64$3, fromBase64$2) {};
+	Uint8ArrayBlobAdapter = class extends bindUint8ArrayBlobAdapter(toUtf8$2, fromUtf8$2, toBase64$3, fromBase64$3) {};
 	_getRandomValues = getRandomValues;
 	v4 = bindV4(_getRandomValues);
 	generateIdempotencyToken = v4;
@@ -60221,12 +60221,12 @@ var init_Sha256Node = __esmMin((() => {
 }));
 
 // node_modules/@smithy/core/dist-es/submodules/checksum/sha256/Sha256WebCrypto.js
-var digest, sign, importKey, subtle, MAX_PENDING_BYTES, Sha256WebCrypto;
+var digest, sign, importKey, subtle$1, MAX_PENDING_BYTES, Sha256WebCrypto;
 var init_Sha256WebCrypto = __esmMin((() => {
 	init_serde();
 	init_Sha256Js();
 	({digest, sign, importKey} = globalThis?.crypto?.subtle ?? {});
-	subtle = typeof digest === "function" && typeof sign === "function" && typeof importKey === "function" ? globalThis.crypto.subtle : void 0;
+	subtle$1 = typeof digest === "function" && typeof sign === "function" && typeof importKey === "function" ? globalThis.crypto.subtle : void 0;
 	MAX_PENDING_BYTES = 8388608;
 	Sha256WebCrypto = class {
 		digestLength = 32;
@@ -60252,17 +60252,17 @@ var init_Sha256WebCrypto = __esmMin((() => {
 			if (this.fallback) return this.fallback.digest();
 			if (this.secret && this.finished) throw new Error("Attempted to digest an already finished HMAC.");
 			const data = concatBytes(this.pending);
-			if (subtle) {
+			if (subtle$1) {
 				if (this.secret) {
 					this.finished = true;
-					const key = await subtle.importKey("raw", this.secret, {
+					const key = await subtle$1.importKey("raw", this.secret, {
 						name: "HMAC",
 						hash: "SHA-256"
 					}, false, ["sign"]);
-					const sig = await subtle.sign("HMAC", key, data);
+					const sig = await subtle$1.sign("HMAC", key, data);
 					return new Uint8Array(sig);
 				}
-				const hash = await subtle.digest("SHA-256", data);
+				const hash = await subtle$1.digest("SHA-256", data);
 				return new Uint8Array(hash);
 			}
 			const sha256 = new Sha256Js(this.secret);
@@ -61827,7 +61827,7 @@ var init_FromStringShapeDeserializer = __esmMin((() => {
 			}
 			switch (schema) {
 				case 21:
-				case 42: return (this.serdeContext?.base64Decoder ?? fromBase64$2)(data);
+				case 42: return (this.serdeContext?.base64Decoder ?? fromBase64$3)(data);
 				case 4:
 				case 5:
 				case 6:
@@ -61846,7 +61846,7 @@ var init_FromStringShapeDeserializer = __esmMin((() => {
 					const media = flags >> 8 & 3;
 					if (!media) return data;
 					let intermediateValue = data;
-					if ((location & 6) === 6) intermediateValue = (this.serdeContext?.utf8Encoder ?? toUtf8$2)((this.serdeContext?.base64Decoder ?? fromBase64$2)(intermediateValue));
+					if ((location & 6) === 6) intermediateValue = (this.serdeContext?.utf8Encoder ?? toUtf8$2)((this.serdeContext?.base64Decoder ?? fromBase64$3)(intermediateValue));
 					return media === 2 ? LazyJsonString.from(intermediateValue) : intermediateValue;
 				}
 				case 1: return Number(data);
@@ -62522,7 +62522,7 @@ var init_JsonShapeDeserializer2 = __esmMin((() => {
 					return map;
 				}
 			}
-			if (ns.isBlobSchema() && typeof value === "string") return fromBase64$2(value);
+			if (ns.isBlobSchema() && typeof value === "string") return fromBase64$3(value);
 			const mediaType = ns.getMergedTraits().mediaType;
 			if (ns.isStringSchema() && typeof value === "string" && mediaType) {
 				if (mediaType === "application/json" || mediaType.endsWith("+json")) return LazyJsonString.from(value);
@@ -63360,7 +63360,7 @@ var init_JsonShapeDeserializer = __esmMin((() => {
 					return out;
 				}
 			}
-			if (ns.isBlobSchema() && typeof value === "string") return fromBase64$2(value);
+			if (ns.isBlobSchema() && typeof value === "string") return fromBase64$3(value);
 			const mediaType = ns.getMergedTraits().mediaType;
 			if (ns.isStringSchema() && typeof value === "string" && mediaType) {
 				if (mediaType === "application/json" || mediaType.endsWith("+json")) return LazyJsonString.from(value);
@@ -65404,20 +65404,20 @@ function createPaginator(ClientCtor, CommandCtor, inputTokenName, outputTokenNam
 			else throw new Error(`Invalid client, expected instance of ${ClientCtor.name}`);
 			yield page;
 			const prevToken = token;
-			token = get(page, outputTokenName);
+			token = get$1(page, outputTokenName);
 			hasNext = !!(token && (!config.stopOnSameToken || token !== prevToken));
 		}
 		return void 0;
 	};
 }
-var makePagedClientRequest, get;
+var makePagedClientRequest, get$1;
 var init_createPaginator = __esmMin((() => {
 	makePagedClientRequest = async (CommandCtor, client, input, withCommand = (_) => _, ...args) => {
 		let command = new CommandCtor(input);
 		command = withCommand(command) ?? command;
 		return await client.send(command, ...args);
 	};
-	get = (fromObject, path) => {
+	get$1 = (fromObject, path) => {
 		let cursor = fromObject;
 		const pathComponents = path.split(".");
 		for (const step of pathComponents) {
@@ -71534,7 +71534,7 @@ function writeValue(ns, value, container, serdeContext) {
 	}
 	if (typeof value === "string") {
 		if (ns.isBlobSchema()) {
-			writeBytes((serdeContext?.base64Decoder ?? fromBase64$2)(value));
+			writeBytes((serdeContext?.base64Decoder ?? fromBase64$3)(value));
 			return;
 		}
 		writeString(value);
@@ -73765,7 +73765,7 @@ var init_XmlShapeSerializer = __esmMin((() => {
 		write(schema, value) {
 			const ns = NormalizedSchema.of(schema);
 			if (ns.isStringSchema() && typeof value === "string") this.stringBuffer = value;
-			else if (ns.isBlobSchema()) this.byteBuffer = "byteLength" in value ? value : (this.serdeContext?.base64Decoder ?? fromBase64$2)(value);
+			else if (ns.isBlobSchema()) this.byteBuffer = "byteLength" in value ? value : (this.serdeContext?.base64Decoder ?? fromBase64$3)(value);
 			else {
 				this.buffer = this.writeStruct(ns, value, void 0);
 				const traits = ns.getMergedTraits();
@@ -74742,7 +74742,7 @@ var init_runtimeConfig_shared$4 = __esmMin((() => {
 	getRuntimeConfig$9 = (config) => {
 		return {
 			apiVersion: "2014-06-30",
-			base64Decoder: config?.base64Decoder ?? fromBase64$2,
+			base64Decoder: config?.base64Decoder ?? fromBase64$3,
 			base64Encoder: config?.base64Encoder ?? toBase64$3,
 			disableHostPrefix: config?.disableHostPrefix ?? false,
 			endpointProvider: config?.endpointProvider ?? defaultEndpointResolver$4,
@@ -77285,7 +77285,7 @@ var init_runtimeConfig_shared$3 = __esmMin((() => {
 	getRuntimeConfig$7 = (config) => {
 		return {
 			apiVersion: "2011-06-15",
-			base64Decoder: config?.base64Decoder ?? fromBase64$2,
+			base64Decoder: config?.base64Decoder ?? fromBase64$3,
 			base64Encoder: config?.base64Encoder ?? toBase64$3,
 			disableHostPrefix: config?.disableHostPrefix ?? false,
 			endpointProvider: config?.endpointProvider ?? defaultEndpointResolver$3,
@@ -78405,7 +78405,7 @@ var init_runtimeConfig_shared$2 = __esmMin((() => {
 	getRuntimeConfig$5 = (config) => {
 		return {
 			apiVersion: "2023-01-01",
-			base64Decoder: config?.base64Decoder ?? fromBase64$2,
+			base64Decoder: config?.base64Decoder ?? fromBase64$3,
 			base64Encoder: config?.base64Encoder ?? toBase64$3,
 			disableHostPrefix: config?.disableHostPrefix ?? false,
 			endpointProvider: config?.endpointProvider ?? defaultEndpointResolver$2,
@@ -79764,7 +79764,7 @@ var init_runtimeConfig_shared$1 = __esmMin((() => {
 	getRuntimeConfig$3 = (config) => {
 		return {
 			apiVersion: "2019-06-10",
-			base64Decoder: config?.base64Decoder ?? fromBase64$2,
+			base64Decoder: config?.base64Decoder ?? fromBase64$3,
 			base64Encoder: config?.base64Encoder ?? toBase64$3,
 			disableHostPrefix: config?.disableHostPrefix ?? false,
 			endpointProvider: config?.endpointProvider ?? defaultEndpointResolver$1,
@@ -80646,7 +80646,7 @@ var init_runtimeConfig_shared = __esmMin((() => {
 	getRuntimeConfig$1 = (config) => {
 		return {
 			apiVersion: "2019-06-10",
-			base64Decoder: config?.base64Decoder ?? fromBase64$2,
+			base64Decoder: config?.base64Decoder ?? fromBase64$3,
 			base64Encoder: config?.base64Encoder ?? toBase64$3,
 			disableHostPrefix: config?.disableHostPrefix ?? false,
 			endpointProvider: config?.endpointProvider ?? defaultEndpointResolver,
@@ -90993,7 +90993,7 @@ var AnthropicBedrockMantle = class extends BaseAnthropic {
 	_instrumentationScope() {
 		return {
 			platform: "bedrock",
-			version: VERSION$6
+			version: VERSION$10
 		};
 	}
 	/**
@@ -91083,7 +91083,7 @@ var AnthropicBedrockMantle = class extends BaseAnthropic {
 		return false;
 	}
 	getUserAgent() {
-		return `AnthropicBedrockMantle/JS ${VERSION$8}`;
+		return `AnthropicBedrockMantle/JS ${VERSION$12}`;
 	}
 	backendMiddleware() {
 		return [async (request, next, ctx) => next(await __classPrivateFieldGet(this, _AnthropicBedrockMantle_instances, "m", _AnthropicBedrockMantle_signRequest).call(this, __classPrivateFieldGet(this, _AnthropicBedrockMantle_instances, "m", _AnthropicBedrockMantle_moveUserProfileIDToBody).call(this, request, ctx.options)))];
@@ -102610,6 +102610,8 @@ function crossFieldIssues(p) {
 		if (!s || s.type === "skip") continue;
 		for (const r of [...s.reviewers, ..."fallback" in s && s.fallback ? [s.fallback] : []]) if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
 		else if (s.type === "handoff" && p.reviewers[r]?.adapter === "human") issues.push(`strategies.${l}: reviewer "${r}" is a human reviewer`);
+		const first = s.type === "handoff" ? p.reviewers[s.reviewers[0] ?? ""] : void 0;
+		if (first && first.adapter !== "coderabbit" && first.adapter !== "human") issues.push(`strategies.${l}: the first reviewer of a handoff must be a coderabbit reviewer`);
 	}
 	for (const [l, s] of Object.entries(p.strategies)) {
 		if (!s || !("sample" in s) || !s.sample) continue;
@@ -103392,7 +103394,9 @@ function evaluateGate(input) {
 			reasons.push("waiting for required reviewers");
 		} else {
 			const live = required.filter((s) => s.state !== "skipped");
-			const dead = strategy.type === "review" ? live.filter(isDead$1) : live.slice(-1).filter(isDead$1);
+			const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead);
+			const last = strategy.type === "review" ? live : live.slice(-1);
+			const dead = satisfied ? [] : last.filter(isDead$1);
 			if (dead.length > 0) {
 				const names = dead.map((d) => d.reviewer).join(", ");
 				if (!fb) {
@@ -106048,7 +106052,7 @@ var request = withDefaults$1(endpoint, defaults_default);
 /* v8 ignore else -- @preserve */
 
 // node_modules/@octokit/graphql/dist-bundle/index.js
-var VERSION$5 = "0.0.0-development";
+var VERSION$9 = "0.0.0-development";
 function _buildMessageForResponseErrors(data) {
 	return `Request failed due to following response errors:
 ` + data.errors.map((e) => ` - ${e.message}`).join("\n");
@@ -106126,7 +106130,7 @@ function withDefaults(request2, newDefaults) {
 	});
 }
 var graphql2 = withDefaults(request, {
-	headers: { "user-agent": `octokit-graphql.js/${VERSION$5} ${getUserAgent()}` },
+	headers: { "user-agent": `octokit-graphql.js/${VERSION$9} ${getUserAgent()}` },
 	method: "POST",
 	url: "/graphql"
 });
@@ -106143,7 +106147,7 @@ var b64url = "(?:[a-zA-Z0-9_-]+)";
 var sep = "\\.";
 var jwtRE = new RegExp(`^${b64url}${sep}${b64url}${sep}${b64url}$`);
 var isJWT = jwtRE.test.bind(jwtRE);
-async function auth(token) {
+async function auth$4(token) {
 	const isApp = isJWT(token);
 	const isInstallation = token.startsWith("v1.") || token.startsWith("ghs_");
 	const isUserToServer = token.startsWith("ghu_");
@@ -106157,7 +106161,7 @@ function withAuthorizationPrefix(token) {
 	if (token.split(/\./).length === 3) return `bearer ${token}`;
 	return `token ${token}`;
 }
-async function hook(token, request, route, parameters) {
+async function hook$4(token, request, route, parameters) {
 	const endpoint = request.endpoint.merge(route, parameters);
 	endpoint.headers.authorization = withAuthorizationPrefix(token);
 	return request(endpoint);
@@ -106166,11 +106170,11 @@ var createTokenAuth = function createTokenAuth2(token) {
 	if (!token) throw new Error("[@octokit/auth-token] No token passed to createTokenAuth");
 	if (typeof token !== "string") throw new Error("[@octokit/auth-token] Token passed to createTokenAuth is not a string");
 	token = token.replace(/^(token|bearer) +/i, "");
-	return Object.assign(auth.bind(null, token), { hook: hook.bind(null, token) });
+	return Object.assign(auth$4.bind(null, token), { hook: hook$4.bind(null, token) });
 };
 
 // node_modules/@octokit/core/dist-src/version.js
-const VERSION$4 = "7.0.8";
+const VERSION$8 = "7.0.8";
 
 // node_modules/@octokit/core/dist-src/index.js
 const noop = () => {};
@@ -106183,9 +106187,9 @@ function createLogger(logger = {}) {
 	if (typeof logger.error !== "function") logger.error = consoleError;
 	return logger;
 }
-const userAgentTrail = `octokit-core.js/${VERSION$4} ${getUserAgent()}`;
+const userAgentTrail = `octokit-core.js/${VERSION$8} ${getUserAgent()}`;
 var Octokit$1 = class {
-	static VERSION = VERSION$4;
+	static VERSION = VERSION$8;
 	static defaults(defaults) {
 		const OctokitWithDefaults = class extends this {
 			constructor(...args) {
@@ -106261,7 +106265,7 @@ var Octokit$1 = class {
 };
 
 // node_modules/@octokit/plugin-request-log/dist-src/version.js
-const VERSION$3 = "6.0.0";
+const VERSION$7 = "6.0.0";
 
 // node_modules/@octokit/plugin-request-log/dist-src/index.js
 function requestLog(octokit) {
@@ -106281,10 +106285,10 @@ function requestLog(octokit) {
 		});
 	});
 }
-requestLog.VERSION = VERSION$3;
+requestLog.VERSION = VERSION$7;
 
 // node_modules/@octokit/plugin-paginate-rest/dist-bundle/index.js
-var VERSION$2 = "0.0.0-development";
+var VERSION$6 = "0.0.0-development";
 function normalizePaginatedListResponse(response) {
 	if (!response.data) return {
 		...response,
@@ -106366,10 +106370,10 @@ var composePaginateRest = Object.assign(paginate, { iterator });
 function paginateRest(octokit) {
 	return { paginate: Object.assign(paginate.bind(null, octokit), { iterator: iterator.bind(null, octokit) }) };
 }
-paginateRest.VERSION = VERSION$2;
+paginateRest.VERSION = VERSION$6;
 
 // node_modules/@octokit/plugin-rest-endpoint-methods/dist-src/version.js
-const VERSION$1 = "17.0.0";
+const VERSION$5 = "17.0.0";
 
 // node_modules/@octokit/plugin-rest-endpoint-methods/dist-src/generated/endpoints.js
 var endpoints_default = {
@@ -107761,7 +107765,7 @@ function decorate(octokit, scope, methodName, defaults, decorations) {
 function restEndpointMethods(octokit) {
 	return { rest: endpointsToMethods(octokit) };
 }
-restEndpointMethods.VERSION = VERSION$1;
+restEndpointMethods.VERSION = VERSION$5;
 function legacyRestEndpointMethods(octokit) {
 	const api = endpointsToMethods(octokit);
 	return {
@@ -107769,13 +107773,13 @@ function legacyRestEndpointMethods(octokit) {
 		rest: api
 	};
 }
-legacyRestEndpointMethods.VERSION = VERSION$1;
+legacyRestEndpointMethods.VERSION = VERSION$5;
 
 // node_modules/@octokit/rest/dist-src/version.js
-const VERSION = "22.0.1";
+const VERSION$4 = "22.0.1";
 
 // node_modules/@octokit/rest/dist-src/index.js
-const Octokit = Octokit$1.plugin(requestLog, legacyRestEndpointMethods, paginateRest).defaults({ userAgent: `octokit-rest.js/${VERSION}` });
+const Octokit = Octokit$1.plugin(requestLog, legacyRestEndpointMethods, paginateRest).defaults({ userAgent: `octokit-rest.js/${VERSION$4}` });
 
 // src/github/octokit.ts
 /** GitHub caps the files endpoint at 3000 files. */
@@ -107799,12 +107803,38 @@ function restLogin(actor) {
 	return type === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
 }
 var OctokitPort = class {
+	app;
 	octokit;
-	constructor(token, baseUrl) {
+	usage = { requests: 0 };
+	/**
+	* `app`: set when the token belongs to the user's own App. Only that App's check runs are
+	* then read: GitHub lets no App update another's, and a decision another App recorded is
+	* not this one's.
+	*/
+	constructor(token, baseUrl, app) {
+		this.app = app;
 		this.octokit = new Octokit({
 			auth: token,
 			...baseUrl ? { baseUrl } : {}
 		});
+		this.octokit.hook.before("request", () => {
+			this.usage.requests++;
+		});
+		this.octokit.hook.after("request", (response) => this.recordBudget(response.headers));
+		this.octokit.hook.error("request", (error) => {
+			this.recordBudget(error.response?.headers);
+			throw error;
+		});
+	}
+	recordBudget(headers) {
+		const h = headers ?? {};
+		if (h["x-ratelimit-resource"] !== "core") return;
+		const remaining = Number(h["x-ratelimit-remaining"]);
+		const limit = Number(h["x-ratelimit-limit"]);
+		if (Number.isFinite(remaining) && Number.isFinite(limit)) this.usage.rest = {
+			remaining,
+			limit
+		};
 	}
 	async getPull(r, number) {
 		const { data } = await this.octokit.pulls.get({
@@ -108169,6 +108199,7 @@ var OctokitPort = class {
 			...r,
 			ref: headSha,
 			check_name: name,
+			...this.app ? { app_id: this.app.id } : {},
 			filter: "latest",
 			per_page: 10
 		});
@@ -108538,6 +108569,1101 @@ async function runClaudeAuthCheck(env, deps = defaultDeps) {
 	}
 }
 
+// node_modules/@octokit/oauth-methods/dist-bundle/index.js
+function requestToOAuthBaseUrl(request) {
+	const endpointDefaults = request.endpoint.DEFAULTS;
+	if (/^https:\/\/(api\.)?github\.com$/.test(endpointDefaults.baseUrl)) return "https://github.com";
+	if (/^https:\/\/api\..*\.ghe\.com$/.test(endpointDefaults.baseUrl)) return endpointDefaults.baseUrl.replace("api.", "");
+	return endpointDefaults.baseUrl.replace("/api/v3", "");
+}
+async function oauthRequest(request, route, parameters) {
+	const withOAuthParameters = {
+		baseUrl: requestToOAuthBaseUrl(request),
+		headers: { accept: "application/json" },
+		...parameters
+	};
+	const response = await request(route, withOAuthParameters);
+	if ("error" in response.data) {
+		const error = new RequestError(`${response.data.error_description} (${response.data.error}, ${response.data.error_uri})`, 400, { request: request.endpoint.merge(route, withOAuthParameters) });
+		error.response = response;
+		throw error;
+	}
+	return response;
+}
+async function exchangeWebFlowCode(options) {
+	const response = await oauthRequest(options.request || request, "POST /login/oauth/access_token", {
+		client_id: options.clientId,
+		client_secret: options.clientSecret,
+		code: options.code,
+		redirect_uri: options.redirectUrl
+	});
+	const authentication = {
+		clientType: options.clientType,
+		clientId: options.clientId,
+		clientSecret: options.clientSecret,
+		token: response.data.access_token,
+		scopes: response.data.scope.split(/\s+/).filter(Boolean)
+	};
+	if (options.clientType === "github-app") {
+		if ("refresh_token" in response.data) {
+			const apiTimeInMs = new Date(response.headers.date).getTime();
+			authentication.refreshToken = response.data.refresh_token, authentication.expiresAt = toTimestamp(apiTimeInMs, response.data.expires_in), authentication.refreshTokenExpiresAt = toTimestamp(apiTimeInMs, response.data.refresh_token_expires_in);
+		}
+		delete authentication.scopes;
+	}
+	return {
+		...response,
+		authentication
+	};
+}
+function toTimestamp(apiTimeInMs, expirationInSeconds) {
+	return new Date(apiTimeInMs + expirationInSeconds * 1e3).toISOString();
+}
+async function createDeviceCode(options) {
+	const request$5 = options.request || request;
+	const parameters = { client_id: options.clientId };
+	if ("scopes" in options && Array.isArray(options.scopes)) parameters.scope = options.scopes.join(" ");
+	return oauthRequest(request$5, "POST /login/device/code", parameters);
+}
+async function exchangeDeviceCode(options) {
+	const response = await oauthRequest(options.request || request, "POST /login/oauth/access_token", {
+		client_id: options.clientId,
+		device_code: options.code,
+		grant_type: "urn:ietf:params:oauth:grant-type:device_code"
+	});
+	const authentication = {
+		clientType: options.clientType,
+		clientId: options.clientId,
+		token: response.data.access_token,
+		scopes: response.data.scope.split(/\s+/).filter(Boolean)
+	};
+	if ("clientSecret" in options) authentication.clientSecret = options.clientSecret;
+	if (options.clientType === "github-app") {
+		if ("refresh_token" in response.data) {
+			const apiTimeInMs = new Date(response.headers.date).getTime();
+			authentication.refreshToken = response.data.refresh_token, authentication.expiresAt = toTimestamp2(apiTimeInMs, response.data.expires_in), authentication.refreshTokenExpiresAt = toTimestamp2(apiTimeInMs, response.data.refresh_token_expires_in);
+		}
+		delete authentication.scopes;
+	}
+	return {
+		...response,
+		authentication
+	};
+}
+function toTimestamp2(apiTimeInMs, expirationInSeconds) {
+	return new Date(apiTimeInMs + expirationInSeconds * 1e3).toISOString();
+}
+async function checkToken(options) {
+	const response = await (options.request || request)("POST /applications/{client_id}/token", {
+		headers: { authorization: `basic ${btoa(`${options.clientId}:${options.clientSecret}`)}` },
+		client_id: options.clientId,
+		access_token: options.token
+	});
+	const authentication = {
+		clientType: options.clientType,
+		clientId: options.clientId,
+		clientSecret: options.clientSecret,
+		token: options.token,
+		scopes: response.data.scopes
+	};
+	if (response.data.expires_at) authentication.expiresAt = response.data.expires_at;
+	if (options.clientType === "github-app") delete authentication.scopes;
+	return {
+		...response,
+		authentication
+	};
+}
+async function refreshToken(options) {
+	const response = await oauthRequest(options.request || request, "POST /login/oauth/access_token", {
+		client_id: options.clientId,
+		client_secret: options.clientSecret,
+		grant_type: "refresh_token",
+		refresh_token: options.refreshToken
+	});
+	const apiTimeInMs = new Date(response.headers.date).getTime();
+	const authentication = {
+		clientType: "github-app",
+		clientId: options.clientId,
+		clientSecret: options.clientSecret,
+		token: response.data.access_token,
+		refreshToken: response.data.refresh_token,
+		expiresAt: toTimestamp3(apiTimeInMs, response.data.expires_in),
+		refreshTokenExpiresAt: toTimestamp3(apiTimeInMs, response.data.refresh_token_expires_in)
+	};
+	return {
+		...response,
+		authentication
+	};
+}
+function toTimestamp3(apiTimeInMs, expirationInSeconds) {
+	return new Date(apiTimeInMs + expirationInSeconds * 1e3).toISOString();
+}
+async function resetToken(options) {
+	const response = await (options.request || request)("PATCH /applications/{client_id}/token", {
+		headers: { authorization: `basic ${btoa(`${options.clientId}:${options.clientSecret}`)}` },
+		client_id: options.clientId,
+		access_token: options.token
+	});
+	const authentication = {
+		clientType: options.clientType,
+		clientId: options.clientId,
+		clientSecret: options.clientSecret,
+		token: response.data.token,
+		scopes: response.data.scopes
+	};
+	if (response.data.expires_at) authentication.expiresAt = response.data.expires_at;
+	if (options.clientType === "github-app") delete authentication.scopes;
+	return {
+		...response,
+		authentication
+	};
+}
+async function deleteToken(options) {
+	return (options.request || request)("DELETE /applications/{client_id}/token", {
+		headers: { authorization: `basic ${btoa(`${options.clientId}:${options.clientSecret}`)}` },
+		client_id: options.clientId,
+		access_token: options.token
+	});
+}
+async function deleteAuthorization(options) {
+	return (options.request || request)("DELETE /applications/{client_id}/grant", {
+		headers: { authorization: `basic ${btoa(`${options.clientId}:${options.clientSecret}`)}` },
+		client_id: options.clientId,
+		access_token: options.token
+	});
+}
+/* v8 ignore next: we always pass a custom request in tests -- @preserve */
+
+// node_modules/@octokit/auth-oauth-device/dist-bundle/index.js
+async function getOAuthAccessToken(state, options) {
+	const cachedAuthentication = getCachedAuthentication(state, options.auth);
+	if (cachedAuthentication) return cachedAuthentication;
+	const { data: verification } = await createDeviceCode({
+		clientType: state.clientType,
+		clientId: state.clientId,
+		request: options.request || state.request,
+		scopes: options.auth.scopes || state.scopes
+	});
+	await state.onVerification(verification);
+	const authentication = await waitForAccessToken(options.request || state.request, state.clientId, state.clientType, verification);
+	state.authentication = authentication;
+	return authentication;
+}
+function getCachedAuthentication(state, auth2) {
+	if (auth2.refresh === true) return false;
+	if (!state.authentication) return false;
+	if (state.clientType === "github-app") return state.authentication;
+	const authentication = state.authentication;
+	return ("scopes" in auth2 && auth2.scopes || state.scopes).join(" ") === authentication.scopes.join(" ") ? authentication : false;
+}
+async function wait(seconds) {
+	await new Promise((resolve) => setTimeout(resolve, seconds * 1e3));
+}
+async function waitForAccessToken(request, clientId, clientType, verification) {
+	try {
+		const options = {
+			clientId,
+			request,
+			code: verification.device_code
+		};
+		const { authentication } = clientType === "oauth-app" ? await exchangeDeviceCode({
+			...options,
+			clientType: "oauth-app"
+		}) : await exchangeDeviceCode({
+			...options,
+			clientType: "github-app"
+		});
+		return {
+			type: "token",
+			tokenType: "oauth",
+			...authentication
+		};
+	} catch (error) {
+		if (!error.response) throw error;
+		const errorType = error.response.data.error;
+		if (errorType === "authorization_pending") {
+			await wait(verification.interval);
+			return waitForAccessToken(request, clientId, clientType, verification);
+		}
+		if (errorType === "slow_down") {
+			await wait(verification.interval + 7);
+			return waitForAccessToken(request, clientId, clientType, verification);
+		}
+		throw error;
+	}
+}
+async function auth$3(state, authOptions) {
+	return getOAuthAccessToken(state, { auth: authOptions });
+}
+async function hook$3(state, request, route, parameters) {
+	let endpoint = request.endpoint.merge(route, parameters);
+	if (/\/login\/(oauth\/access_token|device\/code)$/.test(endpoint.url)) return request(endpoint);
+	const { token } = await getOAuthAccessToken(state, {
+		request,
+		auth: { type: "oauth" }
+	});
+	endpoint.headers.authorization = `token ${token}`;
+	return request(endpoint);
+}
+var VERSION$3 = "0.0.0-development";
+function createOAuthDeviceAuth(options) {
+	const requestWithDefaults = options.request || request.defaults({ headers: { "user-agent": `octokit-auth-oauth-device.js/${VERSION$3} ${getUserAgent()}` } });
+	const { request: request$3 = requestWithDefaults, ...otherOptions } = options;
+	const state = options.clientType === "github-app" ? {
+		...otherOptions,
+		clientType: "github-app",
+		request: request$3
+	} : {
+		...otherOptions,
+		clientType: "oauth-app",
+		request: request$3,
+		scopes: options.scopes || []
+	};
+	if (!options.clientId) throw new Error("[@octokit/auth-oauth-device] \"clientId\" option must be set (https://github.com/octokit/auth-oauth-device.js#usage)");
+	if (!options.onVerification) throw new Error("[@octokit/auth-oauth-device] \"onVerification\" option must be a function (https://github.com/octokit/auth-oauth-device.js#usage)");
+	return Object.assign(auth$3.bind(null, state), { hook: hook$3.bind(null, state) });
+}
+/* v8 ignore next 2 -- @preserve */
+
+// node_modules/@octokit/auth-oauth-user/dist-bundle/index.js
+var VERSION$2 = "0.0.0-development";
+async function getAuthentication(state) {
+	if ("code" in state.strategyOptions) {
+		const { authentication } = await exchangeWebFlowCode({
+			clientId: state.clientId,
+			clientSecret: state.clientSecret,
+			clientType: state.clientType,
+			onTokenCreated: state.onTokenCreated,
+			...state.strategyOptions,
+			request: state.request
+		});
+		return {
+			type: "token",
+			tokenType: "oauth",
+			...authentication
+		};
+	}
+	if ("onVerification" in state.strategyOptions) {
+		const authentication = await createOAuthDeviceAuth({
+			clientType: state.clientType,
+			clientId: state.clientId,
+			onTokenCreated: state.onTokenCreated,
+			...state.strategyOptions,
+			request: state.request
+		})({ type: "oauth" });
+		return {
+			clientSecret: state.clientSecret,
+			...authentication
+		};
+	}
+	if ("token" in state.strategyOptions) return {
+		type: "token",
+		tokenType: "oauth",
+		clientId: state.clientId,
+		clientSecret: state.clientSecret,
+		clientType: state.clientType,
+		onTokenCreated: state.onTokenCreated,
+		...state.strategyOptions
+	};
+	throw new Error("[@octokit/auth-oauth-user] Invalid strategy options");
+}
+async function auth$2(state, options = {}) {
+	if (!state.authentication) state.authentication = state.clientType === "oauth-app" ? await getAuthentication(state) : await getAuthentication(state);
+	if (state.authentication.invalid) throw new Error("[@octokit/auth-oauth-user] Token is invalid");
+	const currentAuthentication = state.authentication;
+	if ("expiresAt" in currentAuthentication) {
+		if (options.type === "refresh" || new Date(currentAuthentication.expiresAt) < /* @__PURE__ */ new Date()) {
+			const { authentication } = await refreshToken({
+				clientType: "github-app",
+				clientId: state.clientId,
+				clientSecret: state.clientSecret,
+				refreshToken: currentAuthentication.refreshToken,
+				request: state.request
+			});
+			state.authentication = {
+				tokenType: "oauth",
+				type: "token",
+				...authentication
+			};
+		}
+	}
+	if (options.type === "refresh") {
+		if (state.clientType === "oauth-app") throw new Error("[@octokit/auth-oauth-user] OAuth Apps do not support expiring tokens");
+		if (!currentAuthentication.hasOwnProperty("expiresAt")) throw new Error("[@octokit/auth-oauth-user] Refresh token missing");
+		await state.onTokenCreated?.(state.authentication, { type: options.type });
+	}
+	if (options.type === "check" || options.type === "reset") {
+		const method = options.type === "check" ? checkToken : resetToken;
+		try {
+			const { authentication } = await method({
+				clientType: state.clientType,
+				clientId: state.clientId,
+				clientSecret: state.clientSecret,
+				token: state.authentication.token,
+				request: state.request
+			});
+			state.authentication = {
+				tokenType: "oauth",
+				type: "token",
+				...authentication
+			};
+			if (options.type === "reset") await state.onTokenCreated?.(state.authentication, { type: options.type });
+			return state.authentication;
+		} catch (error) {
+			if (error.status === 404) {
+				error.message = "[@octokit/auth-oauth-user] Token is invalid";
+				state.authentication.invalid = true;
+			}
+			throw error;
+		}
+	}
+	if (options.type === "delete" || options.type === "deleteAuthorization") {
+		const method = options.type === "delete" ? deleteToken : deleteAuthorization;
+		try {
+			await method({
+				clientType: state.clientType,
+				clientId: state.clientId,
+				clientSecret: state.clientSecret,
+				token: state.authentication.token,
+				request: state.request
+			});
+		} catch (error) {
+			if (error.status !== 404) throw error;
+		}
+		state.authentication.invalid = true;
+		return state.authentication;
+	}
+	return state.authentication;
+}
+var ROUTES_REQUIRING_BASIC_AUTH = /\/applications\/[^/]+\/(token|grant)s?/;
+function requiresBasicAuth(url) {
+	return url && ROUTES_REQUIRING_BASIC_AUTH.test(url);
+}
+async function hook$2(state, request, route, parameters = {}) {
+	const endpoint = request.endpoint.merge(route, parameters);
+	if (/\/login\/(oauth\/access_token|device\/code)$/.test(endpoint.url)) return request(endpoint);
+	if (requiresBasicAuth(endpoint.url)) {
+		const credentials = btoa(`${state.clientId}:${state.clientSecret}`);
+		endpoint.headers.authorization = `basic ${credentials}`;
+		return request(endpoint);
+	}
+	const { token } = state.clientType === "oauth-app" ? await auth$2({
+		...state,
+		request
+	}) : await auth$2({
+		...state,
+		request
+	});
+	endpoint.headers.authorization = "token " + token;
+	return request(endpoint);
+}
+function createOAuthUserAuth({ clientId, clientSecret, clientType = "oauth-app", request: request$2 = request.defaults({ headers: { "user-agent": `octokit-auth-oauth-app.js/${VERSION$2} ${getUserAgent()}` } }), onTokenCreated, ...strategyOptions }) {
+	const state = Object.assign({
+		clientType,
+		clientId,
+		clientSecret,
+		onTokenCreated,
+		strategyOptions,
+		request: request$2
+	});
+	return Object.assign(auth$2.bind(null, state), { hook: hook$2.bind(null, state) });
+}
+createOAuthUserAuth.VERSION = VERSION$2;
+/* v8 ignore if -- @preserve */
+/* v8 ignore next -- @preserve */
+
+// node_modules/@octokit/auth-oauth-app/dist-bundle/index.js
+async function auth$1(state, authOptions) {
+	if (authOptions.type === "oauth-app") return {
+		type: "oauth-app",
+		clientId: state.clientId,
+		clientSecret: state.clientSecret,
+		clientType: state.clientType,
+		headers: { authorization: `basic ${btoa(`${state.clientId}:${state.clientSecret}`)}` }
+	};
+	if ("factory" in authOptions) {
+		const { type, ...options } = {
+			...authOptions,
+			...state
+		};
+		return authOptions.factory(options);
+	}
+	const common = {
+		clientId: state.clientId,
+		clientSecret: state.clientSecret,
+		request: state.request,
+		...authOptions
+	};
+	return (state.clientType === "oauth-app" ? await createOAuthUserAuth({
+		...common,
+		clientType: state.clientType
+	}) : await createOAuthUserAuth({
+		...common,
+		clientType: state.clientType
+	}))();
+}
+async function hook$1(state, request2, route, parameters) {
+	let endpoint = request2.endpoint.merge(route, parameters);
+	if (/\/login\/(oauth\/access_token|device\/code)$/.test(endpoint.url)) return request2(endpoint);
+	if (state.clientType === "github-app" && !requiresBasicAuth(endpoint.url)) throw new Error(`[@octokit/auth-oauth-app] GitHub Apps cannot use their client ID/secret for basic authentication for endpoints other than "/applications/{client_id}/**". "${endpoint.method} ${endpoint.url}" is not supported.`);
+	const credentials = btoa(`${state.clientId}:${state.clientSecret}`);
+	endpoint.headers.authorization = `basic ${credentials}`;
+	try {
+		return await request2(endpoint);
+	} catch (error) {
+		if (error.status !== 401) throw error;
+		error.message = `[@octokit/auth-oauth-app] "${endpoint.method} ${endpoint.url}" does not support clientId/clientSecret basic authentication.`;
+		throw error;
+	}
+}
+var VERSION$1 = "0.0.0-development";
+function createOAuthAppAuth(options) {
+	const state = Object.assign({
+		request: request.defaults({ headers: { "user-agent": `octokit-auth-oauth-app.js/${VERSION$1} ${getUserAgent()}` } }),
+		clientType: "oauth-app"
+	}, options);
+	return Object.assign(auth$1.bind(null, state), { hook: hook$1.bind(null, state) });
+}
+/* v8 ignore next -- @preserve */
+
+// node_modules/universal-github-app-jwt/lib/utils.js
+/**
+* @param {string} privateKey
+* @returns {boolean}
+*/
+function isPkcs1(privateKey) {
+	return privateKey.includes("-----BEGIN RSA PRIVATE KEY-----");
+}
+/**
+* @param {string} privateKey
+* @returns {boolean}
+*/
+function isOpenSsh(privateKey) {
+	return privateKey.includes("-----BEGIN OPENSSH PRIVATE KEY-----");
+}
+/**
+* @param {string} str
+* @returns {ArrayBuffer}
+*/
+function string2ArrayBuffer(str) {
+	const buf = new ArrayBuffer(str.length);
+	const bufView = new Uint8Array(buf);
+	for (let i = 0, strLen = str.length; i < strLen; i++) bufView[i] = str.charCodeAt(i);
+	return buf;
+}
+/**
+* @param {string} pem
+* @returns {ArrayBuffer}
+*/
+function getDERfromPEM(pem) {
+	const pemB64 = pem.trim().split("\n").slice(1, -1).join("");
+	return string2ArrayBuffer(atob(pemB64));
+}
+/**
+* @param {import('../internals').Header} header
+* @param {import('../internals').Payload} payload
+* @returns {string}
+*/
+function getEncodedMessage(header, payload) {
+	return `${base64encodeJSON(header)}.${base64encodeJSON(payload)}`;
+}
+/**
+* @param {ArrayBuffer} buffer
+* @returns {string}
+*/
+function base64encode(buffer) {
+	var binary = "";
+	var bytes = new Uint8Array(buffer);
+	var len = bytes.byteLength;
+	for (var i = 0; i < len; i++) binary += String.fromCharCode(bytes[i]);
+	return fromBase64$1(btoa(binary));
+}
+/**
+* @param {string} base64
+* @returns {string}
+*/
+function fromBase64$1(base64) {
+	return base64.replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+/**
+* @param {Record<string,unknown>} obj
+* @returns {string}
+*/
+function base64encodeJSON(obj) {
+	return fromBase64$1(btoa(JSON.stringify(obj)));
+}
+
+// node_modules/universal-github-app-jwt/lib/crypto-node.js
+function convertPrivateKey(privateKey) {
+	if (!isPkcs1(privateKey)) return privateKey;
+	return createPrivateKey(privateKey).export({
+		type: "pkcs8",
+		format: "pem"
+	});
+}
+
+// node_modules/universal-github-app-jwt/lib/get-token.js
+/**
+* @param {import('../internals').GetTokenOptions} options
+* @returns {Promise<string>}
+*/
+async function getToken({ privateKey, payload }) {
+	const convertedPrivateKey = convertPrivateKey(privateKey);
+	/* c8 ignore start */
+	if (isPkcs1(convertedPrivateKey)) throw new Error("[universal-github-app-jwt] Private Key is in PKCS#1 format, but only PKCS#8 is supported. See https://github.com/gr2m/universal-github-app-jwt#private-key-formats");
+	/* c8 ignore stop */
+	if (isOpenSsh(convertedPrivateKey)) throw new Error("[universal-github-app-jwt] Private Key is in OpenSSH format, but only PKCS#8 is supported. See https://github.com/gr2m/universal-github-app-jwt#private-key-formats");
+	const algorithm = {
+		name: "RSASSA-PKCS1-v1_5",
+		hash: { name: "SHA-256" }
+	};
+	/** @type {import('../internals').Header} */
+	const header = {
+		alg: "RS256",
+		typ: "JWT"
+	};
+	const privateKeyDER = getDERfromPEM(convertedPrivateKey);
+	const importedKey = await subtle.importKey("pkcs8", privateKeyDER, algorithm, false, ["sign"]);
+	const encodedMessage = getEncodedMessage(header, payload);
+	const encodedMessageArrBuf = string2ArrayBuffer(encodedMessage);
+	const signatureArrBuf = await subtle.sign(algorithm.name, importedKey, encodedMessageArrBuf);
+	return `${encodedMessage}.${base64encode(signatureArrBuf)}`;
+}
+
+// node_modules/universal-github-app-jwt/index.js
+/**
+* @param {import(".").Options} options
+* @returns {Promise<import(".").Result>}
+*/
+async function githubAppJwt({ id, privateKey, now = Math.floor(Date.now() / 1e3) }) {
+	const privateKeyWithNewlines = privateKey.replace(/\\n/g, "\n");
+	const nowWithSafetyMargin = now - 30;
+	const expiration = nowWithSafetyMargin + 600;
+	return {
+		appId: id,
+		expiration,
+		token: await getToken({
+			privateKey: privateKeyWithNewlines,
+			payload: {
+				iat: nowWithSafetyMargin,
+				exp: expiration,
+				iss: id
+			}
+		})
+	};
+}
+
+// node_modules/toad-cache/dist/toad-cache.mjs
+/**
+* toad-cache
+*
+* @copyright 2026 Igor Savin <kibertoad@gmail.com>
+* @license MIT
+* @version 3.7.3
+*/
+/**
+* Validates the shared cache constructor parameters.
+* Both values must be non-negative integers.
+*
+* @param {number} max
+* @param {number} ttlInMsecs
+*/
+function validateCacheParams(max, ttlInMsecs) {
+	if (typeof max !== "number" || !Number.isInteger(max) || max < 0) throw new Error("Invalid max value");
+	if (typeof ttlInMsecs !== "number" || !Number.isInteger(ttlInMsecs) || ttlInMsecs < 0) throw new Error("Invalid ttl value");
+}
+var LruObject = class {
+	constructor(max = 1e3, ttlInMsecs = 0) {
+		validateCacheParams(max, ttlInMsecs);
+		this.first = null;
+		this.items = Object.create(null);
+		this.last = null;
+		this.size = 0;
+		this.max = max;
+		this.ttl = ttlInMsecs;
+	}
+	bumpLru(item) {
+		if (this.last === item) return;
+		const last = this.last;
+		const next = item.next;
+		const prev = item.prev;
+		if (this.first === item) this.first = next;
+		item.next = null;
+		item.prev = last;
+		last.next = item;
+		if (prev !== null) prev.next = next;
+		/* v8 ignore next 3 -- next is always non-null here: the early return above guarantees item !== this.last in a well-formed list */
+		if (next !== null) next.prev = prev;
+		this.last = item;
+	}
+	clear() {
+		this.items = Object.create(null);
+		this.first = null;
+		this.last = null;
+		this.size = 0;
+	}
+	delete(key) {
+		const item = this.items[key];
+		if (item !== void 0) {
+			delete this.items[key];
+			this.size--;
+			if (item.prev !== null) item.prev.next = item.next;
+			if (item.next !== null) item.next.prev = item.prev;
+			if (this.first === item) this.first = item.next;
+			if (this.last === item) this.last = item.prev;
+		}
+	}
+	deleteMany(keys) {
+		for (var i = 0; i < keys.length; i++) this.delete(keys[i]);
+	}
+	evict() {
+		if (this.size > 0) {
+			const item = this.first;
+			delete this.items[item.key];
+			if (--this.size === 0) {
+				this.first = null;
+				this.last = null;
+			} else {
+				this.first = item.next;
+				this.first.prev = null;
+			}
+		}
+	}
+	expiresAt(key) {
+		const item = this.items[key];
+		if (item !== void 0) return item.expiry;
+	}
+	get(key) {
+		const item = this.items[key];
+		if (item !== void 0) {
+			if (this.ttl > 0 && item.expiry <= Date.now()) {
+				this.delete(key);
+				return;
+			}
+			this.bumpLru(item);
+			return item.value;
+		}
+	}
+	getMany(keys) {
+		const result = new Array(keys.length);
+		for (var i = 0; i < keys.length; i++) result[i] = this.get(keys[i]);
+		return result;
+	}
+	keys() {
+		return Object.keys(this.items);
+	}
+	set(key, value) {
+		const existing = this.items[key];
+		if (existing !== void 0) {
+			existing.value = value;
+			existing.expiry = this.ttl > 0 ? Date.now() + this.ttl : this.ttl;
+			this.bumpLru(existing);
+			return;
+		}
+		if (this.max > 0 && this.size >= this.max) this.evict();
+		const item = {
+			expiry: this.ttl > 0 ? Date.now() + this.ttl : this.ttl,
+			key,
+			prev: this.last,
+			next: null,
+			value
+		};
+		this.items[key] = item;
+		if (++this.size === 1) this.first = item;
+		else this.last.next = item;
+		this.last = item;
+	}
+};
+
+// node_modules/@octokit/auth-app/dist-node/index.js
+async function getAppAuthentication({ appId, privateKey, timeDifference, createJwt }) {
+	try {
+		if (createJwt) {
+			const { jwt, expiresAt } = await createJwt(appId, timeDifference);
+			return {
+				type: "app",
+				token: jwt,
+				appId,
+				expiresAt
+			};
+		}
+		const authOptions = {
+			id: appId,
+			privateKey
+		};
+		if (timeDifference) Object.assign(authOptions, { now: Math.floor(Date.now() / 1e3) + timeDifference });
+		const appAuthentication = await githubAppJwt(authOptions);
+		return {
+			type: "app",
+			token: appAuthentication.token,
+			appId: appAuthentication.appId,
+			expiresAt: (/* @__PURE__ */ new Date(appAuthentication.expiration * 1e3)).toISOString()
+		};
+	} catch (error) {
+		if (privateKey === "-----BEGIN RSA PRIVATE KEY-----") throw new Error("The 'privateKey` option contains only the first line '-----BEGIN RSA PRIVATE KEY-----'. If you are setting it using a `.env` file, make sure it is set on a single line with newlines replaced by '\n'");
+		else throw error;
+	}
+}
+function getCache() {
+	return new LruObject(15e3, 354e4);
+}
+async function get(cache, options) {
+	const cacheKey = optionsToCacheKey(options);
+	const result = await cache.get(cacheKey);
+	if (!result) return;
+	const [token, createdAt, expiresAt, repositorySelection, permissionsString, singleFileName] = result.split("|");
+	return {
+		token,
+		createdAt,
+		expiresAt,
+		permissions: options.permissions || permissionsString.split(/,/).reduce((permissions2, string) => {
+			if (/!$/.test(string)) permissions2[string.slice(0, -1)] = "write";
+			else permissions2[string] = "read";
+			return permissions2;
+		}, {}),
+		repositoryIds: options.repositoryIds,
+		repositoryNames: options.repositoryNames,
+		singleFileName,
+		repositorySelection
+	};
+}
+async function set(cache, options, data) {
+	const key = optionsToCacheKey(options);
+	const permissionsString = options.permissions ? "" : Object.keys(data.permissions).map((name) => `${name}${data.permissions[name] === "write" ? "!" : ""}`).join(",");
+	const value = [
+		data.token,
+		data.createdAt,
+		data.expiresAt,
+		data.repositorySelection,
+		permissionsString,
+		data.singleFileName
+	].join("|");
+	await cache.set(key, value);
+}
+function optionsToCacheKey({ installationId, permissions = {}, repositoryIds = [], repositoryNames = [] }) {
+	const permissionsString = Object.keys(permissions).sort().map((name) => permissions[name] === "read" ? name : `${name}!`).join(",");
+	return [
+		installationId,
+		repositoryIds.sort().join(","),
+		repositoryNames.join(","),
+		permissionsString
+	].filter(Boolean).join("|");
+}
+function toTokenAuthentication({ installationId, token, createdAt, expiresAt, repositorySelection, permissions, repositoryIds, repositoryNames, singleFileName }) {
+	return Object.assign({
+		type: "token",
+		tokenType: "installation",
+		token,
+		installationId,
+		permissions,
+		createdAt,
+		expiresAt,
+		repositorySelection
+	}, repositoryIds ? { repositoryIds } : null, repositoryNames ? { repositoryNames } : null, singleFileName ? { singleFileName } : null);
+}
+async function getInstallationAuthentication(state, options, customRequest) {
+	const installationId = Number(options.installationId || state.installationId);
+	if (!installationId) throw new Error("[@octokit/auth-app] installationId option is required for installation authentication.");
+	if (options.factory) {
+		const { type, factory, oauthApp, ...factoryAuthOptions } = {
+			...state,
+			...options
+		};
+		return factory(factoryAuthOptions);
+	}
+	const request = customRequest || state.request;
+	return getInstallationAuthenticationConcurrently(state, {
+		...options,
+		installationId
+	}, request);
+}
+var pendingPromises = /* @__PURE__ */ new Map();
+function getInstallationAuthenticationConcurrently(state, options, request) {
+	const cacheKey = optionsToCacheKey(options);
+	if (pendingPromises.has(cacheKey)) return pendingPromises.get(cacheKey);
+	const promise = getInstallationAuthenticationImpl(state, options, request).finally(() => pendingPromises.delete(cacheKey));
+	pendingPromises.set(cacheKey, promise);
+	return promise;
+}
+async function getInstallationAuthenticationImpl(state, options, request) {
+	if (!options.refresh) {
+		const result = await get(state.cache, options);
+		if (result) {
+			const { token: token2, createdAt: createdAt2, expiresAt: expiresAt2, permissions: permissions2, repositoryIds: repositoryIds2, repositoryNames: repositoryNames2, singleFileName: singleFileName2, repositorySelection: repositorySelection2 } = result;
+			return toTokenAuthentication({
+				installationId: options.installationId,
+				token: token2,
+				createdAt: createdAt2,
+				expiresAt: expiresAt2,
+				permissions: permissions2,
+				repositorySelection: repositorySelection2,
+				repositoryIds: repositoryIds2,
+				repositoryNames: repositoryNames2,
+				singleFileName: singleFileName2
+			});
+		}
+	}
+	const appAuthentication = await getAppAuthentication(state);
+	const payload = {
+		installation_id: options.installationId,
+		mediaType: { previews: ["machine-man"] },
+		headers: { authorization: `bearer ${appAuthentication.token}` }
+	};
+	if (options.repositoryIds) Object.assign(payload, { repository_ids: options.repositoryIds });
+	if (options.repositoryNames) Object.assign(payload, { repositories: options.repositoryNames });
+	if (options.permissions) Object.assign(payload, { permissions: options.permissions });
+	const { data: { token, expires_at: expiresAt, repositories, permissions: permissionsOptional, repository_selection: repositorySelectionOptional, single_file: singleFileName } } = await request("POST /app/installations/{installation_id}/access_tokens", payload);
+	const permissions = permissionsOptional || {};
+	const repositorySelection = repositorySelectionOptional || "all";
+	const repositoryIds = repositories ? repositories.map((r) => r.id) : void 0;
+	const repositoryNames = repositories ? repositories.map((repo) => repo.name) : void 0;
+	const createdAt = (/* @__PURE__ */ new Date()).toISOString();
+	const cacheOptions = {
+		token,
+		createdAt,
+		expiresAt,
+		repositorySelection,
+		permissions,
+		repositoryIds,
+		repositoryNames
+	};
+	if (singleFileName) Object.assign(payload, { singleFileName });
+	await set(state.cache, options, cacheOptions);
+	const cacheData = {
+		installationId: options.installationId,
+		token,
+		createdAt,
+		expiresAt,
+		repositorySelection,
+		permissions,
+		repositoryIds,
+		repositoryNames
+	};
+	if (singleFileName) Object.assign(cacheData, { singleFileName });
+	return toTokenAuthentication(cacheData);
+}
+async function auth(state, authOptions) {
+	switch (authOptions.type) {
+		case "app": return getAppAuthentication(state);
+		case "oauth-app": return state.oauthApp({ type: "oauth-app" });
+		case "installation": return getInstallationAuthentication(state, {
+			...authOptions,
+			type: "installation"
+		});
+		case "oauth-user": return state.oauthApp(authOptions);
+		default: throw new Error(`Invalid auth type: ${authOptions.type}`);
+	}
+}
+var PATHS = [
+	"/app",
+	"/app/hook/config",
+	"/app/hook/deliveries",
+	"/app/hook/deliveries/{delivery_id}",
+	"/app/hook/deliveries/{delivery_id}/attempts",
+	"/app/installations",
+	"/app/installations/{installation_id}",
+	"/app/installations/{installation_id}/access_tokens",
+	"/app/installations/{installation_id}/suspended",
+	"/app/installation-requests",
+	"/marketplace_listing/accounts/{account_id}",
+	"/marketplace_listing/plan",
+	"/marketplace_listing/plans",
+	"/marketplace_listing/plans/{plan_id}/accounts",
+	"/marketplace_listing/stubbed/accounts/{account_id}",
+	"/marketplace_listing/stubbed/plan",
+	"/marketplace_listing/stubbed/plans",
+	"/marketplace_listing/stubbed/plans/{plan_id}/accounts",
+	"/orgs/{org}/installation",
+	"/repos/{owner}/{repo}/installation",
+	"/users/{username}/installation",
+	"/enterprises/{enterprise}/installation"
+];
+function routeMatcher(paths) {
+	const regex = `^(?:${paths.map((p) => p.split("/").map((c) => c.startsWith("{") ? "(?:.+?)" : c).join("/")).map((r) => `(?:${r})`).join("|")})$`;
+	return new RegExp(regex, "i");
+}
+var REGEX = routeMatcher(PATHS);
+function requiresAppAuth(url) {
+	return !!url && REGEX.test(url.split("?")[0]);
+}
+var FIVE_SECONDS_IN_MS = 5e3;
+function isNotTimeSkewError(error) {
+	return !(error.message.match(/'Expiration time' claim \('exp'\) is too far in the future/) || error.message.match(/'Expiration time' claim \('exp'\) must be a numeric value representing the future time at which the assertion expires/) || error.message.match(/'Issued at' claim \('iat'\) must be an Integer representing the time that the assertion was issued/));
+}
+async function hook(state, request, route, parameters) {
+	const endpoint = request.endpoint.merge(route, parameters);
+	const url = endpoint.url;
+	if (/\/login\/oauth\/access_token$/.test(url)) return request(endpoint);
+	if (requiresAppAuth(url.replace(request.endpoint.DEFAULTS.baseUrl, ""))) {
+		const { token: token2 } = await getAppAuthentication(state);
+		endpoint.headers.authorization = `bearer ${token2}`;
+		let response;
+		try {
+			response = await request(endpoint);
+		} catch (error) {
+			if (isNotTimeSkewError(error)) throw error;
+			if (typeof error.response.headers.date === "undefined") throw error;
+			const diff = Math.floor((Date.parse(error.response.headers.date) - Date.parse((/* @__PURE__ */ new Date()).toString())) / 1e3);
+			state.log.warn(error.message);
+			state.log.warn(`[@octokit/auth-app] GitHub API time and system time are different by ${diff} seconds. Retrying request with the difference accounted for.`);
+			const { token: token3 } = await getAppAuthentication({
+				...state,
+				timeDifference: diff
+			});
+			endpoint.headers.authorization = `bearer ${token3}`;
+			return request(endpoint);
+		}
+		return response;
+	}
+	if (requiresBasicAuth(url)) {
+		const authentication = await state.oauthApp({ type: "oauth-app" });
+		endpoint.headers.authorization = authentication.headers.authorization;
+		return request(endpoint);
+	}
+	const { token, createdAt } = await getInstallationAuthentication(state, {}, request.defaults({ baseUrl: endpoint.baseUrl }));
+	endpoint.headers.authorization = `token ${token}`;
+	return sendRequestWithRetries(state, request, endpoint, createdAt);
+}
+async function sendRequestWithRetries(state, request, options, createdAt, retries = 0) {
+	const timeSinceTokenCreationInMs = +/* @__PURE__ */ new Date() - +new Date(createdAt);
+	try {
+		return await request(options);
+	} catch (error) {
+		if (error.status !== 401) throw error;
+		if (timeSinceTokenCreationInMs >= FIVE_SECONDS_IN_MS) {
+			if (retries > 0) error.message = `After ${retries} retries within ${timeSinceTokenCreationInMs / 1e3}s of creating the installation access token, the response remains 401. At this point, the cause may be an authentication problem or a system outage. Please check https://www.githubstatus.com for status information`;
+			throw error;
+		}
+		++retries;
+		const awaitTime = retries * 1e3;
+		state.log.warn(`[@octokit/auth-app] Retrying after 401 response to account for token replication delay (retry: ${retries}, wait: ${awaitTime / 1e3}s)`);
+		await new Promise((resolve) => setTimeout(resolve, awaitTime));
+		return sendRequestWithRetries(state, request, options, createdAt, retries);
+	}
+}
+var VERSION = "8.3.1";
+function createAppAuth(options) {
+	if (!options.appId) throw new Error("[@octokit/auth-app] appId option is required");
+	if (!options.privateKey && !options.createJwt) throw new Error("[@octokit/auth-app] privateKey option is required");
+	else if (options.privateKey && options.createJwt) throw new Error("[@octokit/auth-app] privateKey and createJwt options are mutually exclusive");
+	if ("installationId" in options && !options.installationId) throw new Error("[@octokit/auth-app] installationId is set to a falsy value");
+	const log = options.log || {};
+	if (typeof log.warn !== "function") log.warn = console.warn.bind(console);
+	const request$1 = options.request || request.defaults({ headers: { "user-agent": `octokit-auth-app.js/${VERSION} ${getUserAgent()}` } });
+	const state = Object.assign({
+		request: request$1,
+		cache: getCache()
+	}, options, options.installationId ? { installationId: Number(options.installationId) } : {}, {
+		log,
+		oauthApp: createOAuthAppAuth({
+			clientType: "github-app",
+			clientId: options.clientId || "",
+			clientSecret: options.clientSecret || "",
+			request: request$1
+		})
+	});
+	return Object.assign(auth.bind(null, state), { hook: hook.bind(null, state) });
+}
+/* v8 ignore next - permissions are optional per OpenAPI spec, but we think that is incorrect -- @preserve */
+/* v8 ignore next - repositorySelection are optional per OpenAPI spec, but we think that is incorrect -- @preserve */
+/* v8 ignore start - due to skipped tests, see https://github.com/octokit/auth-app.js/pull/580 -- @preserve */
+/* v8 ignore end -- @preserve */
+
+// src/setup/github-app.ts
+/** GitHub issues PKCS#1 keys; Web Crypto (Cloudflare Workers) needs PKCS#8. */
+function toPkcs8(pem) {
+	return createPrivateKey(pem).export({
+		type: "pkcs8",
+		format: "pem"
+	}).toString();
+}
+
+// src/apps/action/identity.ts
+/** What the Action writes with; a token never gets more than this, whatever the App has. */
+const TOKEN_PERMISSIONS = {
+	checks: "write",
+	statuses: "write",
+	pull_requests: "write",
+	issues: "write",
+	contents: "read",
+	metadata: "read"
+};
+/**
+* Who the Action acts as: github-actions[bot] with the workflow token, or the user's own
+* GitHub App with an installation token limited to this repository (ADR 0023).
+*
+* A half-configured App is an error, never a fallback to the workflow token: the identity
+* would change between runs, and each one ignores the other's reviews and check runs.
+*/
+async function resolveIdentity(i, deps) {
+	const app = {
+		"app-id": i.appId,
+		"app-slug": i.appSlug,
+		"app-private-key": i.appPrivateKey
+	};
+	const missing = Object.entries(app).flatMap(([name, value]) => value.trim() ? [] : [name]);
+	if (missing.length === Object.keys(app).length) {
+		if (!i.githubToken) throw new Error("github-token is required when no GitHub App is set");
+		return {
+			token: i.githubToken,
+			botLogin: "github-actions[bot]",
+			revoke: async () => {}
+		};
+	}
+	if (missing.length > 0) throw new Error(`the GitHub App is only partly configured: ${missing.join(", ")} is empty. A secret that is not set, or not available to this event, arrives empty`);
+	const appId = Number(i.appId);
+	if (!Number.isInteger(appId) || appId <= 0) throw new Error("app-id must be a number");
+	const options = {
+		...i.apiUrl ? { baseUrl: i.apiUrl } : {},
+		...deps.fetch ? { request: { fetch: deps.fetch } } : {}
+	};
+	const octokit = new Octokit({
+		...options,
+		authStrategy: createAppAuth,
+		auth: {
+			appId,
+			privateKey: privateKey(i.appPrivateKey)
+		}
+	});
+	const { data: self } = await octokit.apps.getAuthenticated();
+	if (self?.slug !== i.appSlug) throw new Error(`app-slug is "${i.appSlug}", but App ${appId} is "${self?.slug}"`);
+	const { data: installation } = await octokit.apps.getRepoInstallation({
+		owner: i.owner,
+		repo: i.repo
+	}).catch((e) => {
+		if (e.status !== 404) throw e;
+		throw new Error(`the GitHub App ${i.appSlug} is not installed on ${i.owner}/${i.repo}`);
+	});
+	const { data: access } = await octokit.apps.createInstallationAccessToken({
+		installation_id: installation.id,
+		repositories: [i.repo],
+		permissions: TOKEN_PERMISSIONS
+	});
+	deps.setSecret(access.token);
+	return {
+		token: access.token,
+		botLogin: `${i.appSlug}[bot]`,
+		app: {
+			id: appId,
+			slug: i.appSlug
+		},
+		revoke: async () => {
+			await new Octokit({
+				...options,
+				auth: access.token
+			}).apps.revokeInstallationAccessToken();
+		}
+	};
+}
+/** Accepts the .pem file as GitHub gives it, or on one line with literal "\n". */
+function privateKey(value) {
+	try {
+		return toPkcs8(value.replace(/\\n/g, "\n").trim());
+	} catch {
+		throw new Error("app-private-key is not a PEM private key; use the whole .pem file");
+	}
+}
+
 // src/apps/action/main.ts
 const SUPPORTED = /* @__PURE__ */ new Set([
 	"issue_comment",
@@ -108562,7 +109688,6 @@ async function main() {
 		await runClaudeAuthCheck(process.env);
 		return;
 	}
-	const token = getInput("github-token", { required: true });
 	const policyPath = getInput("policy-path") || ".review-policy.yaml";
 	const dryRun = getBooleanInput("dry-run");
 	const builtinPolicyWhenMissing = getBooleanInput("builtin-policy-when-missing");
@@ -108584,34 +109709,51 @@ async function main() {
 		info("pull request closed without merging; nothing to do");
 		return;
 	}
-	if (merged) {
-		if (dryRun) {
-			info(`dry run: not recording the merge of #${number}`);
-			return;
-		}
-		const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
-		const recorded = await recordMerge({
-			gh,
-			repo: {
-				owner,
-				repo: repoName
-			},
-			number,
-			...merged,
-			log: (m) => info(m)
-		});
-		info(recorded ? `PR #${number}: merge by ${merged.by} recorded in the decision log` : `PR #${number}: no merge to record`);
+	if (merged && dryRun) {
+		info(`dry run: not recording the merge of #${number}`);
 		return;
 	}
-	const tokenRefresher = await provideAnthropicIdentityToken(process.env);
+	const identity = await resolveIdentity({
+		githubToken: getInput("github-token"),
+		appId: getInput("app-id"),
+		appSlug: getInput("app-slug"),
+		appPrivateKey: getInput("app-private-key"),
+		owner,
+		repo: repoName,
+		...process.env.GITHUB_API_URL ? { apiUrl: process.env.GITHUB_API_URL } : {}
+	}, { setSecret });
+	const gh = new OctokitPort(identity.token, process.env.GITHUB_API_URL, identity.app);
+	info(`acting as ${identity.botLogin}`);
 	try {
-		await handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number, { existingOnly: eventName === "issue_comment" || eventName === "pull_request_review" });
+		if (merged) {
+			const recorded = await recordMerge({
+				gh,
+				repo: {
+					owner,
+					repo: repoName
+				},
+				number,
+				...merged,
+				log: (m) => info(m)
+			});
+			info(recorded ? `PR #${number}: merge by ${merged.by} recorded in the decision log` : `PR #${number}: no merge to record`);
+			return;
+		}
+		const tokenRefresher = await provideAnthropicIdentityToken(process.env);
+		try {
+			await handle(gh, identity.botLogin, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number, { existingOnly: eventName === "issue_comment" || eventName === "pull_request_review" });
+		} finally {
+			tokenRefresher.stop();
+		}
 	} finally {
-		tokenRefresher.stop();
+		const { requests, rest } = gh.usage;
+		info(`GitHub API: ${requests} request(s)${rest ? `, ${rest.remaining} of ${rest.limit} REST requests left this hour` : ""}`);
+		await identity.revoke().catch((e) => {
+			info(`could not revoke the App token: ${e.message}`);
+		});
 	}
 }
-async function handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number, { existingOnly }) {
-	const gh = new OctokitPort(token, process.env.GITHUB_API_URL);
+async function handle(gh, botLogin, policyPath, dryRun, builtinPolicyWhenMissing, owner, repoName, number, { existingOnly }) {
 	const repo = {
 		owner,
 		repo: repoName
@@ -108625,7 +109767,7 @@ async function handle(token, policyPath, dryRun, builtinPolicyWhenMissing, owner
 			policyPath,
 			dryRun,
 			builtinPolicyWhenMissing,
-			botLogin: "github-actions[bot]",
+			botLogin,
 			existingOnly,
 			log: (m) => info(m)
 		});

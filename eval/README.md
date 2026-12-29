@@ -6,6 +6,11 @@ reports, and what else it reports. It never writes to GitHub.
 - `hardware-visualizer.jsonl`: 31 commits of shm11C3/HardwareVisualizer. 19 hold the 28 problems
   that CodeRabbit reported and Claude missed on the same commit, each later fixed or tracked in an
   issue. On the other 12, neither reported anything.
+- `hardware-visualizer-later-pushes.jsonl`: 21 commits pushed after a pull request's first review.
+  Use it for a reviewer that does not do the first review. 14 hold 20 problems: 5 that CodeRabbit
+  reported and Claude missed (those 4 commits are in the first set too), and 15 that Claude
+  itself reported there and the author fixed (cause `found-by-claude`). On the other 7, no reviewer
+  reported anything.
 - `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `two-stage` and `both`.
 
 ```bash
@@ -30,6 +35,11 @@ OIDC token, so it must not be saved.
 - **Known problems reported** is recall on problems the baseline missed once. It is biased against
   the baseline: a variant is better only if it beats `baseline` in the same evaluation, not if it
   beats zero. The problems Claude found on its own are not in the set.
+- In the set of later pushes, most problems were found by the baseline itself. There a variant that
+  misses many `found-by-claude` problems loses something, but `baseline` has the advantage on them.
+  The two causes answer different questions, so read their rows separately.
+- The earlier findings and replies of the pull request are not given to the reviewer, unlike in a
+  real review of a later push.
 - **Findings on cases without known problems** are possible false positives. Nobody has proven those
   commits free of defects, so read the findings in the `--out` file before you count them.
 - Results vary between runs. Use at least three, and do not read much into a few problems' difference.

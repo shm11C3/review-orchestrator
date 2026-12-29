@@ -144,6 +144,9 @@ describe("case files", () => {
     const cases = parseCases(readFileSync("eval/hardware-visualizer.jsonl", "utf8"));
     expect(cases.flatMap((c) => c.expected)).toHaveLength(28);
     expect(cases.filter((c) => c.expected.length === 0)).toHaveLength(12);
+    const later = parseCases(readFileSync("eval/hardware-visualizer-later-pushes.jsonl", "utf8"));
+    expect(later.flatMap((c) => c.expected)).toHaveLength(20);
+    expect(later.filter((c) => c.expected.length === 0)).toHaveLength(7);
     const { policy } = loadPolicy(readFileSync("eval/policy.yaml", "utf8"), {});
     expect(policy.reviewers.both).toMatchObject({ passes: "two_stage" });
   });

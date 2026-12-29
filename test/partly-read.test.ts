@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { changeSize } from "../src/core/change-size.js";
-import { advance, partlyReadHead } from "../src/core/strategy.js";
+import { advance, evaluateGate, partlyReadHead } from "../src/core/strategy.js";
 import type { ReviewStep } from "../src/core/types.js";
 import { handlePullRequest } from "../src/engine/handle.js";
 import { loadPolicy, PolicyError } from "../src/policy/load.js";
@@ -87,6 +87,27 @@ const cascade: StrategyConfig = {
   require_human: false,
 };
 
+/** The gate after a partial first review and an unavailable next reviewer. */
+const gate = (first: Partial<ReviewStep>, humanApproved: boolean, more: ReviewStep[] = []) => {
+  const steps = [
+    step("a", "primary", { unread, ...first }),
+    step("b", "cascade", { state: "unavailable" }),
+    ...more,
+  ];
+  const blockReason = partlyReadHead(cascade, steps);
+  return evaluateGate({
+    level: "L3",
+    strategy: cascade,
+    steps,
+    humanRequired: blockReason !== undefined,
+    humanApproved,
+    ...(blockReason ? { blockReason } : {}),
+    mode: "enforce",
+  });
+};
+
+const fallback = (state: ReviewStep["state"]) => [step("c", "fallback", { state })];
+
 describe("partlyReadHead", () => {
   // Protects: in a chain the next reviewer gets the change, and its complete review is enough.
   it("moves a cascade on, and is met by another review that read everything", () => {
@@ -98,6 +119,20 @@ describe("partlyReadHead", () => {
     // A review of an earlier commit did not read this one.
     const old = step("b", "cascade", { reviewedHead: "old" });
     expect(partlyReadHead(cascade, [first, old])).toContain("a did not read everything");
+  });
+
+  // Protects: when the next reviewer cannot review, a maintainer can still clear the partial
+  // review. A serious finding, or a fallback still to come, holds the gate as before.
+  it("lets a maintainer clear a partial review when the next reviewer is unavailable", () => {
+    expect(gate({}, false)).toMatchObject({
+      conclusion: "action_required",
+      awaitingMaintainer: true,
+    });
+    expect(gate({}, true).conclusion).toBe("success");
+    expect(gate({ maxSeverity: "high" }, true).conclusion).toBe("action_required");
+    expect(gate({}, false, fallback("triggered")).conclusion).toBe("pending");
+    // The fallback read everything, but at L3 it does not replace the required review.
+    expect(gate({}, false, fallback("completed")).conclusion).toBe("action_required");
   });
 
   // Protects: every reviewer of a `review` strategy is required, optional ones are not.

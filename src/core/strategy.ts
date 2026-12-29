@@ -253,7 +253,9 @@ export function evaluateGate(input: GateInput): GateState {
     } else {
       const live = required.filter((s) => s.state !== "skipped");
       // In a handoff either reviewer's review of this head is enough, also one that came late.
-      const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead);
+      const satisfied =
+        (strategy.type === "handoff" && live.some(reviewedThisHead)) ||
+        (strategy.type === "cascade" && heldAsPartial(strategy, steps));
       const last = strategy.type === "review" ? live : live.slice(-1);
       const dead = satisfied ? [] : last.filter(isDead);
       if (dead.length > 0) {
@@ -440,6 +442,23 @@ export function unreviewedHead(
   const names = [...new Set(carried.map((s) => s.reviewer))].join(", ");
   const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
   return `${names} did not review this commit ${UNREVIEWED_HEAD_MARKER}, ${dead.map((s) => s.reviewer).join(", ")} could not; ${who}`;
+}
+
+/**
+ * A cascade that moved on only because a review was partial, to reviewers that could not
+ * review: the partial review stands and `partlyReadHead` holds the gate, so a maintainer's
+ * approval clears it. A dead reviewer after a serious finding still blocks.
+ */
+function heldAsPartial(
+  strategy: Extract<StrategyConfig, { type: "cascade" }>,
+  steps: ReviewStep[],
+): boolean {
+  const partial = partialReviews(strategy, steps);
+  return (
+    partial.length > 0 &&
+    !steps.some((s) => s.role === "fallback" && isOpen(s)) &&
+    partial.every(({ unread: _unread, ...s }) => !escalates(s, strategy.escalate_on.min_severity))
+  );
 }
 
 /** Present in the reason that `partlyReadHead` produces. */

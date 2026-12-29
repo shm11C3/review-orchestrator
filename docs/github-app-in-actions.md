@@ -4,9 +4,11 @@ By default the Action uses the workflow's `GITHUB_TOKEN` and posts as
 `github-actions[bot]`. You can give it your own GitHub App instead. There is no server to
 run, and Claude through GitHub OIDC keeps working.
 
-- **API budget.** `GITHUB_TOKEN` gets 1,000 REST requests per hour per repository, shared
-  by every workflow in it. An App installation has its own budget of at least 5,000
-  ([GitHub's limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)).
+- **API budget.** Every workflow in a repository shares the budget of `GITHUB_TOKEN`:
+  1,000 REST requests per hour according to
+  [GitHub's limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api),
+  although a run in this repository was told 5,000 on 2026-12-29. An App installation has
+  its own budget of at least 5,000. The end of each run's log says what applies to you.
 - **Identity.** Reviews, comments, the gate and `approval.bot` come from `<slug>[bot]`, so
   no other workflow can approve as it.
 
@@ -56,10 +58,12 @@ three is missing, the run fails instead of falling back to `github-actions[bot]`
    nothing can merge.
 2. Merge the workflow change. Then push to each open pull request, or update its branch: the
    App does not read what `github-actions[bot]` recorded, so it reviews them afresh, and an
-   earlier finding can be reported once more.
+   earlier finding can be reported once more. Dismiss the approvals `github-actions[bot]`
+   left on them: the App does not manage those, and unless your branch rule dismisses stale
+   approvals on push they keep counting.
 3. Check on the first pull request that the App's approval counts, if you rely on
    `approval.bot`.
 4. Set the source of `review-gate` to your App, so nothing else can satisfy it.
 
-The end of each run's log says how many requests it sent and how much of the budget is left.
-To go back, remove the settings, reverse step 1 and push to the open pull requests again.
+To go back, remove the settings, reverse step 1, push to the open pull requests again and
+dismiss the App's approvals on them.

@@ -4,6 +4,29 @@ import type { ChangedFile } from "./types.js";
 /** `@@ -a,b +c,d @@ section` becomes `@@`: line numbers and the section heading shift on a rebase. */
 const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm;
 
+/** One file's change as text to hash, or undefined when GitHub gives not all of it. */
+function fileContent(f: ChangedFile): string | undefined {
+  if (f.patch === undefined) return undefined;
+  // A removed file's patch already holds its whole content.
+  if (f.status !== "removed" && !f.blobSha) return undefined;
+  return JSON.stringify([
+    f.path,
+    f.previousPath ?? null,
+    f.status,
+    f.blobSha ?? null,
+    f.patch.replace(HUNK_HEADER, "@@"),
+  ]);
+}
+
+/**
+ * A short key for one file's change, stable like `patchKey`; undefined when it cannot be keyed.
+ * 132 bits: an author must not be able to craft two versions of a file with the same key.
+ */
+export function fileKey(f: ChangedFile): string | undefined {
+  const content = fileContent(f);
+  return content && createHash("sha256").update(content).digest("base64url").slice(0, 22);
+}
+
 /**
  * A key for the content of a pull request's change, independent of the commits that carry
  * it (ADR 0005 結果). Each file contributes its path, status, normalized patch and its git
@@ -19,18 +42,9 @@ export function patchKey(files: readonly ChangedFile[], truncated: boolean): str
   if (truncated || files.length === 0) return undefined;
   const parts: string[] = [];
   for (const f of files) {
-    if (f.patch === undefined) return undefined;
-    // A removed file's patch already holds its whole content.
-    if (f.status !== "removed" && !f.blobSha) return undefined;
-    parts.push(
-      JSON.stringify([
-        f.path,
-        f.previousPath ?? null,
-        f.status,
-        f.blobSha ?? null,
-        f.patch.replace(HUNK_HEADER, "@@"),
-      ]),
-    );
+    const content = fileContent(f);
+    if (content === undefined) return undefined;
+    parts.push(content);
   }
   parts.sort();
   return `sha256:${createHash("sha256").update(parts.join("\n")).digest("hex")}`;

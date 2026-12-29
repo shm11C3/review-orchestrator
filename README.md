@@ -311,6 +311,15 @@ reviewers:
   they promise against the code. They are claims to check: "tested" or "out of scope" never makes
   a finding go away. The step note counts the checks.
 
+### Sending only changed files on later reviews
+
+By default every push sends the whole diff again. With `context.rereview: changed_files` a later
+review gets the diff of the files that changed since this reviewer last read them; the others are
+listed as read, and it can open them with `read_diff`
+([ADR 0028](docs/adr/0028-send-changed-files-only-on-rereview.md)). What was read is recorded in a
+hidden line of the review. The whole diff is sent when the record is missing, when no file
+changed, or when repository tools are off.
+
 To see whether an option helps before you turn it on, run past commits through both reviewers
 with `eval-review` ([eval/README.md](eval/README.md)).
 

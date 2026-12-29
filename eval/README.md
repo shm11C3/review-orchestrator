@@ -11,7 +11,8 @@ reports, and what else it reports. It never writes to GitHub.
   reported and Claude missed (those 4 commits are in the first set too), and 15 that Claude
   itself reported there and the author fixed (cause `found-by-claude`). On the other 7, no reviewer
   reported anything.
-- `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `intent`, `two-stage` and `both`.
+- `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `intent`,
+  `changed-files`, `two-stage` and `both`.
 
 ```bash
 export ANTHROPIC_API_KEY=...
@@ -49,10 +50,14 @@ OIDC token, so it must not be saved.
 - A case's `body` is the summary of today's description, without what hints at an expected problem.
   It was edited after some of these commits, so it can promise something the commit does not do yet.
   Cases without `body` have no description. Linked issues are never read.
+- With `previous`, the reviewer sees that it read that head, but not what it found there. In the set
+  of later pushes this only matters to `changed-files`. 4 of the 20 problems there are in files that
+  did not change since `previous`.
 
 ## Adding a case
 
 One JSON object per line: `id`, `repo`, `pr`, `title`, `base` and `head` (full commit SHAs) and
 `expected`, a list of `{ id, path, problem, cause }`. Write `problem` in your own words, so that
 someone who has not seen the pull request can tell whether a finding reports it. `cause` only groups
-the results. Optional: `body`, the description. Leave out of it whatever gives an expected problem or its fix away.
+the results. Optional: `previous`, the head this reviewer reviewed before, and `body`,
+the description. Leave out of it whatever gives an expected problem or its fix away.

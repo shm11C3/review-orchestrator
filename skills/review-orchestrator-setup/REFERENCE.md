@@ -101,4 +101,5 @@ rest with a tool.
 `context.guidelines: {}` also sends the `AGENTS.md` files that apply to the changed files (and
 other rule files listed under `files`), and `passes: two_stage` lists suspected problems before
 verifying them, at about twice the cost. `context.intent: true` sends the commit messages and the
-issues the description links, and checks the change against them. All are off by default.
+issues the description links, and checks the change against them. `context.rereview: changed_files`
+sends later reviews only the diff of files that changed since the last one. All are off by default.

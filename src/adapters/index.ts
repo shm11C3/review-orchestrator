@@ -46,6 +46,7 @@ export function buildAdapters(
                 ...(cfg.context?.inline_patch_chars
                   ? { inlinePatchChars: cfg.context.inline_patch_chars }
                   : {}),
+                changedFilesOnly: cfg.context?.rereview === "changed_files",
                 intent: cfg.context?.intent ?? false,
                 twoStage: cfg.passes === "two_stage",
                 ...(cfg.context?.guidelines ? { guidelines: cfg.context.guidelines } : {}),

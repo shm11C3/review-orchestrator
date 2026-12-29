@@ -1,8 +1,8 @@
 import * as v from "valibot";
-import { SelfReviewer } from "../adapters/self.js";
+import { renderSelfReview, SelfReviewer } from "../adapters/self.js";
 import { UsageCollector } from "../core/usage.js";
 import type { ChangedFile, CommitInfo, Finding, ReviewVerdict, TokenUsage } from "../core/types.js";
-import type { GitHubPort, RepoRef } from "../github/port.js";
+import type { GitHubPort, RepoRef, ReviewInfo } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
 import type { Policy } from "../policy/schema.js";
 import { fence } from "../triage/index.js";
@@ -18,6 +18,8 @@ export interface EvalSource extends Pick<GitHubPort, "getTree" | "getBlobText" |
   /** The commits of `head` that are not in `base`, oldest first. */
   listCommits(r: RepoRef, base: string, head: string): Promise<CommitInfo[]>;
 }
+
+const BOT = "review-orchestrator[bot]";
 
 export interface EvalRecord {
   case: string;
@@ -73,10 +75,36 @@ async function judge(
 }
 
 /**
- * GitHub as the reviewer sees it in an evaluation: the repository at the case's commits and no
- * earlier reviews (the real pull request holds the answers). Any other call is an error.
+ * The review of the case's `previous` head. It says which files were read and nothing about
+ * findings, since the real review may hold the answers.
  */
-function readOnlyPort(source: EvalSource, c: EvalCase): GitHubPort {
+async function earlierReview(
+  source: EvalSource,
+  repo: RepoRef,
+  c: EvalCase,
+  reviewer: string,
+): Promise<ReviewInfo[]> {
+  if (!c.previous) return [];
+  const { files } = await source.compareFiles(repo, c.base, c.previous);
+  const read = { verdict: "approve" as const, readFiles: files };
+  return [
+    {
+      id: 1,
+      userLogin: BOT,
+      state: "COMMENTED",
+      commitId: c.previous,
+      submittedAt: null,
+      body: renderSelfReview(reviewer, c.previous, "", [], [], 0, read),
+    },
+  ];
+}
+
+/**
+ * GitHub as the reviewer sees it in an evaluation: the repository at the case's commits and no
+ * findings of earlier reviews (the real pull request holds the answers). Any other call is an
+ * error.
+ */
+function readOnlyPort(source: EvalSource, c: EvalCase, reviewer: string): GitHubPort {
   const allowed: Partial<GitHubPort> = {
     getTree: (r, sha) => source.getTree(r, sha),
     getBlobText: (r, sha) => source.getBlobText(r, sha),
@@ -85,7 +113,7 @@ function readOnlyPort(source: EvalSource, c: EvalCase): GitHubPort {
       commits: await source.listCommits(r, c.base, c.head),
       truncated: false,
     }),
-    listReviews: async () => [],
+    listReviews: (r) => earlierReview(source, r, c, reviewer),
     listIssueComments: async () => [],
     listReviewThreads: async () => [],
   };
@@ -146,7 +174,8 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
       const { files, truncated } = await job.getFiles();
       const a = await job.reviewer.analyze(
         {
-          gh: readOnlyPort(o.source, c),
+          gh: readOnlyPort(o.source, c, job.reviewer.id),
+          botLogin: BOT,
           repo: job.repo,
           ctx: {
             repo: { owner: job.repo.owner, name: job.repo.repo },

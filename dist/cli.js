@@ -91148,6 +91148,19 @@ const RULE_VARIABLE = "ANTHROPIC_FEDERATION_RULE_ID";
 const ORG_VARIABLE = "ANTHROPIC_ORGANIZATION_ID";
 const SAFE_NAME = /^[A-Za-z0-9_.-]+$/;
 const SAFE_BRANCH = /^[A-Za-z0-9_./-]+$/;
+/** Repositories created from this day on get the ID-based `sub`; so do later renames. */
+const ID_SUBJECT_SINCE = Date.parse("2026-07-15T00:00:00Z");
+/**
+* Whether GitHub issues `repo:owner@id/repo@id:...` instead of `repo:owner/repo:...`. The
+* federation rule matches the subject exactly, so the wrong form rejects every token.
+* GitHub's own preview of the prefix decides; the creation date is the fallback when it
+* cannot be read. (`use_immutable_subject` is only the opt-in: it is false for a
+* repository that has the ID form by default.)
+*/
+function subjectHasIds(prefix, createdAt) {
+	if (prefix) return /^repo:[^/@]+@\d+\/[^/@]+@\d+$/.test(prefix);
+	return createdAt !== null && Date.parse(createdAt) >= ID_SUBJECT_SINCE;
+}
 /** Values go into a CEL string and a subject; refuse anything that could break out of them. */
 function validateSetupInput(i) {
 	for (const [what, value] of [
@@ -91170,7 +91183,7 @@ function buildRuleSpec(i) {
 		name: base,
 		serviceAccountName: base,
 		issuerUrl: GITHUB_OIDC_ISSUER,
-		subject: `repo:${owner}/${repo}:environment:${i.environment}`,
+		subject: i.subjectHasIds ? `repo:${owner}@${i.ownerId}/${repo}@${i.repoId}:environment:${i.environment}` : `repo:${owner}/${repo}:environment:${i.environment}`,
 		claims: {
 			repository_owner: owner,
 			repository: `${owner}/${repo}`,
@@ -109294,12 +109307,22 @@ var OctokitSetupPort = class {
 			owner: r.owner,
 			repo: r.repo
 		});
+		let prefix = null;
+		try {
+			prefix = (await this.octokit.request("GET /repos/{owner}/{repo}/actions/oidc/customization/sub", {
+				owner: r.owner,
+				repo: r.repo
+			})).data.sub_claim_prefix ?? null;
+		} catch (e) {
+			if (!isStatus(e, 403) && !isStatus(e, 404)) throw e;
+		}
 		return {
 			owner: data.owner.login,
 			name: data.name,
 			ownerId: Number(data.owner.id),
 			repoId: Number(data.id),
-			defaultBranch: data.default_branch
+			defaultBranch: data.default_branch,
+			subjectHasIds: subjectHasIds(prefix, data.created_at ?? null)
 		};
 	}
 	async ensureEnvironment(r, environment) {
@@ -109972,6 +109995,7 @@ async function setupClaudeOidc(values) {
 		branch: values.branch ?? facts.defaultBranch,
 		ownerId: facts.ownerId,
 		repoId: facts.repoId,
+		subjectHasIds: facts.subjectHasIds,
 		pinWorkflow: !values["no-workflow-ref"]
 	};
 	const rule = buildRuleSpec(input);
@@ -110033,6 +110057,7 @@ function initRepository(values) {
 	if (oidcVariables.length) steps.push(`Claude API through GitHub OIDC: run \`review-orchestrator setup-claude-oidc --repo <owner>/<repo>\` (add --apply to create it) to set up the environment review-orchestrator (deployment branches: default branch), the workload identity federation rule in the Claude Console and the variables ${oidcVariables.join(", ")}; or do it by hand (ANTHROPIC_WORKSPACE_ID too if the rule spans workspaces). Verify it with: gh workflow run review-orchestrator.yml -f check-claude-auth=true. See docs/anthropic-oidc.md.`);
 	if (bedrock) steps.push("Amazon Bedrock: create an IAM role trusted through GitHub OIDC, create the environment review-orchestrator (deployment branches: default branch), and set the variables AWS_ROLE_ARN and AWS_REGION there. See docs/bedrock.md.");
 	steps.push(`Pin ${workflowKind === "reusable" ? reusableWorkflowRef(actionRef) : actionRef} in the workflow to a commit SHA once you have tried it.`);
+	steps.push("On a public repository, allow pull_request_target for this workflow: Settings > Actions > Policies, a new active policy that targets .github/workflows/review-orchestrator.yml, with Restrict events allowing pull_request_target, pull_request_review, issue_comment and workflow_dispatch. GitHub blocks pull_request_target there by default since 2026-12-02, and the run then fails at startup with no job.");
 	steps.push("Commit both files to the default branch. The policy is read from the base branch, so it applies to pull requests opened after the merge.");
 	console.log("Next:");
 	steps.forEach((step, i) => console.log(`  ${i + 1}. ${step}`));

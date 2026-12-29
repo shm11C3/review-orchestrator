@@ -36,7 +36,13 @@ nothing is gated until you switch to `enforce`.
      --policy .review-policy.yaml --no-llm
    ```
 
-4. Open a pull request. It gets a `review:L0`-`review:L4` label and a neutral `review-gate`
+4. On a public repository, allow `pull_request_target` for this workflow, or every run fails
+   at startup with no job: GitHub blocks that event by default since 2026-12-02. In
+   Settings > Actions > Policies, add an active policy that targets
+   `.github/workflows/review-orchestrator.yml`, with "Restrict events" allowing
+   `pull_request_target`, `pull_request_review`, `issue_comment` and `workflow_dispatch`.
+
+5. Open a pull request. It gets a `review:L0`-`review:L4` label and a neutral `review-gate`
    check that explains the decision.
 
 The workflow calls `shm11C3/review-orchestrator/.github/workflows/review.yml@v0`, which

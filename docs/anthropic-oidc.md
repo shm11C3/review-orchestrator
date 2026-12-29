@@ -83,9 +83,11 @@ overwrites the subject.**
   With the reusable workflow, `workflow_ref` (and `sub`) still name your calling workflow
   file; the reusable file appears in `job_workflow_ref`, so the condition above is unchanged.
 - Use a dedicated workspace with a spend limit for the reviews.
-- Repositories created after 2026-07-15 may use the subject
-  `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:review-orchestrator`; compare it
-  with the `sub` logged in step 4.
+- Repositories created, renamed or transferred after 2026-07-15 use the subject
+  `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:review-orchestrator` instead.
+  `setup-claude-oidc` picks the right form. By hand, look at `sub_claim_prefix` in
+  `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`, or at the `sub` logged in
+  step 4.
 - A broad subject such as `repo:<owner>/*` also matches workflows that run for pull
   requests from forks. Trust the environment, as in [docs/bedrock.md](bedrock.md).
 
@@ -142,6 +144,9 @@ secret and its line in the workflow.
 
 ## Troubleshooting
 
+- **The run ends as "Startup failure" with no job, on pull requests only.** GitHub blocks
+  `pull_request_target` in public repositories by default; allow it as described in the
+  README, "The workflow uses `pull_request_target`".
 - **The Console's test step (or its sample workflow) fails.** By design: it runs without
   the environment and from another workflow file, so a rule that requires the environment
   `review-orchestrator` (and a `workflow_ref`) rejects it. Verify with step 4 instead.

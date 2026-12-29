@@ -9,6 +9,7 @@ import type {
   RepoFacts,
   RuleSpec,
 } from "./claude-oidc.js";
+import { subjectHasIds } from "./claude-oidc.js";
 
 const isStatus = (e: unknown, status: number): boolean =>
   typeof e === "object" && e !== null && (e as { status?: number }).status === status;
@@ -38,12 +39,23 @@ export class OctokitSetupPort implements GitHubSetupPort {
       owner: r.owner,
       repo: r.repo,
     });
+    let prefix: string | null = null;
+    try {
+      const sub = await this.octokit.request(
+        "GET /repos/{owner}/{repo}/actions/oidc/customization/sub",
+        { owner: r.owner, repo: r.repo },
+      );
+      prefix = (sub.data as { sub_claim_prefix?: string }).sub_claim_prefix ?? null;
+    } catch (e) {
+      if (!isStatus(e, 403) && !isStatus(e, 404)) throw e;
+    }
     return {
       owner: data.owner.login,
       name: data.name,
       ownerId: Number(data.owner.id),
       repoId: Number(data.id),
       defaultBranch: data.default_branch,
+      subjectHasIds: subjectHasIds(prefix, data.created_at ?? null),
     };
   }
 

@@ -19,6 +19,8 @@ export interface RepoFacts {
   ownerId: number;
   repoId: number;
   defaultBranch: string;
+  /** The `sub` of its OIDC tokens names the owner and repository IDs (see subjectHasIds). */
+  subjectHasIds: boolean;
 }
 
 export interface SetupInput {
@@ -28,6 +30,7 @@ export interface SetupInput {
   branch: string;
   ownerId: number;
   repoId: number;
+  subjectHasIds: boolean;
   /** Pin the rule to the workflow file with a CEL condition. */
   pinWorkflow: boolean;
 }
@@ -45,6 +48,21 @@ export interface RuleSpec {
 
 const SAFE_NAME = /^[A-Za-z0-9_.-]+$/;
 const SAFE_BRANCH = /^[A-Za-z0-9_./-]+$/;
+
+/** Repositories created from this day on get the ID-based `sub`; so do later renames. */
+const ID_SUBJECT_SINCE = Date.parse("2026-07-15T00:00:00Z");
+
+/**
+ * Whether GitHub issues `repo:owner@id/repo@id:...` instead of `repo:owner/repo:...`. The
+ * federation rule matches the subject exactly, so the wrong form rejects every token.
+ * GitHub's own preview of the prefix decides; the creation date is the fallback when it
+ * cannot be read. (`use_immutable_subject` is only the opt-in: it is false for a
+ * repository that has the ID form by default.)
+ */
+export function subjectHasIds(prefix: string | null, createdAt: string | null): boolean {
+  if (prefix) return /^repo:[^/@]+@\d+\/[^/@]+@\d+$/.test(prefix);
+  return createdAt !== null && Date.parse(createdAt) >= ID_SUBJECT_SINCE;
+}
 
 /** Values go into a CEL string and a subject; refuse anything that could break out of them. */
 export function validateSetupInput(i: SetupInput): void {
@@ -79,7 +97,9 @@ export function buildRuleSpec(i: SetupInput): RuleSpec {
     serviceAccountName: base,
     issuerUrl: GITHUB_OIDC_ISSUER,
     // No trailing `*`: Anthropic matches the subject exactly, so only this environment.
-    subject: `repo:${owner}/${repo}:environment:${i.environment}`,
+    subject: i.subjectHasIds
+      ? `repo:${owner}@${i.ownerId}/${repo}@${i.repoId}:environment:${i.environment}`
+      : `repo:${owner}/${repo}:environment:${i.environment}`,
     // The IDs stop a renamed or deleted owner or repository, registered again by someone
     // else, from satisfying the name-based claims.
     claims: {

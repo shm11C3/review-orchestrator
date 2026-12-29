@@ -78050,6 +78050,18 @@ function buildAdapters(policy, env, llmFactory = (c) => createLlmClient(c, env),
 const TRIAGE_MAINTAINER_REASON = "maintainer required by triage";
 /** Line in the check run summary next to the triage reasons. */
 const TRIAGE_MAINTAINER_NOTE = "Maintainer required by triage.";
+/** `triage.error` of a run that left triage out on purpose (`--no-llm`). */
+const TRIAGE_SKIPPED_ERROR = "triage skipped (--no-llm)";
+/** Gate reason when triage failed at a level without a reviewer. */
+const LEVEL_NOT_JUDGED_REASON = "triage failed, so nobody checked whether this change needs a review";
+/**
+* Whether the change would pass unread only because triage failed: the path rules give a
+* level without a reviewer, and the model that could have raised it did not answer
+* (ADR 0029). At a level with reviewers the change is still reviewed.
+*/
+function levelNotJudged(policy, strategy, triage) {
+	return policy.triage !== void 0 && strategy.type === "skip" && !triage.ok && triage.error !== "triage skipped (--no-llm)";
+}
 /**
 * Whether triage asked for a maintainer and the policy lets it. A failed triage never does
 * (failures fall back toward the rules), and the flag can only add a maintainer.
@@ -78059,11 +78071,12 @@ function triageAsksForMaintainer(policy, triage) {
 }
 /**
 * The one place that decides whether a maintainer must approve: a rule's `require_human`,
-* the strategy's `require_human`, triage with `triage.require_human` on, or the size of the
-* change (`require_human_above`). Each source can only add the requirement.
+* the strategy's `require_human`, triage with `triage.require_human` on, a failed triage at a
+* level without a reviewer, or the size of the change (`require_human_above`). Each source
+* can only add the requirement.
 */
 function maintainerRequirement(policy, rule, strategy, triage, size) {
-	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human || size?.above !== void 0;
+	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human || levelNotJudged(policy, strategy, triage) || size?.above !== void 0;
 	const fromTriage = triageAsksForMaintainer(policy, triage);
 	return {
 		required: fromConfig || fromTriage,
@@ -78079,6 +78092,7 @@ function maintainerSources(policy, d) {
 		rules: policy.rules.filter((r) => r.require_human && matched.has(r.name)).map((r) => r.name),
 		...byStrategy ? { strategy: d.strategyLevel } : {},
 		triage: triageAsksForMaintainer(policy, d.triage),
+		...strategy && levelNotJudged(policy, strategy, d.triage) ? { levelNotJudged: true } : {},
 		...d.size?.above ? { size: d.size.above } : {}
 	};
 }
@@ -78137,7 +78151,7 @@ function renderSummary(d) {
 	lines.push(`| Triage | ${d.triage.ok ? `${d.triage.proposedLevel}${d.triage.requiresMaintainer ? " (asks for a maintainer)" : ""}` : `unavailable (${esc(d.triage.error ?? "not configured")})`} |`);
 	const first = d.triage.decisionModel;
 	if (first) {
-		const answer = first.level === void 0 ? `failed (${esc(first.error ?? "unknown error")})` : `${first.level} (probability ${(first.probability ?? 0).toFixed(2)})`;
+		const answer = first.level === void 0 ? `failed (${esc(first.error ?? "unknown error")})` : `${first.level} (probability ${(first.probability ?? 0).toFixed(2)}${first.maintainerProbability === void 0 ? "" : `, maintainer needed ${first.maintainerProbability.toFixed(2)}`})`;
 		const use = first.used ? "used, the LLM was not asked" : first.stage === "shadow" ? "recorded only" : first.level === void 0 ? "the LLM decided" : `not sure enough (needs ${first.minConfidence}), the LLM decided`;
 		lines.push(`| Triage decision model | ${esc(first.model)}: ${answer}; ${use} |`);
 	}
@@ -78538,9 +78552,51 @@ function followSample(s, sample) {
 }
 /** Gate reason when `approval.human` includes `merge` and a maintainer requirement applies. */
 const AT_MERGE_REASON = "a maintainer decides at merge";
+/** Ends the reason of a hold that a maintainer's approval of this commit cleared. */
+const CLEARED_BY_MAINTAINER = "cleared by maintainer approval";
+/** The required reviewers whose review is missing because they are unavailable or failed. */
+function deadReviewers(strategy, steps, level) {
+	if (strategy.type === "skip") return [];
+	const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
+	if (required.some(isOpen$1)) return [];
+	const live = required.filter((s) => s.state !== "skipped");
+	if (strategy.type === "handoff" && live.some(reviewedThisHead) || strategy.type === "cascade" && heldAsPartial(strategy, steps, level)) return [];
+	return (strategy.type === "review" ? live : live.slice(-1)).filter(isDead$1).map((s) => s.reviewer);
+}
+/** A required review that is missing, when nothing that counts at this level replaces it. */
+function reviewHold(strategy, steps, level) {
+	const dead = deadReviewers(strategy, steps, level);
+	if (dead.length === 0) return void 0;
+	const names = dead.join(", ");
+	const fb = steps.find((s) => s.role === "fallback");
+	const clearable = strategy.type !== "cascade";
+	if (!fb) return {
+		reason: strategy.type === "handoff" ? `required reviewer unavailable (${names}) and nobody else reviewed this commit` : `required reviewer unavailable (${names}) and no fallback configured`,
+		clearable
+	};
+	if (isOpen$1(fb)) return void 0;
+	if (fb.state !== "completed") return {
+		reason: `required reviewer and fallback both unavailable (${names}, ${fb.reviewer})`,
+		clearable
+	};
+	if (compareLevel(level, "L3") >= 0) return {
+		reason: `fallback ${fb.reviewer} reviewed instead of ${names}; at ${level} this does not satisfy the required review`,
+		clearable: false
+	};
+}
+/**
+* The reason the gate waits for a maintainer because the reviewers were unavailable, so
+* nobody reviewed this commit; undefined when something else holds it. That is no fault of
+* the change, so an approval clears it. Built from reviewer names only.
+*/
+function missingReview(strategy, steps, level) {
+	const hold = reviewHold(strategy, steps, level);
+	return hold?.clearable ? hold.reason : void 0;
+}
 /**
 * Merge gate (spec §7.1). A fallback satisfies the requirement only below L3; at L3+
-* it leaves the gate at action_required so a maintainer decides.
+* it leaves the gate at action_required so a maintainer decides. The caller sets
+* `humanRequired` when `missingReview` has a reason.
 */
 function evaluateGate(input) {
 	const { strategy, steps } = input;
@@ -78555,24 +78611,17 @@ function evaluateGate(input) {
 			pending = true;
 			reasons.push("waiting for required reviewers");
 		} else {
-			const live = required.filter((s) => s.state !== "skipped");
-			const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead) || strategy.type === "cascade" && heldAsPartial(strategy, steps, input.level);
-			const last = strategy.type === "review" ? live : live.slice(-1);
-			const dead = satisfied ? [] : last.filter(isDead$1);
-			if (dead.length > 0) {
-				const names = dead.map((d) => d.reviewer).join(", ");
-				if (!fb) {
-					blocked = true;
-					reasons.push(strategy.type === "handoff" ? `required reviewer unavailable (${names}) and nobody else reviewed this commit` : `required reviewer unavailable (${names}) and no fallback configured`);
-				} else if (isOpen$1(fb)) {
+			const names = deadReviewers(strategy, steps, input.level).join(", ");
+			const hold = reviewHold(strategy, steps, input.level);
+			if (hold?.clearable && input.humanApproved) reasons.push(`${hold.reason}; ${CLEARED_BY_MAINTAINER}`);
+			else if (hold) {
+				if (hold.clearable && !input.humanAtMerge) awaitingApproval = true;
+				else blocked = true;
+				reasons.push(hold.reason);
+			} else if (names && fb) {
+				if (isOpen$1(fb)) {
 					pending = true;
 					reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
-				} else if (fb.state !== "completed") {
-					blocked = true;
-					reasons.push(`required reviewer and fallback both unavailable (${names}, ${fb.reviewer})`);
-				} else if (compareLevel(input.level, "L3") >= 0) {
-					blocked = true;
-					reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}; at ${input.level} this does not satisfy the required review`);
 				} else reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}`);
 			}
 		}
@@ -78590,7 +78639,7 @@ function evaluateGate(input) {
 	}
 	const atMerge = Boolean(input.humanAtMerge) && !input.humanApproved;
 	if (input.blockReason) {
-		if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
+		if (input.humanApproved) reasons.push(`${input.blockReason}; ${CLEARED_BY_MAINTAINER}`);
 		else if (atMerge) {
 			blocked = true;
 			reasons.push(input.blockReason);
@@ -79235,9 +79284,12 @@ function whyNeeded(d, policy) {
 	}
 	if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
 	if (src.triage) parts.push("triage asked for a maintainer");
+	if (src.levelNotJudged) parts.push(`triage failed, so nobody checked whether this change needs more than ${d.strategyLevel}, which has no reviewer`);
 	if (src.size) parts.push(`the change is large: ${src.size}`);
 	const strategy = strategyFor(policy, d.strategyLevel);
-	if (unreviewedHead(strategy, d.steps)) parts.push("a required reviewer was unavailable and no other review covers this commit");
+	const missing = missingReview(strategy, d.steps, d.strategyLevel);
+	if (missing) parts.push(missing);
+	else if (unreviewedHead(strategy, d.steps)) parts.push("a required reviewer was unavailable and no other review covers this commit");
 	for (const s of partialReviews(strategy, d.steps, d.strategyLevel)) parts.push(`${code(s.reviewer)} could not read the whole diff: ${unreadList(s)}`);
 	if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
 	return `${parts.join("; ")}.`;
@@ -79261,7 +79313,7 @@ function codeRabbitHint(d, policy) {
 		...s,
 		changesRequested: false
 	} : s);
-	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.size !== void 0 || blockingFinding(strategy, others) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps, d.strategyLevel).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
+	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.levelNotJudged === true || src.size !== void 0 || blockingFinding(strategy, others) !== void 0 || missingReview(strategy, d.steps, d.strategyLevel) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps, d.strategyLevel).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 /**
 * The comment saying how to approve while the gate waits for a maintainer, or a short note
@@ -87916,7 +87968,7 @@ async function decide(opts) {
 	const triage = decisionModel ? await triageWithDecisionModel(decisionModel.stage, () => askDecisionModel(() => connectDecisionModel(decisionModel), decisionModel, ctx, rule, maxPatchChars, guidance, exclude), askLlm) : await askLlm();
 	if (triage.decisionModel?.error) log(`triage decision model failed: ${triage.decisionModel.error}`);
 	if (!policy.triage?.require_human) delete triage.requiresMaintainer;
-	if (opts.noLlm && policy.triage) triage.error = "triage skipped (--no-llm)";
+	if (opts.noLlm && policy.triage) triage.error = TRIAGE_SKIPPED_ERROR;
 	const checkers = runCheckers(ctx, policy);
 	let commits = null;
 	if (waiverCandidate(policy, rule)) try {
@@ -88041,8 +88093,8 @@ const WAITED_FOR = /* @__PURE__ */ new Set([
 ]);
 const unique = (xs) => [...new Set(xs)];
 const isOpen = (s) => s.state === "planned" || s.state === "triggered";
-/** `evaluateGate`'s reasons that block because a required review is missing. */
-const isReviewerBlocker = (r) => r.startsWith("required reviewer") || r.includes("does not satisfy the required review");
+/** `evaluateGate`'s reasons that hold because a required review is missing. */
+const isReviewerBlocker = (r) => !r.endsWith("cleared by maintainer approval") && (r.startsWith("required reviewer") || r.includes("does not satisfy the required review"));
 /**
 * What asks for a maintainer, as short phrases: the findings that hold the gate, then the
 * rules, the strategy, triage and the size. Built from reviewer names, rule names and levels only.
@@ -88060,6 +88112,7 @@ function maintainerWhy(i) {
 	if (i.sources.rules.length > 0) parts.push(`${i.sources.rules.length === 1 ? "rule" : "rules"} ${i.sources.rules.join(", ")}`);
 	if (i.sources.strategy) parts.push(`${i.sources.strategy} strategy`);
 	if (i.sources.triage) parts.push("triage");
+	if (i.sources.levelNotJudged) parts.push("review level not judged");
 	if (i.sources.size) parts.push(`large change: ${i.sources.size}`);
 	return parts;
 }
@@ -88287,13 +88340,14 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	}
 	const methods = run.policy.approval.human;
 	const atMerge = methods.includes("merge");
+	const missing = missingReview(strategy, steps, decision.strategyLevel);
 	const blockReason = [
 		blockingFinding(strategy, steps, atMerge),
-		unreviewedHead(strategy, steps, atMerge),
+		missing ? void 0 : unreviewedHead(strategy, steps, atMerge),
 		partlyReadHead(strategy, steps, decision.strategyLevel, atMerge)
 	].filter(Boolean).join("; ") || void 0;
 	const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage, decision.size);
-	const humanRequired = requirement.required || blockReason !== void 0;
+	const humanRequired = requirement.required || blockReason !== void 0 || missing !== void 0;
 	const human = humanRequired && methods.some((m) => m !== "merge") ? await evaluateHumanApproval({
 		gh: run.gh,
 		repo: run.repo,
@@ -88321,6 +88375,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	});
 	if (run.ctx.draft) gate.reasons.unshift("draft pull request: reviewers are not started until it is ready");
 	if (requirement.byTriage && blockReason === void 0 && !human.approved) gate.reasons.push(TRIAGE_MAINTAINER_REASON);
+	if (levelNotJudged(run.policy, strategy, decision.triage) && !human.approved) gate.reasons.push(LEVEL_NOT_JUDGED_REASON);
 	if (decision.size?.above && !human.approved) gate.reasons.push(`large change: ${decision.size.above}`);
 	gate.headline = gateHeadline({
 		gate,
@@ -88530,7 +88585,7 @@ async function handlePullRequest(opts) {
 	};
 	const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
 	const previous = extractDecision(existing?.summary);
-	const reuse = !opts.fresh && previous !== null && previous.headSha === ctx.headSha && previous.policyHash === loaded.hash && !hasLlmReviewWithoutVerdict(previous, loaded.policy);
+	const reuse = !opts.fresh && previous !== null && previous.headSha === ctx.headSha && previous.policyHash === loaded.hash && !hasLlmReviewWithoutVerdict(previous, loaded.policy) && (opts.existingOnly || opts.noLlm || (opts.clicks ?? []).length > 0 || previous.gate.humanApproved || previous.steps.length > 0 || !levelNotJudged(loaded.policy, strategyFor(loaded.policy, previous.strategyLevel), previous.triage));
 	if (opts.existingOnly && !reuse) {
 		const sha = ctx.headSha.slice(0, 7);
 		const skipped = previous !== null && previous.headSha === ctx.headSha ? "the policy changed since the decision; the pull request run decides it again" : `no decision for ${sha} yet; the pull request run decides it`;

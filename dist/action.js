@@ -95999,6 +95999,18 @@ function buildAdapters(policy, env, llmFactory = (c) => createLlmClient(c, env),
 const TRIAGE_MAINTAINER_REASON = "maintainer required by triage";
 /** Line in the check run summary next to the triage reasons. */
 const TRIAGE_MAINTAINER_NOTE = "Maintainer required by triage.";
+/** `triage.error` of a run that left triage out on purpose (`--no-llm`). */
+const TRIAGE_SKIPPED_ERROR = "triage skipped (--no-llm)";
+/** Gate reason when triage failed at a level without a reviewer. */
+const LEVEL_NOT_JUDGED_REASON = "triage failed, so nobody checked whether this change needs a review";
+/**
+* Whether the change would pass unread only because triage failed: the path rules give a
+* level without a reviewer, and the model that could have raised it did not answer
+* (ADR 0029). At a level with reviewers the change is still reviewed.
+*/
+function levelNotJudged(policy, strategy, triage) {
+	return policy.triage !== void 0 && strategy.type === "skip" && !triage.ok && triage.error !== "triage skipped (--no-llm)";
+}
 /**
 * Whether triage asked for a maintainer and the policy lets it. A failed triage never does
 * (failures fall back toward the rules), and the flag can only add a maintainer.
@@ -96008,11 +96020,12 @@ function triageAsksForMaintainer(policy, triage) {
 }
 /**
 * The one place that decides whether a maintainer must approve: a rule's `require_human`,
-* the strategy's `require_human`, triage with `triage.require_human` on, or the size of the
-* change (`require_human_above`). Each source can only add the requirement.
+* the strategy's `require_human`, triage with `triage.require_human` on, a failed triage at a
+* level without a reviewer, or the size of the change (`require_human_above`). Each source
+* can only add the requirement.
 */
 function maintainerRequirement(policy, rule, strategy, triage, size) {
-	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human || size?.above !== void 0;
+	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human || levelNotJudged(policy, strategy, triage) || size?.above !== void 0;
 	const fromTriage = triageAsksForMaintainer(policy, triage);
 	return {
 		required: fromConfig || fromTriage,
@@ -96028,6 +96041,7 @@ function maintainerSources(policy, d) {
 		rules: policy.rules.filter((r) => r.require_human && matched.has(r.name)).map((r) => r.name),
 		...byStrategy ? { strategy: d.strategyLevel } : {},
 		triage: triageAsksForMaintainer(policy, d.triage),
+		...strategy && levelNotJudged(policy, strategy, d.triage) ? { levelNotJudged: true } : {},
 		...d.size?.above ? { size: d.size.above } : {}
 	};
 }
@@ -96086,7 +96100,7 @@ function renderSummary(d) {
 	lines.push(`| Triage | ${d.triage.ok ? `${d.triage.proposedLevel}${d.triage.requiresMaintainer ? " (asks for a maintainer)" : ""}` : `unavailable (${esc(d.triage.error ?? "not configured")})`} |`);
 	const first = d.triage.decisionModel;
 	if (first) {
-		const answer = first.level === void 0 ? `failed (${esc(first.error ?? "unknown error")})` : `${first.level} (probability ${(first.probability ?? 0).toFixed(2)})`;
+		const answer = first.level === void 0 ? `failed (${esc(first.error ?? "unknown error")})` : `${first.level} (probability ${(first.probability ?? 0).toFixed(2)}${first.maintainerProbability === void 0 ? "" : `, maintainer needed ${first.maintainerProbability.toFixed(2)}`})`;
 		const use = first.used ? "used, the LLM was not asked" : first.stage === "shadow" ? "recorded only" : first.level === void 0 ? "the LLM decided" : `not sure enough (needs ${first.minConfidence}), the LLM decided`;
 		lines.push(`| Triage decision model | ${esc(first.model)}: ${answer}; ${use} |`);
 	}
@@ -96142,6 +96156,401 @@ function renderSummary(d) {
 	}
 	lines.push("", embedDecision(d));
 	return lines.join("\n");
+}
+
+// src/core/sampling.ts
+/**
+* Deterministic number in [0, 1) derived from the inputs, so replaying a decision
+* makes the same audit choice.
+*/
+function deterministicUnit(...parts) {
+	const hex = createHash("sha256").update(parts.join(":")).digest("hex").slice(0, 8);
+	return Number.parseInt(hex, 16) / 4294967296;
+}
+
+// src/core/strategy.ts
+function strategyFor(policy, level) {
+	const s = policy.strategies[level];
+	if (!s) throw new Error(`no strategy for ${level}`);
+	return s;
+}
+function step(reviewer, role) {
+	return {
+		reviewer,
+		role,
+		state: "planned"
+	};
+}
+/**
+* The sampled second review for this pull request, or null. The choice depends on the
+* repository, the pull request number and the level only, so every head commit of a pull
+* request gets the same answer.
+*/
+function sampleFor(policy, level, key) {
+	const s = strategyFor(policy, level);
+	if (!key || !("sample" in s) || !s.sample) return null;
+	const { reviewers, rate } = s.sample;
+	if (!(deterministicUnit(key.repo, String(key.pr), level, "sample") < rate)) return null;
+	return {
+		reviewers: [...reviewers],
+		rate
+	};
+}
+/**
+* Initial review steps for a strategy. Cascade and fallback steps start dormant and are
+* only triggered by `advance`. Audit steps run the strategy of the pre-downgrade level.
+*/
+function planSteps(policy, level, auditLevel, sampleKey) {
+	const s = strategyFor(policy, level);
+	const steps = [];
+	if (s.type === "review") for (const r of s.reviewers) steps.push(step(r, "primary"));
+	else if (s.type === "cascade" || s.type === "handoff") s.reviewers.forEach((r, i) => {
+		steps.push(step(r, i === 0 ? "primary" : "cascade"));
+	});
+	if ("fallback" in s && s.fallback) steps.push(step(s.fallback, "fallback"));
+	const sampled = sampleFor(policy, level, sampleKey);
+	if (sampled) {
+		const primaries = new Set(steps.filter((x) => x.role === "primary").map((x) => x.reviewer));
+		for (const r of new Set(sampled.reviewers)) if (!primaries.has(r)) steps.push(step(r, "sample"));
+	}
+	if (auditLevel) {
+		const a = strategyFor(policy, auditLevel);
+		const auditReviewers = a.type === "skip" ? [] : a.reviewers;
+		const already = new Set(steps.filter((x) => x.role !== "fallback").map((x) => x.reviewer));
+		for (const r of auditReviewers) if (!already.has(r)) steps.push(step(r, "audit"));
+	}
+	return steps;
+}
+const isOpen$1 = (s) => s.state === "planned" || s.state === "triggered";
+const isDead$1 = (s) => s.state === "unavailable" || s.state === "failed";
+/** Completed by a review of this very head, not one carried from an earlier commit. */
+const reviewedThisHead = (s) => s.state === "completed" && s.reviewedHead === void 0 && !s.approvalOnly;
+function escalates(s, min) {
+	if (isDead$1(s)) return true;
+	if (s.state !== "completed") return false;
+	if (s.unread) return true;
+	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
+	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
+}
+/**
+* Move the plan forward: returns the updated steps and the indexes to trigger now.
+* Pure: the caller triggers the reviewers and writes their observations back.
+*/
+function advance(steps, strategy) {
+	const next = steps.map((s) => ({ ...s }));
+	const toTrigger = [];
+	next.forEach((s, i) => {
+		if (s.state === "planned" && (s.role === "primary" || s.role === "audit" || s.role === "sample")) toTrigger.push(i);
+	});
+	if (strategy.type === "cascade") {
+		const chain = next.map((s, i) => ({
+			s,
+			i
+		})).filter(({ s }) => s.role === "primary" || s.role === "cascade");
+		for (let k = 0; k < chain.length - 1; k++) {
+			const cur = chain[k]?.s;
+			const nxt = chain[k + 1];
+			if (cur.state === "skipped") {
+				if (nxt.s.state === "planned") nxt.s.state = "skipped";
+				continue;
+			}
+			if (isOpen$1(cur)) break;
+			if (nxt.s.state !== "planned") continue;
+			if (escalates(cur, strategy.escalate_on.min_severity)) toTrigger.push(nxt.i);
+			else nxt.s.state = "skipped";
+		}
+	}
+	if (strategy.type === "handoff") {
+		const first = next.find((s) => s.role === "primary");
+		const second = next.findIndex((s) => s.role === "cascade");
+		const s = next[second];
+		if (first && s?.state === "planned" && !isOpen$1(first)) {
+			if (first.state === "skipped" || reviewedThisHead(first)) s.state = "skipped";
+			else toTrigger.push(second);
+		}
+	}
+	if (strategy.type !== "skip") {
+		const required = next.filter((s) => s.role === "primary" || s.role === "cascade");
+		const lastLive = required.toReversed().find((s) => s.state !== "skipped");
+		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
+		const fb = next[fallbackIdx];
+		if (fb && fb.state === "planned") {
+			if (strategy.type === "review" ? required.some(isDead$1) && !required.some(isOpen$1) : lastLive !== void 0 && isDead$1(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
+			else if (!required.some(isOpen$1) && !required.some(isDead$1)) fb.state = "skipped";
+		}
+	}
+	const started = [];
+	let followed = false;
+	for (const i of new Set(toTrigger)) {
+		const s = next[i];
+		const sample = next.find((x) => x.role === "sample" && x.reviewer === s.reviewer);
+		if (!sample || s.role !== "cascade" && s.role !== "fallback") {
+			started.push(i);
+			continue;
+		}
+		if (sample.state === "planned") continue;
+		next[i] = followSample(s, sample);
+		followed = true;
+	}
+	if (followed) {
+		const again = advance(next, strategy);
+		return {
+			steps: again.steps,
+			toTrigger: [.../* @__PURE__ */ new Set([...started, ...again.toTrigger])].toSorted((a, b) => a - b)
+		};
+	}
+	return {
+		steps: next,
+		toTrigger: started.toSorted((a, b) => a - b)
+	};
+}
+function followSample(s, sample) {
+	const { reviewer, role } = s;
+	const { role: _role, reviewer: _reviewer, viaSample: _via, ...result } = sample;
+	return {
+		...result,
+		reviewer,
+		role,
+		viaSample: true,
+		note: [result.note, "same review as the sample step"].filter(Boolean).join("; ")
+	};
+}
+/** Gate reason when `approval.human` includes `merge` and a maintainer requirement applies. */
+const AT_MERGE_REASON = "a maintainer decides at merge";
+/** Ends the reason of a hold that a maintainer's approval of this commit cleared. */
+const CLEARED_BY_MAINTAINER = "cleared by maintainer approval";
+/** The required reviewers whose review is missing because they are unavailable or failed. */
+function deadReviewers(strategy, steps, level) {
+	if (strategy.type === "skip") return [];
+	const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
+	if (required.some(isOpen$1)) return [];
+	const live = required.filter((s) => s.state !== "skipped");
+	if (strategy.type === "handoff" && live.some(reviewedThisHead) || strategy.type === "cascade" && heldAsPartial(strategy, steps, level)) return [];
+	return (strategy.type === "review" ? live : live.slice(-1)).filter(isDead$1).map((s) => s.reviewer);
+}
+/** A required review that is missing, when nothing that counts at this level replaces it. */
+function reviewHold(strategy, steps, level) {
+	const dead = deadReviewers(strategy, steps, level);
+	if (dead.length === 0) return void 0;
+	const names = dead.join(", ");
+	const fb = steps.find((s) => s.role === "fallback");
+	const clearable = strategy.type !== "cascade";
+	if (!fb) return {
+		reason: strategy.type === "handoff" ? `required reviewer unavailable (${names}) and nobody else reviewed this commit` : `required reviewer unavailable (${names}) and no fallback configured`,
+		clearable
+	};
+	if (isOpen$1(fb)) return void 0;
+	if (fb.state !== "completed") return {
+		reason: `required reviewer and fallback both unavailable (${names}, ${fb.reviewer})`,
+		clearable
+	};
+	if (compareLevel(level, "L3") >= 0) return {
+		reason: `fallback ${fb.reviewer} reviewed instead of ${names}; at ${level} this does not satisfy the required review`,
+		clearable: false
+	};
+}
+/**
+* The reason the gate waits for a maintainer because the reviewers were unavailable, so
+* nobody reviewed this commit; undefined when something else holds it. That is no fault of
+* the change, so an approval clears it. Built from reviewer names only.
+*/
+function missingReview(strategy, steps, level) {
+	const hold = reviewHold(strategy, steps, level);
+	return hold?.clearable ? hold.reason : void 0;
+}
+/**
+* Merge gate (spec §7.1). A fallback satisfies the requirement only below L3; at L3+
+* it leaves the gate at action_required so a maintainer decides. The caller sets
+* `humanRequired` when `missingReview` has a reason.
+*/
+function evaluateGate(input) {
+	const { strategy, steps } = input;
+	const reasons = [];
+	let pending = false;
+	let blocked = false;
+	let awaitingApproval = false;
+	if (strategy.type !== "skip") {
+		const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
+		const fb = steps.find((s) => s.role === "fallback");
+		if (required.some(isOpen$1)) {
+			pending = true;
+			reasons.push("waiting for required reviewers");
+		} else {
+			const names = deadReviewers(strategy, steps, input.level).join(", ");
+			const hold = reviewHold(strategy, steps, input.level);
+			if (hold?.clearable && input.humanApproved) reasons.push(`${hold.reason}; ${CLEARED_BY_MAINTAINER}`);
+			else if (hold) {
+				if (hold.clearable && !input.humanAtMerge) awaitingApproval = true;
+				else blocked = true;
+				reasons.push(hold.reason);
+			} else if (names && fb) {
+				if (isOpen$1(fb)) {
+					pending = true;
+					reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
+				} else reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}`);
+			}
+		}
+	}
+	for (const sample of steps.filter((s) => s.role === "sample" && isOpen$1(s))) {
+		pending = true;
+		reasons.push(`waiting for the sampled reviewer ${sample.reviewer}`);
+	}
+	if (!pending) {
+		const asked = steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.verdict === "request_changes");
+		if (asked.length > 0) {
+			blocked = true;
+			for (const s of asked) reasons.push(`${s.reviewer} requested changes${s.verdictReason ? `: ${s.verdictReason}` : ""}`);
+		}
+	}
+	const atMerge = Boolean(input.humanAtMerge) && !input.humanApproved;
+	if (input.blockReason) {
+		if (input.humanApproved) reasons.push(`${input.blockReason}; ${CLEARED_BY_MAINTAINER}`);
+		else if (atMerge) {
+			blocked = true;
+			reasons.push(input.blockReason);
+		} else {
+			awaitingApproval = true;
+			reasons.push(input.blockReason);
+		}
+	}
+	if (input.humanRequired && !input.humanApproved) {
+		if (atMerge) reasons.push(AT_MERGE_REASON);
+		else {
+			awaitingApproval = true;
+			reasons.push(input.humanReason ?? "maintainer approval required");
+		}
+	}
+	const enforced = pending ? "pending" : blocked || awaitingApproval ? "action_required" : "success";
+	const awaitingMaintainer = enforced === "action_required" && !blocked;
+	if (enforced === "success" && reasons.length === 0) reasons.push("all requirements met");
+	return {
+		conclusion: input.mode === "shadow" ? "neutral" : enforced,
+		enforcedConclusion: enforced,
+		reasons,
+		humanRequired: input.humanRequired,
+		humanApproved: input.humanApproved,
+		...input.approvals?.length ? { approvals: input.approvals } : {},
+		...atMerge ? { humanAtMerge: true } : {},
+		...awaitingMaintainer ? { awaitingMaintainer: true } : {}
+	};
+}
+/** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
+const BLOCK_ON_MARKER = "(block_on ";
+/**
+* The holds findings put on the gate (`block_on`); empty when there are none. Only completed
+* primary, cascade, fallback and sample steps count, and audit steps never block; a step
+* that ended unavailable after it had verified findings counts for those. A step blocks
+* when it reported a severity at or above the threshold, or (with `change_requests`) when
+* its review requested changes. A reviewer that cannot report severity (for example
+* CodeRabbit, whose output is not parsed for severity) and did not request changes never
+* blocks, however many findings it has.
+*/
+function blockingHolds(strategy, steps) {
+	if (strategy.type === "skip" || !strategy.block_on) return [];
+	const min = strategy.block_on.min_severity;
+	const counted = steps.filter((s) => s.role !== "audit" && (s.state === "completed" || s.state === "unavailable" && s.maxSeverity !== void 0));
+	const holds = [];
+	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
+	if (hits.length > 0) {
+		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
+		holds.push({
+			reviewers: hits.map((s) => s.reviewer),
+			severity: worst
+		});
+	}
+	if (strategy.block_on.change_requests) {
+		const requested = counted.filter((s) => s.changesRequested);
+		if (requested.length > 0) holds.push({
+			reviewers: requested.map((s) => s.reviewer),
+			severity: null
+		});
+	}
+	return holds;
+}
+/** The reason the gate is blocked by findings (see `blockingHolds`), or undefined. */
+function blockingFinding(strategy, steps, atMerge = false) {
+	if (strategy.type === "skip" || !strategy.block_on) return void 0;
+	const min = strategy.block_on.min_severity;
+	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+	const reasons = blockingHolds(strategy, steps).map(({ reviewers, severity }) => {
+		const names = reviewers.join(", ");
+		return severity ? `${names} reported a ${severity} finding ${BLOCK_ON_MARKER}${min}); ${who}` : `${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`;
+	});
+	return reasons.length > 0 ? reasons.join("; ") : void 0;
+}
+/** Present in the reason that `unreviewedHead` produces. */
+const UNREVIEWED_HEAD_MARKER = "(required review unavailable)";
+/**
+* The reason the gate waits for a maintainer because nobody reviewed this head: a required
+* reviewer is unavailable, and what stands in for it is a result carried from an earlier
+* commit (ADR 0021). While the required reviewer works, a carried result is fine (ADR 0019).
+*/
+function unreviewedHead(strategy, steps, atMerge = false) {
+	if (strategy.type === "skip") return void 0;
+	const counted = steps.filter((s) => s.role !== "audit");
+	const dead = counted.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead$1(s));
+	if (dead.length === 0 || counted.some(isOpen$1)) return void 0;
+	const done = counted.filter((s) => s.state === "completed");
+	const carried = done.filter((s) => s.reviewedHead !== void 0 || s.approvalOnly);
+	if (carried.length === 0 || carried.length < done.length) return void 0;
+	const names = [...new Set(carried.map((s) => s.reviewer))].join(", ");
+	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+	return `${names} did not review this commit ${UNREVIEWED_HEAD_MARKER}, ${dead.map((s) => s.reviewer).join(", ")} could not; ${who}`;
+}
+/**
+* A cascade that moved on only because a review was partial, to reviewers that could not
+* review: the partial review stands and `partlyReadHead` holds the gate, so a maintainer's
+* approval clears it. A dead reviewer after a serious finding still blocks.
+*/
+function heldAsPartial(strategy, steps, level) {
+	const partial = partialReviews(strategy, steps, level);
+	return partial.length > 0 && !steps.some((s) => s.role === "fallback" && isOpen$1(s)) && partial.every(({ unread: _unread, ...s }) => !escalates(s, strategy.escalate_on.min_severity));
+}
+/** Present in the reason that `partlyReadHead` produces. */
+const PARTLY_READ_MARKER = "(diff not read in full)";
+/** The required reviews of this head that cover only part of the diff, if nothing covers it all. */
+function partialReviews(strategy, steps, level) {
+	if (strategy.type === "skip") return [];
+	const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
+	if (counted.some((s) => s.state === "triggered")) return [];
+	const replaces = strategy.type !== "cascade" || compareLevel(level, "L3") < 0;
+	const done = counted.filter((s) => reviewedThisHead(s) && (replaces || s.role !== "fallback"));
+	if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
+	return done.filter((s) => s.unread);
+}
+/**
+* The reason the gate waits for a maintainer because a reviewer was not shown the whole diff
+* (ADR 0026). That is no fault of the change, so it is not a request for changes.
+*/
+function partlyReadHead(strategy, steps, level, atMerge = false) {
+	const partial = partialReviews(strategy, steps, level);
+	if (partial.length === 0) return void 0;
+	const names = [...new Set(partial.map((s) => s.reviewer))].join(", ");
+	const files = Math.max(...partial.map((s) => s.unread?.files ?? 0));
+	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+	return `${names} did not read everything ${PARTLY_READ_MARKER}${files > 0 ? `, ${files} file(s) left` : ""}; ${who}`;
+}
+function foundSomething(s, min) {
+	if (s.state !== "completed") return false;
+	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
+	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
+}
+/**
+* Whether this decision should be flagged `review-miss:candidate` (spec §6.4):
+* - shadow: a reviewer that ran at the original level found something serious, so the
+*   downgrade would have skipped it;
+* - applied with audit: the audit reviewers found something serious;
+* - sampled: the sample reviewer found something serious and no other reviewer did.
+*/
+function isMissCandidate(downgradeReason, audit, steps) {
+	steps = steps.filter((s) => !s.reviewedHead);
+	if (downgradeReason === "shadow") {
+		if (steps.some((s) => s.role !== "audit" && foundSomething(s, "high"))) return true;
+	} else if (downgradeReason === "applied" && audit) {
+		if (steps.some((s) => s.role === "audit" && foundSomething(s, "high"))) return true;
+	}
+	const first = steps.filter((s) => s.role !== "sample" && s.role !== "audit" && !s.viaSample);
+	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen$1) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
 }
 
 // src/github/context.ts
@@ -103692,16 +104101,6 @@ function changeSize(ctx, policy) {
 	};
 }
 
-// src/core/sampling.ts
-/**
-* Deterministic number in [0, 1) derived from the inputs, so replaying a decision
-* makes the same audit choice.
-*/
-function deterministicUnit(...parts) {
-	const hex = createHash("sha256").update(parts.join(":")).digest("hex").slice(0, 8);
-	return Number.parseInt(hex, 16) / 4294967296;
-}
-
 // src/core/resolve.ts
 const STAGE_RANK = {
 	off: 0,
@@ -103894,356 +104293,6 @@ function evaluateRules(ctx, policy) {
 		requireHuman,
 		unmatchedFiles
 	};
-}
-
-// src/core/strategy.ts
-function strategyFor(policy, level) {
-	const s = policy.strategies[level];
-	if (!s) throw new Error(`no strategy for ${level}`);
-	return s;
-}
-function step(reviewer, role) {
-	return {
-		reviewer,
-		role,
-		state: "planned"
-	};
-}
-/**
-* The sampled second review for this pull request, or null. The choice depends on the
-* repository, the pull request number and the level only, so every head commit of a pull
-* request gets the same answer.
-*/
-function sampleFor(policy, level, key) {
-	const s = strategyFor(policy, level);
-	if (!key || !("sample" in s) || !s.sample) return null;
-	const { reviewers, rate } = s.sample;
-	if (!(deterministicUnit(key.repo, String(key.pr), level, "sample") < rate)) return null;
-	return {
-		reviewers: [...reviewers],
-		rate
-	};
-}
-/**
-* Initial review steps for a strategy. Cascade and fallback steps start dormant and are
-* only triggered by `advance`. Audit steps run the strategy of the pre-downgrade level.
-*/
-function planSteps(policy, level, auditLevel, sampleKey) {
-	const s = strategyFor(policy, level);
-	const steps = [];
-	if (s.type === "review") for (const r of s.reviewers) steps.push(step(r, "primary"));
-	else if (s.type === "cascade" || s.type === "handoff") s.reviewers.forEach((r, i) => {
-		steps.push(step(r, i === 0 ? "primary" : "cascade"));
-	});
-	if ("fallback" in s && s.fallback) steps.push(step(s.fallback, "fallback"));
-	const sampled = sampleFor(policy, level, sampleKey);
-	if (sampled) {
-		const primaries = new Set(steps.filter((x) => x.role === "primary").map((x) => x.reviewer));
-		for (const r of new Set(sampled.reviewers)) if (!primaries.has(r)) steps.push(step(r, "sample"));
-	}
-	if (auditLevel) {
-		const a = strategyFor(policy, auditLevel);
-		const auditReviewers = a.type === "skip" ? [] : a.reviewers;
-		const already = new Set(steps.filter((x) => x.role !== "fallback").map((x) => x.reviewer));
-		for (const r of auditReviewers) if (!already.has(r)) steps.push(step(r, "audit"));
-	}
-	return steps;
-}
-const isOpen$1 = (s) => s.state === "planned" || s.state === "triggered";
-const isDead$1 = (s) => s.state === "unavailable" || s.state === "failed";
-/** Completed by a review of this very head, not one carried from an earlier commit. */
-const reviewedThisHead = (s) => s.state === "completed" && s.reviewedHead === void 0 && !s.approvalOnly;
-function escalates(s, min) {
-	if (isDead$1(s)) return true;
-	if (s.state !== "completed") return false;
-	if (s.unread) return true;
-	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
-	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
-}
-/**
-* Move the plan forward: returns the updated steps and the indexes to trigger now.
-* Pure: the caller triggers the reviewers and writes their observations back.
-*/
-function advance(steps, strategy) {
-	const next = steps.map((s) => ({ ...s }));
-	const toTrigger = [];
-	next.forEach((s, i) => {
-		if (s.state === "planned" && (s.role === "primary" || s.role === "audit" || s.role === "sample")) toTrigger.push(i);
-	});
-	if (strategy.type === "cascade") {
-		const chain = next.map((s, i) => ({
-			s,
-			i
-		})).filter(({ s }) => s.role === "primary" || s.role === "cascade");
-		for (let k = 0; k < chain.length - 1; k++) {
-			const cur = chain[k]?.s;
-			const nxt = chain[k + 1];
-			if (cur.state === "skipped") {
-				if (nxt.s.state === "planned") nxt.s.state = "skipped";
-				continue;
-			}
-			if (isOpen$1(cur)) break;
-			if (nxt.s.state !== "planned") continue;
-			if (escalates(cur, strategy.escalate_on.min_severity)) toTrigger.push(nxt.i);
-			else nxt.s.state = "skipped";
-		}
-	}
-	if (strategy.type === "handoff") {
-		const first = next.find((s) => s.role === "primary");
-		const second = next.findIndex((s) => s.role === "cascade");
-		const s = next[second];
-		if (first && s?.state === "planned" && !isOpen$1(first)) {
-			if (first.state === "skipped" || reviewedThisHead(first)) s.state = "skipped";
-			else toTrigger.push(second);
-		}
-	}
-	if (strategy.type !== "skip") {
-		const required = next.filter((s) => s.role === "primary" || s.role === "cascade");
-		const lastLive = required.toReversed().find((s) => s.state !== "skipped");
-		const fallbackIdx = next.findIndex((s) => s.role === "fallback");
-		const fb = next[fallbackIdx];
-		if (fb && fb.state === "planned") {
-			if (strategy.type === "review" ? required.some(isDead$1) && !required.some(isOpen$1) : lastLive !== void 0 && isDead$1(lastLive) && !required.some(isOpen$1)) toTrigger.push(fallbackIdx);
-			else if (!required.some(isOpen$1) && !required.some(isDead$1)) fb.state = "skipped";
-		}
-	}
-	const started = [];
-	let followed = false;
-	for (const i of new Set(toTrigger)) {
-		const s = next[i];
-		const sample = next.find((x) => x.role === "sample" && x.reviewer === s.reviewer);
-		if (!sample || s.role !== "cascade" && s.role !== "fallback") {
-			started.push(i);
-			continue;
-		}
-		if (sample.state === "planned") continue;
-		next[i] = followSample(s, sample);
-		followed = true;
-	}
-	if (followed) {
-		const again = advance(next, strategy);
-		return {
-			steps: again.steps,
-			toTrigger: [.../* @__PURE__ */ new Set([...started, ...again.toTrigger])].toSorted((a, b) => a - b)
-		};
-	}
-	return {
-		steps: next,
-		toTrigger: started.toSorted((a, b) => a - b)
-	};
-}
-function followSample(s, sample) {
-	const { reviewer, role } = s;
-	const { role: _role, reviewer: _reviewer, viaSample: _via, ...result } = sample;
-	return {
-		...result,
-		reviewer,
-		role,
-		viaSample: true,
-		note: [result.note, "same review as the sample step"].filter(Boolean).join("; ")
-	};
-}
-/** Gate reason when `approval.human` includes `merge` and a maintainer requirement applies. */
-const AT_MERGE_REASON = "a maintainer decides at merge";
-/**
-* Merge gate (spec §7.1). A fallback satisfies the requirement only below L3; at L3+
-* it leaves the gate at action_required so a maintainer decides.
-*/
-function evaluateGate(input) {
-	const { strategy, steps } = input;
-	const reasons = [];
-	let pending = false;
-	let blocked = false;
-	let awaitingApproval = false;
-	if (strategy.type !== "skip") {
-		const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
-		const fb = steps.find((s) => s.role === "fallback");
-		if (required.some(isOpen$1)) {
-			pending = true;
-			reasons.push("waiting for required reviewers");
-		} else {
-			const live = required.filter((s) => s.state !== "skipped");
-			const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead) || strategy.type === "cascade" && heldAsPartial(strategy, steps, input.level);
-			const last = strategy.type === "review" ? live : live.slice(-1);
-			const dead = satisfied ? [] : last.filter(isDead$1);
-			if (dead.length > 0) {
-				const names = dead.map((d) => d.reviewer).join(", ");
-				if (!fb) {
-					blocked = true;
-					reasons.push(strategy.type === "handoff" ? `required reviewer unavailable (${names}) and nobody else reviewed this commit` : `required reviewer unavailable (${names}) and no fallback configured`);
-				} else if (isOpen$1(fb)) {
-					pending = true;
-					reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
-				} else if (fb.state !== "completed") {
-					blocked = true;
-					reasons.push(`required reviewer and fallback both unavailable (${names}, ${fb.reviewer})`);
-				} else if (compareLevel(input.level, "L3") >= 0) {
-					blocked = true;
-					reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}; at ${input.level} this does not satisfy the required review`);
-				} else reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}`);
-			}
-		}
-	}
-	for (const sample of steps.filter((s) => s.role === "sample" && isOpen$1(s))) {
-		pending = true;
-		reasons.push(`waiting for the sampled reviewer ${sample.reviewer}`);
-	}
-	if (!pending) {
-		const asked = steps.filter((s) => s.role !== "audit" && s.state === "completed" && s.verdict === "request_changes");
-		if (asked.length > 0) {
-			blocked = true;
-			for (const s of asked) reasons.push(`${s.reviewer} requested changes${s.verdictReason ? `: ${s.verdictReason}` : ""}`);
-		}
-	}
-	const atMerge = Boolean(input.humanAtMerge) && !input.humanApproved;
-	if (input.blockReason) {
-		if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
-		else if (atMerge) {
-			blocked = true;
-			reasons.push(input.blockReason);
-		} else {
-			awaitingApproval = true;
-			reasons.push(input.blockReason);
-		}
-	}
-	if (input.humanRequired && !input.humanApproved) {
-		if (atMerge) reasons.push(AT_MERGE_REASON);
-		else {
-			awaitingApproval = true;
-			reasons.push(input.humanReason ?? "maintainer approval required");
-		}
-	}
-	const enforced = pending ? "pending" : blocked || awaitingApproval ? "action_required" : "success";
-	const awaitingMaintainer = enforced === "action_required" && !blocked;
-	if (enforced === "success" && reasons.length === 0) reasons.push("all requirements met");
-	return {
-		conclusion: input.mode === "shadow" ? "neutral" : enforced,
-		enforcedConclusion: enforced,
-		reasons,
-		humanRequired: input.humanRequired,
-		humanApproved: input.humanApproved,
-		...input.approvals?.length ? { approvals: input.approvals } : {},
-		...atMerge ? { humanAtMerge: true } : {},
-		...awaitingMaintainer ? { awaitingMaintainer: true } : {}
-	};
-}
-/** Present in the gate reason that `blockingFinding` produces; `report` counts holds by it. */
-const BLOCK_ON_MARKER = "(block_on ";
-/**
-* The holds findings put on the gate (`block_on`); empty when there are none. Only completed
-* primary, cascade, fallback and sample steps count, and audit steps never block; a step
-* that ended unavailable after it had verified findings counts for those. A step blocks
-* when it reported a severity at or above the threshold, or (with `change_requests`) when
-* its review requested changes. A reviewer that cannot report severity (for example
-* CodeRabbit, whose output is not parsed for severity) and did not request changes never
-* blocks, however many findings it has.
-*/
-function blockingHolds(strategy, steps) {
-	if (strategy.type === "skip" || !strategy.block_on) return [];
-	const min = strategy.block_on.min_severity;
-	const counted = steps.filter((s) => s.role !== "audit" && (s.state === "completed" || s.state === "unavailable" && s.maxSeverity !== void 0));
-	const holds = [];
-	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
-	if (hits.length > 0) {
-		const worst = hits.reduce((a, b) => severityAtLeast(b.maxSeverity, a.maxSeverity) ? b : a).maxSeverity;
-		holds.push({
-			reviewers: hits.map((s) => s.reviewer),
-			severity: worst
-		});
-	}
-	if (strategy.block_on.change_requests) {
-		const requested = counted.filter((s) => s.changesRequested);
-		if (requested.length > 0) holds.push({
-			reviewers: requested.map((s) => s.reviewer),
-			severity: null
-		});
-	}
-	return holds;
-}
-/** The reason the gate is blocked by findings (see `blockingHolds`), or undefined. */
-function blockingFinding(strategy, steps, atMerge = false) {
-	if (strategy.type === "skip" || !strategy.block_on) return void 0;
-	const min = strategy.block_on.min_severity;
-	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
-	const reasons = blockingHolds(strategy, steps).map(({ reviewers, severity }) => {
-		const names = reviewers.join(", ");
-		return severity ? `${names} reported a ${severity} finding ${BLOCK_ON_MARKER}${min}); ${who}` : `${names} requested changes ${BLOCK_ON_MARKER}change_requests); ${who}`;
-	});
-	return reasons.length > 0 ? reasons.join("; ") : void 0;
-}
-/** Present in the reason that `unreviewedHead` produces. */
-const UNREVIEWED_HEAD_MARKER = "(required review unavailable)";
-/**
-* The reason the gate waits for a maintainer because nobody reviewed this head: a required
-* reviewer is unavailable, and what stands in for it is a result carried from an earlier
-* commit (ADR 0021). While the required reviewer works, a carried result is fine (ADR 0019).
-*/
-function unreviewedHead(strategy, steps, atMerge = false) {
-	if (strategy.type === "skip") return void 0;
-	const counted = steps.filter((s) => s.role !== "audit");
-	const dead = counted.filter((s) => (s.role === "primary" || s.role === "cascade") && isDead$1(s));
-	if (dead.length === 0 || counted.some(isOpen$1)) return void 0;
-	const done = counted.filter((s) => s.state === "completed");
-	const carried = done.filter((s) => s.reviewedHead !== void 0 || s.approvalOnly);
-	if (carried.length === 0 || carried.length < done.length) return void 0;
-	const names = [...new Set(carried.map((s) => s.reviewer))].join(", ");
-	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
-	return `${names} did not review this commit ${UNREVIEWED_HEAD_MARKER}, ${dead.map((s) => s.reviewer).join(", ")} could not; ${who}`;
-}
-/**
-* A cascade that moved on only because a review was partial, to reviewers that could not
-* review: the partial review stands and `partlyReadHead` holds the gate, so a maintainer's
-* approval clears it. A dead reviewer after a serious finding still blocks.
-*/
-function heldAsPartial(strategy, steps, level) {
-	const partial = partialReviews(strategy, steps, level);
-	return partial.length > 0 && !steps.some((s) => s.role === "fallback" && isOpen$1(s)) && partial.every(({ unread: _unread, ...s }) => !escalates(s, strategy.escalate_on.min_severity));
-}
-/** Present in the reason that `partlyReadHead` produces. */
-const PARTLY_READ_MARKER = "(diff not read in full)";
-/** The required reviews of this head that cover only part of the diff, if nothing covers it all. */
-function partialReviews(strategy, steps, level) {
-	if (strategy.type === "skip") return [];
-	const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
-	if (counted.some((s) => s.state === "triggered")) return [];
-	const replaces = strategy.type !== "cascade" || compareLevel(level, "L3") < 0;
-	const done = counted.filter((s) => reviewedThisHead(s) && (replaces || s.role !== "fallback"));
-	if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
-	return done.filter((s) => s.unread);
-}
-/**
-* The reason the gate waits for a maintainer because a reviewer was not shown the whole diff
-* (ADR 0026). That is no fault of the change, so it is not a request for changes.
-*/
-function partlyReadHead(strategy, steps, level, atMerge = false) {
-	const partial = partialReviews(strategy, steps, level);
-	if (partial.length === 0) return void 0;
-	const names = [...new Set(partial.map((s) => s.reviewer))].join(", ");
-	const files = Math.max(...partial.map((s) => s.unread?.files ?? 0));
-	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
-	return `${names} did not read everything ${PARTLY_READ_MARKER}${files > 0 ? `, ${files} file(s) left` : ""}; ${who}`;
-}
-function foundSomething(s, min) {
-	if (s.state !== "completed") return false;
-	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
-	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
-}
-/**
-* Whether this decision should be flagged `review-miss:candidate` (spec §6.4):
-* - shadow: a reviewer that ran at the original level found something serious, so the
-*   downgrade would have skipped it;
-* - applied with audit: the audit reviewers found something serious;
-* - sampled: the sample reviewer found something serious and no other reviewer did.
-*/
-function isMissCandidate(downgradeReason, audit, steps) {
-	steps = steps.filter((s) => !s.reviewedHead);
-	if (downgradeReason === "shadow") {
-		if (steps.some((s) => s.role !== "audit" && foundSomething(s, "high"))) return true;
-	} else if (downgradeReason === "applied" && audit) {
-		if (steps.some((s) => s.role === "audit" && foundSomething(s, "high"))) return true;
-	}
-	const first = steps.filter((s) => s.role !== "sample" && s.role !== "audit" && !s.viaSample);
-	return steps.some((s) => s.role === "sample" && foundSomething(s, "high")) && !first.some(isOpen$1) && first.some((s) => s.state === "completed") && !first.some((s) => foundSomething(s, "high"));
 }
 
 // src/core/waiver.ts
@@ -104558,7 +104607,7 @@ async function decide(opts) {
 	const triage = decisionModel ? await triageWithDecisionModel(decisionModel.stage, () => askDecisionModel(() => connectDecisionModel(decisionModel), decisionModel, ctx, rule, maxPatchChars, guidance, exclude), askLlm) : await askLlm();
 	if (triage.decisionModel?.error) log(`triage decision model failed: ${triage.decisionModel.error}`);
 	if (!policy.triage?.require_human) delete triage.requiresMaintainer;
-	if (opts.noLlm && policy.triage) triage.error = "triage skipped (--no-llm)";
+	if (opts.noLlm && policy.triage) triage.error = TRIAGE_SKIPPED_ERROR;
 	const checkers = runCheckers(ctx, policy);
 	let commits = null;
 	if (waiverCandidate(policy, rule)) try {
@@ -104683,8 +104732,8 @@ const WAITED_FOR = /* @__PURE__ */ new Set([
 ]);
 const unique = (xs) => [...new Set(xs)];
 const isOpen = (s) => s.state === "planned" || s.state === "triggered";
-/** `evaluateGate`'s reasons that block because a required review is missing. */
-const isReviewerBlocker = (r) => r.startsWith("required reviewer") || r.includes("does not satisfy the required review");
+/** `evaluateGate`'s reasons that hold because a required review is missing. */
+const isReviewerBlocker = (r) => !r.endsWith("cleared by maintainer approval") && (r.startsWith("required reviewer") || r.includes("does not satisfy the required review"));
 /**
 * What asks for a maintainer, as short phrases: the findings that hold the gate, then the
 * rules, the strategy, triage and the size. Built from reviewer names, rule names and levels only.
@@ -104702,6 +104751,7 @@ function maintainerWhy(i) {
 	if (i.sources.rules.length > 0) parts.push(`${i.sources.rules.length === 1 ? "rule" : "rules"} ${i.sources.rules.join(", ")}`);
 	if (i.sources.strategy) parts.push(`${i.sources.strategy} strategy`);
 	if (i.sources.triage) parts.push("triage");
+	if (i.sources.levelNotJudged) parts.push("review level not judged");
 	if (i.sources.size) parts.push(`large change: ${i.sources.size}`);
 	return parts;
 }
@@ -104929,13 +104979,14 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	}
 	const methods = run.policy.approval.human;
 	const atMerge = methods.includes("merge");
+	const missing = missingReview(strategy, steps, decision.strategyLevel);
 	const blockReason = [
 		blockingFinding(strategy, steps, atMerge),
-		unreviewedHead(strategy, steps, atMerge),
+		missing ? void 0 : unreviewedHead(strategy, steps, atMerge),
 		partlyReadHead(strategy, steps, decision.strategyLevel, atMerge)
 	].filter(Boolean).join("; ") || void 0;
 	const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage, decision.size);
-	const humanRequired = requirement.required || blockReason !== void 0;
+	const humanRequired = requirement.required || blockReason !== void 0 || missing !== void 0;
 	const human = humanRequired && methods.some((m) => m !== "merge") ? await evaluateHumanApproval({
 		gh: run.gh,
 		repo: run.repo,
@@ -104963,6 +105014,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	});
 	if (run.ctx.draft) gate.reasons.unshift("draft pull request: reviewers are not started until it is ready");
 	if (requirement.byTriage && blockReason === void 0 && !human.approved) gate.reasons.push(TRIAGE_MAINTAINER_REASON);
+	if (levelNotJudged(run.policy, strategy, decision.triage) && !human.approved) gate.reasons.push(LEVEL_NOT_JUDGED_REASON);
 	if (decision.size?.above && !human.approved) gate.reasons.push(`large change: ${decision.size.above}`);
 	gate.headline = gateHeadline({
 		gate,
@@ -105105,9 +105157,12 @@ function whyNeeded(d, policy) {
 	}
 	if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
 	if (src.triage) parts.push("triage asked for a maintainer");
+	if (src.levelNotJudged) parts.push(`triage failed, so nobody checked whether this change needs more than ${d.strategyLevel}, which has no reviewer`);
 	if (src.size) parts.push(`the change is large: ${src.size}`);
 	const strategy = strategyFor(policy, d.strategyLevel);
-	if (unreviewedHead(strategy, d.steps)) parts.push("a required reviewer was unavailable and no other review covers this commit");
+	const missing = missingReview(strategy, d.steps, d.strategyLevel);
+	if (missing) parts.push(missing);
+	else if (unreviewedHead(strategy, d.steps)) parts.push("a required reviewer was unavailable and no other review covers this commit");
 	for (const s of partialReviews(strategy, d.steps, d.strategyLevel)) parts.push(`${code(s.reviewer)} could not read the whole diff: ${unreadList(s)}`);
 	if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
 	return `${parts.join("; ")}.`;
@@ -105131,7 +105186,7 @@ function codeRabbitHint(d, policy) {
 		...s,
 		changesRequested: false
 	} : s);
-	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.size !== void 0 || blockingFinding(strategy, others) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps, d.strategyLevel).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
+	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.levelNotJudged === true || src.size !== void 0 || blockingFinding(strategy, others) !== void 0 || missingReview(strategy, d.steps, d.strategyLevel) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps, d.strategyLevel).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 /**
 * The comment saying how to approve while the gate waits for a maintainer, or a short note
@@ -105565,7 +105620,7 @@ async function handlePullRequest(opts) {
 	};
 	const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
 	const previous = extractDecision(existing?.summary);
-	const reuse = !opts.fresh && previous !== null && previous.headSha === ctx.headSha && previous.policyHash === loaded.hash && !hasLlmReviewWithoutVerdict(previous, loaded.policy);
+	const reuse = !opts.fresh && previous !== null && previous.headSha === ctx.headSha && previous.policyHash === loaded.hash && !hasLlmReviewWithoutVerdict(previous, loaded.policy) && (opts.existingOnly || opts.noLlm || (opts.clicks ?? []).length > 0 || previous.gate.humanApproved || previous.steps.length > 0 || !levelNotJudged(loaded.policy, strategyFor(loaded.policy, previous.strategyLevel), previous.triage));
 	if (opts.existingOnly && !reuse) {
 		const sha = ctx.headSha.slice(0, 7);
 		const skipped = previous !== null && previous.headSha === ctx.headSha ? "the policy changed since the decision; the pull request run decides it again" : `no decision for ${sha} yet; the pull request run decides it`;

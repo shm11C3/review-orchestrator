@@ -7,10 +7,34 @@ export const TRIAGE_MAINTAINER_REASON = "maintainer required by triage";
 /** Line in the check run summary next to the triage reasons. */
 export const TRIAGE_MAINTAINER_NOTE = "Maintainer required by triage.";
 
+/** `triage.error` of a run that left triage out on purpose (`--no-llm`). */
+export const TRIAGE_SKIPPED_ERROR = "triage skipped (--no-llm)";
+/** Gate reason when triage failed at a level without a reviewer. */
+export const LEVEL_NOT_JUDGED_REASON =
+  "triage failed, so nobody checked whether this change needs a review";
+
+/**
+ * Whether the change would pass unread only because triage failed: the path rules give a
+ * level without a reviewer, and the model that could have raised it did not answer
+ * (ADR 0029). At a level with reviewers the change is still reviewed.
+ */
+export function levelNotJudged(
+  policy: Pick<Policy, "triage">,
+  strategy: StrategyConfig,
+  triage: Pick<TriageResult, "ok" | "error">,
+): boolean {
+  return (
+    policy.triage !== undefined &&
+    strategy.type === "skip" &&
+    !triage.ok &&
+    triage.error !== TRIAGE_SKIPPED_ERROR
+  );
+}
+
 export interface MaintainerRequirement {
   /** A maintainer must approve this change (rule, strategy, triage, or size). */
   required: boolean;
-  /** Only triage asked for it: no rule, strategy or size limit requires one. */
+  /** Only triage's own answer asked for it, nothing else requires one. */
   byTriage: boolean;
 }
 
@@ -27,19 +51,21 @@ export function triageAsksForMaintainer(
 
 /**
  * The one place that decides whether a maintainer must approve: a rule's `require_human`,
- * the strategy's `require_human`, triage with `triage.require_human` on, or the size of the
- * change (`require_human_above`). Each source can only add the requirement.
+ * the strategy's `require_human`, triage with `triage.require_human` on, a failed triage at a
+ * level without a reviewer, or the size of the change (`require_human_above`). Each source
+ * can only add the requirement.
  */
 export function maintainerRequirement(
   policy: Pick<Policy, "triage">,
   rule: Pick<RuleResult, "requireHuman">,
   strategy: StrategyConfig,
-  triage: Pick<TriageResult, "ok" | "requiresMaintainer">,
+  triage: Pick<TriageResult, "ok" | "requiresMaintainer" | "error">,
   size?: ChangeSize,
 ): MaintainerRequirement {
   const fromConfig =
     rule.requireHuman ||
     ("require_human" in strategy && strategy.require_human) ||
+    levelNotJudged(policy, strategy, triage) ||
     size?.above !== undefined;
   const fromTriage = triageAsksForMaintainer(policy, triage);
   return { required: fromConfig || fromTriage, byTriage: fromTriage && !fromConfig };
@@ -53,6 +79,8 @@ export interface MaintainerSources {
   strategy?: Level;
   /** Triage asked for a maintainer and the policy lets it. */
   triage: boolean;
+  /** Triage failed at a level without a reviewer (`levelNotJudged`). */
+  levelNotJudged?: true;
   /** What of the change is above `require_human_above`. */
   size?: string;
 }
@@ -76,6 +104,7 @@ export function maintainerSources(
     rules: policy.rules.filter((r) => r.require_human && matched.has(r.name)).map((r) => r.name),
     ...(byStrategy ? { strategy: d.strategyLevel } : {}),
     triage: triageAsksForMaintainer(policy, d.triage),
+    ...(strategy && levelNotJudged(policy, strategy, d.triage) ? { levelNotJudged: true } : {}),
     ...(d.size?.above ? { size: d.size.above } : {}),
   };
 }

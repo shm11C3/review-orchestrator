@@ -2,6 +2,8 @@ import { evaluateHumanApproval } from "../adapters/human.js";
 import type { ReviewerAdapter, RunContext } from "../adapters/types.js";
 import { gateHeadline } from "../core/headline.js";
 import {
+  LEVEL_NOT_JUDGED_REASON,
+  levelNotJudged,
   maintainerRequirement,
   maintainerSources,
   TRIAGE_MAINTAINER_REASON,
@@ -14,6 +16,7 @@ import {
   isMissCandidate,
   partlyReadHead,
   strategyFor,
+  missingReview,
   unreviewedHead,
 } from "../core/strategy.js";
 import type { Decision, ReviewStep } from "../core/types.js";
@@ -175,10 +178,12 @@ export async function progress(
   const atMerge = methods.includes("merge");
   // So is a head that no reviewer has read because the one that should have was unavailable,
   // or that was read only in part.
+  // `evaluateGate` words the hold of a review that is missing altogether.
+  const missing = missingReview(strategy, steps, decision.strategyLevel);
   const blockReason =
     [
       blockingFinding(strategy, steps, atMerge),
-      unreviewedHead(strategy, steps, atMerge),
+      missing ? undefined : unreviewedHead(strategy, steps, atMerge),
       partlyReadHead(strategy, steps, decision.strategyLevel, atMerge),
     ]
       .filter(Boolean)
@@ -190,7 +195,7 @@ export async function progress(
     decision.triage,
     decision.size,
   );
-  const humanRequired = requirement.required || blockReason !== undefined;
+  const humanRequired = requirement.required || blockReason !== undefined || missing !== undefined;
   // `merge` alone has nothing to look up; combined with other methods an explicit approval
   // still counts (and then no longer waits for the merge).
   const lookUp = humanRequired && methods.some((m) => m !== "merge");
@@ -226,6 +231,9 @@ export async function progress(
   // already visible in the policy.
   if (requirement.byTriage && blockReason === undefined && !human.approved) {
     gate.reasons.push(TRIAGE_MAINTAINER_REASON);
+  }
+  if (levelNotJudged(run.policy, strategy, decision.triage) && !human.approved) {
+    gate.reasons.push(LEVEL_NOT_JUDGED_REASON);
   }
   if (decision.size?.above && !human.approved) {
     gate.reasons.push(`large change: ${decision.size.above}`);

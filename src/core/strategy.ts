@@ -209,6 +209,79 @@ function followSample(s: ReviewStep, sample: ReviewStep): ReviewStep {
 
 /** Gate reason when `approval.human` includes `merge` and a maintainer requirement applies. */
 export const AT_MERGE_REASON = "a maintainer decides at merge";
+/** Ends the reason of a hold that a maintainer's approval of this commit cleared. */
+export const CLEARED_BY_MAINTAINER = "cleared by maintainer approval";
+
+/** The required reviewers whose review is missing because they are unavailable or failed. */
+function deadReviewers(strategy: StrategyConfig, steps: ReviewStep[], level: Level): string[] {
+  if (strategy.type === "skip") return [];
+  const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
+  if (required.some(isOpen)) return [];
+  const live = required.filter((s) => s.state !== "skipped");
+  // In a handoff either reviewer's review of this head is enough, also one that came late.
+  const satisfied =
+    (strategy.type === "handoff" && live.some(reviewedThisHead)) ||
+    (strategy.type === "cascade" && heldAsPartial(strategy, steps, level));
+  if (satisfied) return [];
+  const last = strategy.type === "review" ? live : live.slice(-1);
+  return last.filter(isDead).map((s) => s.reviewer);
+}
+
+interface MissingReview {
+  reason: string;
+  /** A maintainer's approval of this commit takes its place (ADR 0029). */
+  clearable: boolean;
+}
+
+/** A required review that is missing, when nothing that counts at this level replaces it. */
+function reviewHold(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  level: Level,
+): MissingReview | undefined {
+  const dead = deadReviewers(strategy, steps, level);
+  if (dead.length === 0) return undefined;
+  const names = dead.join(", ");
+  const fb = steps.find((s) => s.role === "fallback");
+  // A cascade may have moved on because of a serious finding: its next review is then wanted
+  // for what was found, not only because a reviewer is down.
+  const clearable = strategy.type !== "cascade";
+  if (!fb) {
+    const reason =
+      strategy.type === "handoff"
+        ? `required reviewer unavailable (${names}) and nobody else reviewed this commit`
+        : `required reviewer unavailable (${names}) and no fallback configured`;
+    return { reason, clearable };
+  }
+  if (isOpen(fb)) return undefined;
+  if (fb.state !== "completed") {
+    return {
+      reason: `required reviewer and fallback both unavailable (${names}, ${fb.reviewer})`,
+      clearable,
+    };
+  }
+  if (compareLevel(level, "L3") >= 0) {
+    return {
+      reason: `fallback ${fb.reviewer} reviewed instead of ${names}; at ${level} this does not satisfy the required review`,
+      clearable: false,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * The reason the gate waits for a maintainer because the reviewers were unavailable, so
+ * nobody reviewed this commit; undefined when something else holds it. That is no fault of
+ * the change, so an approval clears it. Built from reviewer names only.
+ */
+export function missingReview(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  level: Level,
+): string | undefined {
+  const hold = reviewHold(strategy, steps, level);
+  return hold?.clearable ? hold.reason : undefined;
+}
 
 export interface GateInput {
   level: Level;
@@ -234,7 +307,8 @@ export interface GateInput {
 
 /**
  * Merge gate (spec §7.1). A fallback satisfies the requirement only below L3; at L3+
- * it leaves the gate at action_required so a maintainer decides.
+ * it leaves the gate at action_required so a maintainer decides. The caller sets
+ * `humanRequired` when `missingReview` has a reason.
  */
 export function evaluateGate(input: GateInput): GateState {
   const { strategy, steps } = input;
@@ -251,35 +325,19 @@ export function evaluateGate(input: GateInput): GateState {
       pending = true;
       reasons.push("waiting for required reviewers");
     } else {
-      const live = required.filter((s) => s.state !== "skipped");
-      // In a handoff either reviewer's review of this head is enough, also one that came late.
-      const satisfied =
-        (strategy.type === "handoff" && live.some(reviewedThisHead)) ||
-        (strategy.type === "cascade" && heldAsPartial(strategy, steps, input.level));
-      const last = strategy.type === "review" ? live : live.slice(-1);
-      const dead = satisfied ? [] : last.filter(isDead);
-      if (dead.length > 0) {
-        const names = dead.map((d) => d.reviewer).join(", ");
-        if (!fb) {
-          blocked = true;
-          reasons.push(
-            strategy.type === "handoff"
-              ? `required reviewer unavailable (${names}) and nobody else reviewed this commit`
-              : `required reviewer unavailable (${names}) and no fallback configured`,
-          );
-        } else if (isOpen(fb)) {
+      const names = deadReviewers(strategy, steps, input.level).join(", ");
+      const hold = reviewHold(strategy, steps, input.level);
+      if (hold?.clearable && input.humanApproved) {
+        reasons.push(`${hold.reason}; ${CLEARED_BY_MAINTAINER}`);
+      } else if (hold) {
+        // With `merge` nobody is waited for, so the hold stays, like a `block_on` one.
+        if (hold.clearable && !input.humanAtMerge) awaitingApproval = true;
+        else blocked = true;
+        reasons.push(hold.reason);
+      } else if (names && fb) {
+        if (isOpen(fb)) {
           pending = true;
           reasons.push(`waiting for fallback reviewer ${fb.reviewer} (${names} unavailable)`);
-        } else if (fb.state !== "completed") {
-          blocked = true;
-          reasons.push(
-            `required reviewer and fallback both unavailable (${names}, ${fb.reviewer})`,
-          );
-        } else if (compareLevel(input.level, "L3") >= 0) {
-          blocked = true;
-          reasons.push(
-            `fallback ${fb.reviewer} reviewed instead of ${names}; at ${input.level} this does not satisfy the required review`,
-          );
         } else {
           reasons.push(`fallback ${fb.reviewer} reviewed instead of ${names}`);
         }
@@ -313,7 +371,7 @@ export function evaluateGate(input: GateInput): GateState {
 
   const atMerge = Boolean(input.humanAtMerge) && !input.humanApproved;
   if (input.blockReason) {
-    if (input.humanApproved) reasons.push(`${input.blockReason}; cleared by maintainer approval`);
+    if (input.humanApproved) reasons.push(`${input.blockReason}; ${CLEARED_BY_MAINTAINER}`);
     else if (atMerge) {
       // With `merge` the hold stays (the human may still merge), but nobody is waited for.
       blocked = true;

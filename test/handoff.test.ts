@@ -194,6 +194,33 @@ describe("handoff strategy", () => {
     expect(d.gate.reasons.join()).toContain("nobody else reviewed this commit");
   });
 
+  // Protects: while the second reviewer is down, later pushes are no dead end.
+  it("a maintainer's approval clears a later push the second reviewer could not review", async () => {
+    const t = setup();
+    t.at(1, t.crReviews);
+    await t.run();
+    t.push("next");
+    t.adapters.set(
+      "self",
+      new SelfReviewer("self", new FakeLlm({ review: new Error("limit") }), 50_000),
+    );
+    const d = await t.run();
+    expect(states(d)).toEqual(["coderabbit:completed", "self:unavailable"]);
+    expect(d.gate).toMatchObject({ conclusion: "action_required", awaitingMaintainer: true });
+    expect(d.gate.headline).toContain("needs maintainer approval");
+    expect(t.pr.comments.at(-1)?.body).toContain("nobody else reviewed this commit");
+    t.pr.reviews.push({
+      id: 900,
+      userLogin: "boss",
+      state: "APPROVED",
+      commitId: "next",
+      submittedAt: "2026-12-30T01:00:00Z",
+    });
+    const cleared = await t.run();
+    expect(cleared.gate.conclusion).toBe("success");
+    expect(cleared.gate.headline).toBe("Passed, approved by boss");
+  });
+
   it("a scheduled runner (the App) does not sleep: it asks to be run at the deadline", async () => {
     const t = setup();
     const deadlines: Date[] = [];

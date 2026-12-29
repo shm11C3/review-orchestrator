@@ -93,6 +93,8 @@ const reviewedThisHead = (s: ReviewStep) =>
 function escalates(s: ReviewStep, min: Severity): boolean {
   if (isDead(s)) return true;
   if (s.state !== "completed") return false;
+  // What this reviewer did not read, the next one may.
+  if (s.unread) return true;
   if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
   // A reviewer that cannot report severity escalates on any finding.
   return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
@@ -438,6 +440,39 @@ export function unreviewedHead(
   const names = [...new Set(carried.map((s) => s.reviewer))].join(", ");
   const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
   return `${names} did not review this commit ${UNREVIEWED_HEAD_MARKER}, ${dead.map((s) => s.reviewer).join(", ")} could not; ${who}`;
+}
+
+/** Present in the reason that `partlyReadHead` produces. */
+export const PARTLY_READ_MARKER = "(diff not read in full)";
+
+/** The required reviews of this head that cover only part of the diff, if nothing covers it all. */
+export function partialReviews(strategy: StrategyConfig, steps: ReviewStep[]): ReviewStep[] {
+  if (strategy.type === "skip") return [];
+  const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
+  if (counted.some((s) => s.state === "triggered")) return [];
+  const done = counted.filter(reviewedThisHead);
+  // In a cascade and a handoff one complete review of the head is enough; reviewers of a
+  // `review` strategy are all required.
+  if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
+  return done.filter((s) => s.unread);
+}
+
+/**
+ * The reason the gate waits for a maintainer because a reviewer was not shown the whole diff
+ * (ADR 0026). That is no fault of the change, so it is not a request for changes.
+ */
+export function partlyReadHead(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  atMerge = false,
+): string | undefined {
+  const partial = partialReviews(strategy, steps);
+  if (partial.length === 0) return undefined;
+  const names = [...new Set(partial.map((s) => s.reviewer))].join(", ");
+  const files = Math.max(...partial.map((s) => s.unread?.files ?? 0));
+  const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+  // No paths here: they are the author's text, and this reason feeds the headline.
+  return `${names} did not read everything ${PARTLY_READ_MARKER}${files > 0 ? `, ${files} file(s) left` : ""}; ${who}`;
 }
 
 function foundSomething(s: ReviewStep, min: Severity): boolean {

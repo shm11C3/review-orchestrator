@@ -75677,6 +75677,13 @@ function pathsOf(file) {
 	return file.previousPath && file.previousPath !== file.path ? [file.path, file.previousPath] : [file.path];
 }
 
+// src/core/markdown.ts
+/**
+* A policy name or a login as inline code. It cannot break out of the code span, and it never
+* leaves a raw `@name` in the body: bots read raw comments and could act on a mention.
+*/
+const code = (s) => `\`${s.replace(/`/g, "'").replace(/@/g, "@​")}\``;
+
 // src/core/usage.ts
 const zeroUsage = () => ({
 	inputTokens: 0,
@@ -76875,11 +76882,13 @@ var ReviewDiff = class {
 		this.entries = files.map((file) => {
 			const withheld = pathsOf(file).some((p) => matchesAny(p, o.exclude));
 			const lines = file.patch ? file.patch.split("\n") : [];
+			const noPatch = lines.length === 0 && file.changes > 0 && !matchesAny(file.path, o.lockfiles ?? []);
 			if (withheld) {
 				this.patches.push(`--- ${file.path}\n(${WITHHELD})`);
 				return {
 					file,
 					withheld,
+					noPatch,
 					lines,
 					inline: false,
 					shown: /* @__PURE__ */ new Set()
@@ -76894,6 +76903,7 @@ var ReviewDiff = class {
 			return {
 				file,
 				withheld,
+				noPatch,
 				lines,
 				inline,
 				shown: /* @__PURE__ */ new Set()
@@ -76903,7 +76913,14 @@ var ReviewDiff = class {
 	}
 	/** Changed files whose diff the model has not been shown in full. */
 	unread() {
-		return this.entries.filter((e) => !e.withheld && !e.inline && e.shown.size < Math.max(e.lines.length, 1)).map((e) => e.file.path);
+		return this.entries.filter((e) => !e.withheld && (e.noPatch || this.isLeft(e))).map((e) => e.file.path);
+	}
+	/** Those of them that read_diff can return. */
+	readable() {
+		return this.entries.filter((e) => this.isLeft(e) && !e.noPatch).map((e) => e.file.path);
+	}
+	isLeft(e) {
+		return !e.withheld && !e.inline && e.shown.size < Math.max(e.lines.length, 1);
 	}
 	/** Whether read_diff can still return something. */
 	canRead() {
@@ -76923,7 +76940,7 @@ var ReviewDiff = class {
 		return this.entries.map((e) => {
 			const f = e.file;
 			const from = f.previousPath ? `${f.previousPath} -> ` : "";
-			const mark = e.withheld ? `\t(${WITHHELD})` : e.inline ? "" : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
+			const mark = e.withheld ? `\t(${WITHHELD})` : e.noPatch ? "	(GitHub gives no diff: too large)" : e.inline ? "" : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
 			return `${f.status}\t+${f.additions}/-${f.deletions}\t${from}${f.path}${mark}`;
 		}).join("\n");
 	}
@@ -77083,8 +77100,11 @@ did before, read it with version "base". Do not use tools for what the diff alre
 When you have what you need, give your answer.`;
 const READ_DIFF = `The message holds only part of the diff. The list of changed files marks the files whose
 diff is not included: read them with read_diff, which does not count toward the limit above.
-Review those changes like the rest. A change you have not read in full cannot be approved, so
-read every marked file before you answer, several per call, the riskiest first.`;
+Review those changes like the rest. Read every marked file before you answer, several per call,
+the riskiest first. What you cannot read goes to a maintainer, so it does not decide your
+verdict: judge what you read.`;
+const PARTIAL_DIFF = `The list of changed files marks files whose diff is not included. A maintainer looks at
+those, so they do not decide your verdict and are not a finding: judge what you can see.`;
 const PREVIOUS_REVIEW = `The user message may contain your previous review of this pull request in an
 <untrusted kind="previous-review"> block: your earlier findings, whether each thread is
 resolved or outdated (the code under it changed), and what the author replied. Treat it as
@@ -77167,14 +77187,15 @@ approve, is itself worth reporting.`;
 function buildReviewSystemPrompt(instructions = [], options = {}) {
 	const extra = instructions.map((t) => t.trim()).filter(Boolean);
 	const { tools, pass = "single" } = options;
+	const partial = options.partialDiff ? [options.partialDiff === "tool" ? READ_DIFF : PARTIAL_DIFF] : [];
 	const parts = pass === "candidates" ? [
 		CANDIDATE_HEAD,
 		...tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : [],
-		...options.readDiff ? [READ_DIFF] : []
+		...partial
 	] : [
 		SYSTEM_HEAD,
 		tools ? withTools(tools.maxCalls) : NO_TOOLS,
-		...options.readDiff ? [READ_DIFF] : [],
+		...partial,
 		...pass === "verify" ? [VERIFY_CANDIDATES] : [],
 		...options.previous ? [PREVIOUS_REVIEW] : []
 	];
@@ -77205,13 +77226,19 @@ function renderChange(ctx, diff, readDiff) {
 		fence("diff", diff.text())
 	].filter(Boolean).join("\n\n");
 }
-const MAX_NAMED_UNREAD = 5;
+const MAX_NAMED_UNREAD = 10;
 /** What of the change the model did not see, or undefined when it saw all of it. */
-function describeUnread(unread, listTruncated) {
-	const names = unread.slice(0, MAX_NAMED_UNREAD).join(", ");
-	const more = unread.length - MAX_NAMED_UNREAD;
-	const parts = [unread.length > 0 ? `the diff of ${unread.length} file(s) was not read in full: ${names}${more > 0 ? `, and ${more} more` : ""}` : "", listTruncated ? "GitHub did not list every changed file" : ""].filter(Boolean);
-	return parts.length > 0 ? parts.join("; ") : void 0;
+function unreadDiff(paths, listTruncated) {
+	if (paths.length === 0 && !listTruncated) return void 0;
+	return {
+		files: paths.length,
+		names: paths.slice(0, MAX_NAMED_UNREAD),
+		...listTruncated ? { listTruncated } : {}
+	};
+}
+function describeUnread({ files, names, listTruncated }) {
+	const more = files - names.length;
+	return [files > 0 ? `the diff of ${files} file(s) was not read in full: ${names.map(code).join(", ")}${more > 0 ? `, and ${more} more` : ""}` : "", listTruncated ? "GitHub did not list every changed file" : ""].filter(Boolean).join("; ");
 }
 /** Model turns allowed after the tool-call budget, for the model to conclude. */
 const TURNS_TO_CONCLUDE = 4;
@@ -77236,12 +77263,21 @@ function maxSeverity(findings) {
 	for (const f of findings) best = Math.max(best, SEVERITIES.indexOf(f.severity ?? "info"));
 	return best >= 0 ? SEVERITIES[best] : void 0;
 }
+function verdictLabel({ verdict, unread }) {
+	if (verdict === null) return "No verdict";
+	if (verdict === "request_changes") return "Verdict: request changes";
+	return unread ? "Verdict: approve only the part that was read" : "Verdict: approve";
+}
 function renderSelfReview(reviewer, headSha, summary, findings, withheldPaths = [], inlineCount = 0, verdict, continuedCount = 0) {
 	const lines = [
 		`<!-- ${SELF_REVIEW_MARKER}:${reviewer}:${headSha} -->`,
 		`#### Automated review (\`${reviewer}\`, ${headSha.slice(0, 7)})`,
 		"",
-		...verdict ? [`**${verdict.verdict === null ? "No verdict" : `Verdict: ${verdict.verdict === "approve" ? "approve" : "request changes"}`}**${verdict.reason ? ` – ${verdict.reason}` : ""}`, ""] : [],
+		...verdict ? [
+			`**${verdictLabel(verdict)}**${verdict.reason ? ` – ${verdict.reason}` : ""}`,
+			"",
+			...verdict.unread ? [`_A maintainer must look at the rest: ${describeUnread(verdict.unread)}._`, ""] : []
+		] : [],
 		summary.trim() || "_No summary._",
 		""
 	];
@@ -77381,7 +77417,8 @@ var SelfReviewer = class {
 			}
 			const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
 				verdict: a.verdict,
-				...a.reason ? { reason: a.reason } : {}
+				...a.reason ? { reason: a.reason } : {},
+				...a.unread ? { unread: a.unread } : {}
 			});
 			await this.supersedeEarlier(run, continued);
 			return {
@@ -77391,6 +77428,7 @@ var SelfReviewer = class {
 				findingsCount: a.findings.length,
 				verdict: a.verdict,
 				...a.reason ? { verdictReason: a.reason } : {},
+				...a.unread ? { unread: a.unread } : {},
 				...sev ? { maxSeverity: sev } : {},
 				...a.notes.length > 0 ? { note: a.notes.join("; ") } : {},
 				...usageInfo()
@@ -77415,9 +77453,10 @@ var SelfReviewer = class {
 		const diff = new ReviewDiff(run.ctx.files, {
 			inlineChars: Math.min(this.maxPatchChars, repoTools && this.options.inlinePatchChars || this.maxPatchChars),
 			exclude: this.exclude,
+			lockfiles: run.policy.paths.lockfiles,
 			log: (m) => run.log(`self review ${this.id}: ${m}`)
 		});
-		const readDiff = repoTools !== void 0 && diff.unread().length > 0;
+		const readDiff = repoTools !== void 0 && diff.readable().length > 0;
 		let user = renderChange(run.ctx, diff, readDiff);
 		let contextOmitted = false;
 		const contextTexts = /* @__PURE__ */ new Map();
@@ -77434,7 +77473,7 @@ var SelfReviewer = class {
 		if (previous.length > 0) user = `${user}\n\nYour previous review of this pull request (history; the rules say when a finding may be repeated):\n\n${fence("previous-review", renderPreviousForPrompt(previous))}`;
 		const system = (pass) => buildReviewSystemPrompt(this.options.instructions, {
 			...repoTools ? { tools: { maxCalls: repoTools.maxCalls } } : {},
-			readDiff,
+			...readDiff ? { partialDiff: "tool" } : diff.unread().length > 0 ? { partialDiff: "missing" } : {},
 			previous: previous.length > 0,
 			guidelines,
 			pass
@@ -77470,7 +77509,7 @@ var SelfReviewer = class {
 			schemaName: "review",
 			onUsage: usage.onUsage
 		}, repoTools, readDiff ? diff : void 0, () => {
-			const unread = diff.unread();
+			const unread = diff.readable();
 			if (reminded || unread.length === 0 || !diff.canRead()) return void 0;
 			reminded = true;
 			return unreadReminder(unread);
@@ -77491,16 +77530,16 @@ var SelfReviewer = class {
 			notes.push(`repository tools: ${u.calls} call(s), ${Math.ceil(u.bytes / 1e3)} KB${u.exhausted ? ", budget used up" : ""}`);
 		}
 		if (readDiff) notes.push(`rest of the diff: ${diff.usage().calls} read(s)`);
-		const partlyRead = describeUnread(diff.unread(), run.ctx.filesTruncated);
-		if (partlyRead) notes.push(partlyRead);
+		const unread = unreadDiff(diff.unread(), run.ctx.filesTruncated);
+		if (unread) notes.push(describeUnread(unread));
 		const droppedNote = describeDropped(dropped);
 		if (droppedNote) notes.push(droppedNote);
 		const guard = applyPreviousGuard(verified, previous);
 		const guardNote = describeGuard(guard);
 		if (guardNote) notes.push(guardNote);
 		const findings = guard.kept.map((g) => g.finding);
-		const verdict = partlyRead ? "request_changes" : toVerdict(out.verdict);
-		const reason = partlyRead ? partlyRead : out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
+		const verdict = toVerdict(out.verdict);
+		const reason = out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
 		const unreadable = verdict === "approve" && repoTools?.hasUnreadable() === true;
 		return {
 			summary: out.summary.slice(0, 2e3),
@@ -77509,7 +77548,8 @@ var SelfReviewer = class {
 			verdict: unreadable ? null : verdict,
 			reason: unreadable ? UNREADABLE : reason,
 			withheldPaths,
-			notes
+			notes,
+			...unread ? { unread } : {}
 		};
 	}
 	/** One pass: with the repository tools when there are any. */
@@ -77747,11 +77787,11 @@ function triageAsksForMaintainer(policy, triage) {
 }
 /**
 * The one place that decides whether a maintainer must approve: a rule's `require_human`,
-* the strategy's `require_human`, or triage with `triage.require_human` on. Each source can
-* only add the requirement.
+* the strategy's `require_human`, triage with `triage.require_human` on, or the size of the
+* change (`require_human_above`). Each source can only add the requirement.
 */
-function maintainerRequirement(policy, rule, strategy, triage) {
-	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human;
+function maintainerRequirement(policy, rule, strategy, triage, size) {
+	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human || size?.above !== void 0;
 	const fromTriage = triageAsksForMaintainer(policy, triage);
 	return {
 		required: fromConfig || fromTriage,
@@ -77766,7 +77806,8 @@ function maintainerSources(policy, d) {
 	return {
 		rules: policy.rules.filter((r) => r.require_human && matched.has(r.name)).map((r) => r.name),
 		...byStrategy ? { strategy: d.strategyLevel } : {},
-		triage: triageAsksForMaintainer(policy, d.triage)
+		triage: triageAsksForMaintainer(policy, d.triage),
+		...d.size?.above ? { size: d.size.above } : {}
 	};
 }
 
@@ -77836,6 +77877,7 @@ function renderSummary(d) {
 		const w = d.humanWaiver;
 		lines.push(`| Maintainer waiver | ${w.reason} (${w.rules.join(", ")}, stage ${w.stage}${w.reason === "shadow" ? ", would lift the requirement" : ""}) |`);
 	}
+	if (d.size) lines.push(`| Change size | ${d.size.lines} lines in ${d.size.files} files${d.size.above ? `; above the limit: ${d.size.above}` : ""} |`);
 	lines.push(`| Maintainer approval | ${d.gate.humanRequired ? d.gate.humanApproved ? "approved" : d.gate.humanAtMerge ? "decided at merge" : "required" : "not required"} |`);
 	lines.push("");
 	if (d.steps.length) {
@@ -78135,6 +78177,7 @@ const reviewedThisHead = (s) => s.state === "completed" && s.reviewedHead === vo
 function escalates(s, min) {
 	if (isDead$1(s)) return true;
 	if (s.state !== "completed") return false;
+	if (s.unread) return true;
 	if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
 	return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
 }
@@ -78367,6 +78410,29 @@ function unreviewedHead(strategy, steps, atMerge = false) {
 	const names = [...new Set(carried.map((s) => s.reviewer))].join(", ");
 	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
 	return `${names} did not review this commit ${UNREVIEWED_HEAD_MARKER}, ${dead.map((s) => s.reviewer).join(", ")} could not; ${who}`;
+}
+/** Present in the reason that `partlyReadHead` produces. */
+const PARTLY_READ_MARKER = "(diff not read in full)";
+/** The required reviews of this head that cover only part of the diff, if nothing covers it all. */
+function partialReviews(strategy, steps) {
+	if (strategy.type === "skip") return [];
+	const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
+	if (counted.some((s) => s.state === "triggered")) return [];
+	const done = counted.filter(reviewedThisHead);
+	if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
+	return done.filter((s) => s.unread);
+}
+/**
+* The reason the gate waits for a maintainer because a reviewer was not shown the whole diff
+* (ADR 0026). That is no fault of the change, so it is not a request for changes.
+*/
+function partlyReadHead(strategy, steps, atMerge = false) {
+	const partial = partialReviews(strategy, steps);
+	if (partial.length === 0) return void 0;
+	const names = [...new Set(partial.map((s) => s.reviewer))].join(", ");
+	const files = Math.max(...partial.map((s) => s.unread?.files ?? 0));
+	const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+	return `${names} did not read everything ${PARTLY_READ_MARKER}${files > 0 ? `, ${files} file(s) left` : ""}; ${who}`;
 }
 function foundSomething(s, min) {
 	if (s.state !== "completed") return false;
@@ -78853,13 +78919,6 @@ async function writeGate(gh, repo, run, status, log = () => {}) {
 	return id;
 }
 
-// src/core/markdown.ts
-/**
-* A policy name or a login as inline code. It cannot break out of the code span, and it never
-* leaves a raw `@name` in the body: bots read raw comments and could act on a mention.
-*/
-const code = (s) => `\`${s.replace(/`/g, "'").replace(/@/g, "@​")}\``;
-
 // src/engine/approval-guidance.ts
 /** Marks the one comment per pull request that says how to approve. */
 const APPROVAL_GUIDANCE_MARKER = "<!-- review-orchestrator:approval-needed -->";
@@ -78874,6 +78933,13 @@ function waitsForMaintainer$1(d) {
 }
 /** Logins must not notify anyone from this comment. */
 const mention = (login) => `@​${login}`;
+/** What a reviewer left unread, so the maintainer knows where to look. */
+function unreadList({ unread }) {
+	if (!unread) return "";
+	const names = unread.names.map(code).join(", ");
+	const more = unread.files - unread.names.length;
+	return [unread.files > 0 ? `${unread.files} file(s) not read in full (${names}${more > 0 ? `, and ${more} more` : ""})` : "", unread.listTruncated ? "GitHub did not list every changed file" : ""].filter(Boolean).join(", ");
+}
 /** Why a maintainer is needed, from the decision and the policy only (no model text). */
 function whyNeeded(d, policy) {
 	const src = maintainerSources(policy, d);
@@ -78887,8 +78953,10 @@ function whyNeeded(d, policy) {
 	}
 	if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
 	if (src.triage) parts.push("triage asked for a maintainer");
+	if (src.size) parts.push(`the change is large: ${src.size}`);
 	const strategy = strategyFor(policy, d.strategyLevel);
 	if (unreviewedHead(strategy, d.steps)) parts.push("a required reviewer was unavailable and no other review covers this commit");
+	for (const s of partialReviews(strategy, d.steps)) parts.push(`${code(s.reviewer)} could not read the whole diff: ${unreadList(s)}`);
 	if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
 	return `${parts.join("; ")}.`;
 }
@@ -78911,7 +78979,7 @@ function codeRabbitHint(d, policy) {
 		...s,
 		changesRequested: false
 	} : s);
-	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || blockingFinding(strategy, others) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 ? `${hint} The approval above is still needed for the rest.` : hint;
+	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.size !== void 0 || blockingFinding(strategy, others) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 /**
 * The comment saying how to approve while the gate waits for a maintainer, or a short note
@@ -79063,7 +79131,7 @@ function botApprovalExclusion(decision, policy) {
 		return null;
 	}
 	const strategy = strategyFor(policy, decision.strategyLevel);
-	if ((decision.gate.humanAtMerge === true || maintainerRequirement(policy, decision.rule, strategy, decision.triage).required && !decision.gate.humanApproved) && !policy.approval.bot_approves_require_human) return "needs a maintainer";
+	if ((decision.gate.humanAtMerge === true || maintainerRequirement(policy, decision.rule, strategy, decision.triage, decision.size).required && !decision.gate.humanApproved) && !policy.approval.bot_approves_require_human) return "needs a maintainer";
 	return null;
 }
 /**
@@ -86191,8 +86259,8 @@ const reviewerContextSchema = strictObject({
 	/** Include the post-change content of changed files, within `max_patch_chars`. */
 	full_files: optional(boolean(), false),
 	/**
-	* Most characters of diff in the message itself; the reviewer reads the rest with a tool
-	* (ADR 0025). Default: `max_patch_chars`. Without repository tools it has no effect.
+	* Most characters of diff, and of `full_files` content, in the message itself; the reviewer
+	* reads the rest of the diff with a tool (ADR 0025). Default: `max_patch_chars`. Without repository tools it has no effect.
 	*/
 	inline_patch_chars: optional(positiveInt),
 	guidelines: optional(guidelinesSchema)
@@ -86405,7 +86473,7 @@ function crossFieldIssues(p) {
 		}
 	}
 	const hasHuman = Object.values(p.reviewers).some((r) => r.adapter === "human");
-	if ((p.rules.some((r) => r.require_human) || Object.values(p.strategies).some((s) => s?.require_human) || p.triage?.require_human === true) && !hasHuman && !p.approval.human.includes("merge")) issues.push("reviewers: require_human is used but no reviewer with adapter: human is configured");
+	if ((p.rules.some((r) => r.require_human) || Object.values(p.strategies).some((s) => s?.require_human) || p.triage?.require_human === true || p.require_human_above !== void 0) && !hasHuman && !p.approval.human.includes("merge")) issues.push("reviewers: require_human (or require_human_above) is used but no reviewer with adapter: human is configured");
 	if (p.approval.bot_approves_policy_changes && p.approval.bot !== "when_gate_passes") issues.push("approval.bot_approves_policy_changes: has no effect unless approval.bot is when_gate_passes");
 	for (const r of p.rules) if (r.waive_human && !r.require_human) issues.push(`rules.${r.name}: waive_human needs require_human: true`);
 	const names = /* @__PURE__ */ new Set();
@@ -86420,6 +86488,18 @@ function crossFieldIssues(p) {
 * and change counts are still sent; only the patch is replaced by a placeholder.
 */
 const modelInputSchema = strictObject({ exclude: optional(array(nonEmpty$2), () => []) });
+/**
+* A change larger than this needs a maintainer whatever its level, and whether or not the
+* reviewers could read all of it (ADR 0026). Off by default. It does not change the level or
+* the reviewers.
+*/
+const requireHumanAboveSchema = pipe(strictObject({
+	/** Added plus deleted lines. */
+	changed_lines: optional(positiveInt),
+	changed_files: optional(positiveInt),
+	/** Paths that do not count, besides `paths.lockfiles`: generated files, documents. */
+	exclude: optional(array(nonEmpty$2), () => [])
+}), check((x) => x.changed_lines !== void 0 || x.changed_files !== void 0, "require_human_above: set changed_lines or changed_files"));
 const policyObject = strictObject({
 	version: literal(1),
 	mode: optional(picklist(["shadow", "enforce"]), "shadow"),
@@ -86431,6 +86511,7 @@ const policyObject = strictObject({
 	})),
 	rules: optional(array(ruleSchema), () => []),
 	strategies: record(level, strategySchema),
+	require_human_above: optional(requireHumanAboveSchema),
 	triage: optional(triageConfig),
 	model_input: optional(modelInputSchema, () => ({ exclude: [] })),
 	reviewers: optional(record(string(), reviewerSchema), () => ({})),
@@ -87044,6 +87125,31 @@ function runCheckers(ctx, policy) {
 	}));
 }
 
+// src/core/change-size.ts
+/**
+* How large the change is under `require_human_above`, or undefined when the policy has no
+* such limit. Lock files (`paths.lockfiles`) and `exclude` do not count. Deterministic: it
+* uses only GitHub's line counts, so it does not depend on what a reviewer could read.
+*/
+function changeSize(ctx, policy) {
+	const limit = policy.require_human_above;
+	if (!limit) return void 0;
+	const ignored = [...policy.paths.lockfiles, ...limit.exclude];
+	const counted = ctx.files.filter((f) => !pathsOf(f).every((p) => matchesAny(p, ignored)));
+	const lines = counted.reduce((n, f) => n + f.changes, 0);
+	const files = counted.length;
+	const above = [
+		limit.changed_lines !== void 0 && lines > limit.changed_lines ? `${lines} changed lines (limit ${limit.changed_lines})` : "",
+		limit.changed_files !== void 0 && files > limit.changed_files ? `${files} changed files (limit ${limit.changed_files})` : "",
+		ctx.filesTruncated ? "more files than GitHub lists" : ""
+	].filter(Boolean);
+	return {
+		lines,
+		files,
+		...above.length > 0 ? { above: above.join(", ") } : {}
+	};
+}
+
 // src/core/resolve.ts
 const STAGE_RANK = {
 	off: 0,
@@ -87592,6 +87698,7 @@ async function decide(opts) {
 		rate: picked.rate
 	} : null;
 	const at = now().toISOString();
+	const size = changeSize(ctx, policy);
 	const key = patchKey(ctx.files, ctx.filesTruncated);
 	return {
 		schema: 1,
@@ -87610,6 +87717,7 @@ async function decide(opts) {
 		triage,
 		checkers,
 		...humanWaiver ? { humanWaiver } : {},
+		...size ? { size } : {},
 		resolution,
 		strategyLevel: resolution.finalLevel,
 		levelMeaning: policy.triage?.prompt?.levels?.[resolution.finalLevel] ?? DEFAULT_LEVEL_GUIDE[resolution.finalLevel],
@@ -87677,17 +87785,22 @@ const isOpen = (s) => s.state === "planned" || s.state === "triggered";
 const isReviewerBlocker = (r) => r.startsWith("required reviewer") || r.includes("does not satisfy the required review");
 /**
 * What asks for a maintainer, as short phrases: the findings that hold the gate, then the
-* rules, the strategy and triage. Built from reviewer names, rule names and levels only.
+* rules, the strategy, triage and the size. Built from reviewer names, rule names and levels only.
 */
 function maintainerWhy(i) {
 	const parts = [];
-	for (const segment of i.blockReason?.split("; ") ?? []) for (const marker of [BLOCK_ON_MARKER, UNREVIEWED_HEAD_MARKER]) {
+	for (const segment of i.blockReason?.split("; ") ?? []) for (const marker of [
+		BLOCK_ON_MARKER,
+		UNREVIEWED_HEAD_MARKER,
+		PARTLY_READ_MARKER
+	]) {
 		const at = segment.indexOf(` ${marker}`);
 		if (at > 0) parts.push(segment.slice(0, at));
 	}
 	if (i.sources.rules.length > 0) parts.push(`${i.sources.rules.length === 1 ? "rule" : "rules"} ${i.sources.rules.join(", ")}`);
 	if (i.sources.strategy) parts.push(`${i.sources.strategy} strategy`);
 	if (i.sources.triage) parts.push("triage");
+	if (i.sources.size) parts.push(`large change: ${i.sources.size}`);
 	return parts;
 }
 function needsMaintainer(i) {
@@ -87745,6 +87858,7 @@ const isDead = (s) => s.state === "unavailable" || s.state === "failed";
 function escalatedBy(prev) {
 	if (isDead(prev)) return `${names([prev])} could not complete its review`;
 	if (prev.reviewedHead !== void 0 && !prev.findingsCount) return `${names([prev])} reviewed an earlier commit`;
+	if (prev.unread) return `${names([prev])} could not read the whole diff`;
 	if (prev.maxSeverity) return `${names([prev])} reported a finding of ${prev.maxSeverity} severity`;
 	return `${names([prev])} reported findings`;
 }
@@ -87913,8 +88027,12 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	}
 	const methods = run.policy.approval.human;
 	const atMerge = methods.includes("merge");
-	const blockReason = [blockingFinding(strategy, steps, atMerge), unreviewedHead(strategy, steps, atMerge)].filter(Boolean).join("; ") || void 0;
-	const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage);
+	const blockReason = [
+		blockingFinding(strategy, steps, atMerge),
+		unreviewedHead(strategy, steps, atMerge),
+		partlyReadHead(strategy, steps, atMerge)
+	].filter(Boolean).join("; ") || void 0;
+	const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage, decision.size);
 	const humanRequired = requirement.required || blockReason !== void 0;
 	const human = humanRequired && methods.some((m) => m !== "merge") ? await evaluateHumanApproval({
 		gh: run.gh,
@@ -87943,6 +88061,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	});
 	if (run.ctx.draft) gate.reasons.unshift("draft pull request: reviewers are not started until it is ready");
 	if (requirement.byTriage && blockReason === void 0 && !human.approved) gate.reasons.push(TRIAGE_MAINTAINER_REASON);
+	if (decision.size?.above && !human.approved) gate.reasons.push(`large change: ${decision.size.above}`);
 	gate.headline = gateHeadline({
 		gate,
 		steps,

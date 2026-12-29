@@ -42,6 +42,8 @@ export const READ_DIFF_TOOL: LlmTool = {
 interface Entry {
   file: ChangedFile;
   withheld: boolean;
+  /** GitHub gave no patch although lines changed: the diff is too large for its API. */
+  noPatch: boolean;
   /** Lines of the patch; empty when GitHub gave none. */
   lines: string[];
   inline: boolean;
@@ -53,6 +55,8 @@ export interface ReviewDiffOptions {
   /** Most characters of diff in the message itself. */
   inlineChars: number;
   exclude: readonly string[];
+  /** Files that need no reading when GitHub gives no patch for them (`paths.lockfiles`). */
+  lockfiles?: readonly string[];
   /** Receives the tool and its paths (never file contents). */
   log?: (message: string) => void;
 }
@@ -79,9 +83,11 @@ export class ReviewDiff {
     this.entries = files.map((file) => {
       const withheld = pathsOf(file).some((p) => matchesAny(p, o.exclude));
       const lines = file.patch ? file.patch.split("\n") : [];
+      const noPatch =
+        lines.length === 0 && file.changes > 0 && !matchesAny(file.path, o.lockfiles ?? []);
       if (withheld) {
         this.patches.push(`--- ${file.path}\n(${WITHHELD})`);
-        return { file, withheld, lines, inline: false, shown: new Set<number>() };
+        return { file, withheld, noPatch, lines, inline: false, shown: new Set<number>() };
       }
       const chunk = `--- ${file.path}\n${file.patch ?? "(no patch available)"}`;
       const inline = chunk.length <= budget;
@@ -89,7 +95,7 @@ export class ReviewDiff {
         budget -= chunk.length;
         this.patches.push(chunk);
       }
-      return { file, withheld, lines, inline, shown: new Set<number>() };
+      return { file, withheld, noPatch, lines, inline, shown: new Set<number>() };
     });
     this.remaining = budget;
   }
@@ -97,8 +103,17 @@ export class ReviewDiff {
   /** Changed files whose diff the model has not been shown in full. */
   unread(): string[] {
     return this.entries
-      .filter((e) => !e.withheld && !e.inline && e.shown.size < Math.max(e.lines.length, 1))
+      .filter((e) => !e.withheld && (e.noPatch || this.isLeft(e)))
       .map((e) => e.file.path);
+  }
+
+  /** Those of them that read_diff can return. */
+  readable(): string[] {
+    return this.entries.filter((e) => this.isLeft(e) && !e.noPatch).map((e) => e.file.path);
+  }
+
+  private isLeft(e: Entry): boolean {
+    return !e.withheld && !e.inline && e.shown.size < Math.max(e.lines.length, 1);
   }
 
   /** Whether read_diff can still return something. */
@@ -125,9 +140,11 @@ export class ReviewDiff {
         const from = f.previousPath ? `${f.previousPath} -> ` : "";
         const mark = e.withheld
           ? `\t(${WITHHELD})`
-          : e.inline
-            ? ""
-            : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
+          : e.noPatch
+            ? "\t(GitHub gives no diff: too large)"
+            : e.inline
+              ? ""
+              : `\t(diff not included${withTool ? ": use read_diff" : ", size limit reached"})`;
         return `${f.status}\t+${f.additions}/-${f.deletions}\t${from}${f.path}${mark}`;
       })
       .join("\n");

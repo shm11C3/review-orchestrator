@@ -202,8 +202,8 @@ const reviewerContextSchema = v.strictObject({
   /** Include the post-change content of changed files, within `max_patch_chars`. */
   full_files: v.optional(v.boolean(), false),
   /**
-   * Most characters of diff in the message itself; the reviewer reads the rest with a tool
-   * (ADR 0025). Default: `max_patch_chars`. Without repository tools it has no effect.
+   * Most characters of diff, and of `full_files` content, in the message itself; the reviewer
+   * reads the rest of the diff with a tool (ADR 0025). Default: `max_patch_chars`. Without repository tools it has no effect.
    */
   inline_patch_chars: v.optional(positiveInt),
   guidelines: v.optional(guidelinesSchema),
@@ -420,11 +420,12 @@ function crossFieldIssues(p: PolicyShape): string[] {
   const needsHuman =
     p.rules.some((r) => r.require_human) ||
     Object.values(p.strategies).some((s) => s?.require_human) ||
-    p.triage?.require_human === true;
+    p.triage?.require_human === true ||
+    p.require_human_above !== undefined;
   // With `merge` the human is whoever merges, so no maintainer list is needed.
   if (needsHuman && !hasHuman && !p.approval.human.includes("merge")) {
     issues.push(
-      "reviewers: require_human is used but no reviewer with adapter: human is configured",
+      "reviewers: require_human (or require_human_above) is used but no reviewer with adapter: human is configured",
     );
   }
   if (p.approval.bot_approves_policy_changes && p.approval.bot !== "when_gate_passes") {
@@ -454,6 +455,25 @@ const modelInputSchema = v.strictObject({
 });
 export type ModelInput = v.InferOutput<typeof modelInputSchema>;
 
+/**
+ * A change larger than this needs a maintainer whatever its level, and whether or not the
+ * reviewers could read all of it (ADR 0026). Off by default. It does not change the level or
+ * the reviewers.
+ */
+const requireHumanAboveSchema = v.pipe(
+  v.strictObject({
+    /** Added plus deleted lines. */
+    changed_lines: v.optional(positiveInt),
+    changed_files: v.optional(positiveInt),
+    /** Paths that do not count, besides `paths.lockfiles`: generated files, documents. */
+    exclude: v.optional(v.array(nonEmpty), () => []),
+  }),
+  v.check(
+    (x) => x.changed_lines !== undefined || x.changed_files !== undefined,
+    "require_human_above: set changed_lines or changed_files",
+  ),
+);
+
 const policyObject = v.strictObject({
   version: v.literal(1),
   mode: v.optional(v.picklist(["shadow", "enforce"]), "shadow"),
@@ -465,6 +485,7 @@ const policyObject = v.strictObject({
   })),
   rules: v.optional(v.array(ruleSchema), () => []),
   strategies: v.record(level, strategySchema),
+  require_human_above: v.optional(requireHumanAboveSchema),
   triage: v.optional(triageConfig),
   model_input: v.optional(modelInputSchema, () => ({ exclude: [] })),
   reviewers: v.optional(v.record(v.string(), reviewerSchema), () => ({})),

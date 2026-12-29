@@ -90603,12 +90603,38 @@ function restLogin(actor) {
 	return type === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
 }
 var OctokitPort = class {
+	app;
 	octokit;
-	constructor(token, baseUrl) {
+	usage = { requests: 0 };
+	/**
+	* `app`: set when the token belongs to the user's own App. Only that App's check runs are
+	* then read: GitHub lets no App update another's, and a decision another App recorded is
+	* not this one's.
+	*/
+	constructor(token, baseUrl, app) {
+		this.app = app;
 		this.octokit = new Octokit({
 			auth: token,
 			...baseUrl ? { baseUrl } : {}
 		});
+		this.octokit.hook.before("request", () => {
+			this.usage.requests++;
+		});
+		this.octokit.hook.after("request", (response) => this.recordBudget(response.headers));
+		this.octokit.hook.error("request", (error) => {
+			this.recordBudget(error.response?.headers);
+			throw error;
+		});
+	}
+	recordBudget(headers) {
+		const h = headers ?? {};
+		if (h["x-ratelimit-resource"] !== "core") return;
+		const remaining = Number(h["x-ratelimit-remaining"]);
+		const limit = Number(h["x-ratelimit-limit"]);
+		if (Number.isFinite(remaining) && Number.isFinite(limit)) this.usage.rest = {
+			remaining,
+			limit
+		};
 	}
 	async getPull(r, number) {
 		const { data } = await this.octokit.pulls.get({
@@ -90973,6 +90999,7 @@ var OctokitPort = class {
 			...r,
 			ref: headSha,
 			check_name: name,
+			...this.app ? { app_id: this.app.id } : {},
 			filter: "latest",
 			per_page: 10
 		});

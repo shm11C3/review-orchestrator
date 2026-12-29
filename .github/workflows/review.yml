@@ -55,6 +55,9 @@ on:
       REVIEW_API_KEY:
         description: API key of the OpenAI-compatible self reviewer (the `init` name).
         required: false
+      REVIEW_APP_PRIVATE_KEY:
+        description: Private key of the GitHub App named by `app-id` and `app-slug`.
+        required: false
     inputs:
       environment:
         description: >-
@@ -88,6 +91,16 @@ on:
         default: ""
       aws-region:
         description: AWS region for Amazon Bedrock (used with aws-role-arn).
+        type: string
+        default: ""
+      app-id:
+        description: >-
+          ID of your own GitHub App to act as, instead of github-actions[bot]. Needs
+          `app-slug` and the REVIEW_APP_PRIVATE_KEY secret. See docs/github-app-in-actions.md.
+        type: string
+        default: ""
+      app-slug:
+        description: Slug of that GitHub App (the last part of its github.com/apps/ address).
         type: string
         default: ""
       timeout-minutes:
@@ -147,6 +160,9 @@ jobs:
         uses: ./.review-orchestrator
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          app-id: ${{ inputs.app-id }}
+          app-slug: ${{ inputs.app-slug }}
+          app-private-key: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
           policy-path: ${{ inputs.policy-path }}
           dry-run: ${{ inputs.dry-run }}
           builtin-policy-when-missing: ${{ inputs.builtin-policy-when-missing }}
@@ -178,18 +194,22 @@ jobs:
   # and CodeRabbit edits its summary comment on every push but only a rate-limit notice
   # matters (the text the coderabbit adapter looks for; `contains` ignores case).
   # A maintainer's `@coderabbitai approve` completes a CodeRabbit step that is waiting.
+  # What the workflow token posts starts no workflow, but what your own App posts does: its
+  # own reviews and comments are left out, or every review would queue more runs. Without an
+  # App the comparison is with "[bot]", which is nobody's login.
   reevaluate:
     if: >-
-      (github.event_name == 'pull_request_review'
-        && github.event.pull_request.head.repo.full_name == github.repository
-        && (github.event.action != 'dismissed'
-          || github.event.review.commit_id == github.event.pull_request.head.sha))
-      || (github.event_name == 'issue_comment'
-        && github.event.issue.pull_request
-        && ((github.event.comment.user.login == 'coderabbitai[bot]'
-            && contains(github.event.comment.body, 'rate limited by coderabbit.ai'))
-          || startsWith(github.event.comment.body, '/review-orchestrator approve ')
-          || contains(github.event.comment.body, '@coderabbitai approve')))
+      github.event.sender.login != format('{0}[bot]', inputs.app-slug)
+      && ((github.event_name == 'pull_request_review'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && (github.event.action != 'dismissed'
+            || github.event.review.commit_id == github.event.pull_request.head.sha))
+        || (github.event_name == 'issue_comment'
+          && github.event.issue.pull_request
+          && ((github.event.comment.user.login == 'coderabbitai[bot]'
+              && contains(github.event.comment.body, 'rate limited by coderabbit.ai'))
+            || startsWith(github.event.comment.body, '/review-orchestrator approve ')
+            || contains(github.event.comment.body, '@coderabbitai approve'))))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # Explicit permissions: without a block this job would inherit whatever the caller
@@ -226,6 +246,9 @@ jobs:
         uses: ./.review-orchestrator
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          app-id: ${{ inputs.app-id }}
+          app-slug: ${{ inputs.app-slug }}
+          app-private-key: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
           policy-path: ${{ inputs.policy-path }}
           dry-run: ${{ inputs.dry-run }}
           builtin-policy-when-missing: ${{ inputs.builtin-policy-when-missing }}

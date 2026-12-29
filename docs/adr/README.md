@@ -25,3 +25,4 @@
 | [0019](0019-coderabbit-requested-once-per-pull-request.md)        | CodeRabbitへの依頼は、PRごとに一度レビューされるまでにする                             |
 | [0020](0020-two-stage-review-and-repository-rules.md)             | 疑いの洗い出しと確認を分け、リポジトリの規約を渡す                                     |
 | [0021](0021-unreadable-code-is-not-a-review.md)                   | コードを読めなかったレビューの承認は数えず、headのコードは一括で取得する               |
+| [0022](0022-own-github-app-in-actions.md)                         | Actionを、利用者のGitHub Appの身元でも動かせるようにする                               |

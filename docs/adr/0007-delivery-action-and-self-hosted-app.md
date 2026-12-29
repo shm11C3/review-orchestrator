@@ -1,6 +1,6 @@
 # ADR 0007: 提供形態は、GitHub Actionと、利用者が自分でホストするGitHub App
 
-- ステータス: 採用
+- ステータス: 採用（Appのトークンに関する決定は [ADR 0022](0022-own-github-app-in-actions.md) で改めた）
 - 日付: 2026-11-29
 
 ## 背景

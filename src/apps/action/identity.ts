@@ -3,7 +3,11 @@ import { Octokit } from "@octokit/rest";
 import type { AppIdentity } from "../../github/octokit.js";
 import { toPkcs8 } from "../../setup/github-app.js";
 
-/** What the Action writes with; a token never gets more than this, whatever the App has. */
+/**
+ * What the Action writes with; a token never gets more than this, whatever the App has.
+ * An App needs `contents: write` for its approval to count as a required one, but GitHub
+ * looks at the installation for that, so the token stays read-only (ADR 0023).
+ */
 const TOKEN_PERMISSIONS = {
   checks: "write",
   statuses: "write",

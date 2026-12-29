@@ -22,7 +22,9 @@ organization):
 
 - Turn **Webhook → Active** off. No events are needed.
 - Repository permissions: **Checks**, **Commit statuses**, **Issues** and **Pull requests**
-  read and write; **Contents** read-only.
+  read and write; **Contents** read-only, or read and write if a branch rule requires an
+  approving review and the App's approval (`approval.bot`) should satisfy it. See
+  [Contents write](#contents-write-and-required-approvals).
 - Installable on this account only.
 
 Note the **App ID** and the slug (the last part of `github.com/apps/<slug>`), generate a
@@ -65,8 +67,36 @@ three is missing, the run fails instead of falling back to `github-actions[bot]`
    left on them: the App does not manage those, and unless your branch rule dismisses stale
    approvals on push they keep counting.
 3. Check on the first pull request that the App's approval counts, if you rely on
-   `approval.bot`.
+   `approval.bot`: a search for `is:pr review:approved` lists the pull request.
 4. Set the source of `review-gate` to your App, so nothing else can satisfy it.
+
+## Contents write and required approvals
+
+GitHub counts a required approval only from a reviewer with write access to the repository.
+For an App that is the **Contents: write** permission of its installation. Without it the App
+still posts its approval, but the pull request stays at "review required". `GITHUB_TOKEN`
+does not have this problem, even in a job with `contents: read`: what counts is the
+installation, not the token.
+
+So this tool keeps asking for a token with `contents: read` whatever the App has, and cannot
+push code itself. The permission matters if the private key leaks: whoever holds it can then
+push to branches your rules do not protect, merge a pull request that meets the rules, and
+create or edit releases. Before you grant it:
+
+- Protect the default branch with a rule that requires a pull request and an approval of the
+  most recent push from someone else, and keep the App out of the bypass list. The App can
+  then neither push there nor approve what it pushed.
+- Restrict tag creation, and turn on immutable releases if you publish any.
+
+To add it to an existing App: **Permissions & events → Repository permissions → Contents →
+Read and write**, save, then accept the request under **Settings → Applications → Installed
+GitHub Apps** of the account that installed it. It has no effect until it is accepted.
+Approvals posted earlier should start to count without being posted again.
+
+Without the permission, let another reviewer with write access give the required approval, or
+do not require one and rely on `review-gate`.
+
+## Going back
 
 To go back, remove the settings, reverse step 1, push to the open pull requests again and
 dismiss the App's approvals on them.

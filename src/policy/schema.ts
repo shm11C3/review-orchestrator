@@ -212,8 +212,24 @@ const reviewerExtras = {
   passes: v.optional(v.picklist(["single", "two_stage"]), "single"),
 };
 
+/**
+ * A decision model asked before the triage LLM. It returns a probability per level instead
+ * of text, so the LLM is needed only where it is not sure (ADR 0022).
+ */
+const decisionModelSchema = v.strictObject({
+  adapter: v.literal("gemini-decisions"),
+  model: nonEmpty,
+  api_key_secret: v.optional(nonEmpty, "GEMINI_API_KEY"),
+  /** Below this probability the LLM decides. Choose it from recorded shadow answers. */
+  min_confidence: v.optional(v.pipe(v.number(), v.minValue(0.5), v.maxValue(1)), 0.9),
+  /** `shadow`: ask both, use the LLM, record both. `trusted`: skip the LLM when sure. */
+  stage: v.optional(v.picklist(["shadow", "trusted"]), "shadow"),
+});
+export type DecisionModelConfig = v.InferOutput<typeof decisionModelSchema>;
+
 const triageExtras = {
   prompt: v.optional(triagePromptSchema),
+  decision_model: v.optional(decisionModelSchema),
   /**
    * Let triage ask for a maintainer whatever the level (`requires_maintainer`). It can only
    * add a maintainer, never remove one a rule or strategy requires.

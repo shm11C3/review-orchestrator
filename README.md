@@ -142,6 +142,36 @@ PR author is never instructions, and the output format is fixed. So guidance cha
 model's judgment, but it cannot make a downgrade apply. The instructions file is read from
 the base branch, is part of the policy hash, and any PR that changes it is treated as L4.
 
+#### Ask a decision model first
+
+A decision model answers with a probability per level instead of text, at a small part of an
+LLM's price. `triage.decision_model` asks one before the triage LLM, with the same guidance,
+and the LLM decides only where the decision model is not sure enough
+([ADR 0022](docs/adr/0022-decision-model-before-the-triage-llm.md)):
+
+```yaml
+triage:
+  adapter: anthropic
+  model: claude-sonnet-5-6
+  decision_model:
+    adapter: gemini-decisions
+    model: gemini-decision-2
+    api_key_secret: GEMINI_API_KEY # the default
+    min_confidence: 0.9 # the default; below it the LLM decides
+    stage: shadow # the default; or trusted
+```
+
+Start with `stage: shadow`: both answer, the LLM's result is used, and the decision model's
+answer is recorded. `report` then shows, per threshold, how many pull requests the decision
+model would have decided, how often it chose a lower level than the LLM, and how often it
+would have dropped the LLM's request for a maintainer. Pick
+`min_confidence` from that and move to `trusted`; a stated probability of 0.9 is not proof of
+90% accuracy on your pull requests. With `trusted`, the LLM is skipped when the decision model
+is sure, and asked when it is unsure, fails or has no API key. The rules, floors and downgrade
+classes apply to both the same way. A decision model writes no reasons, so a level it raises
+is explained only by its probability. The title, description and diff are sent to the
+provider (`model_input.exclude` applies).
+
 ### Who must approve is separate from the review level
 
 The review level says how much review a change needs. Who must approve is a separate setting: `require_human`

@@ -572,6 +572,7 @@ function reviewedBefore(
   files: readonly ChangedFile[],
   /** Bodies written by the orchestrator itself: anyone else's marker must not count. */
   bodies: readonly string[],
+  exclude: readonly string[],
 ): Set<string> {
   const keys = new Set<string>();
   for (const body of bodies) {
@@ -580,9 +581,12 @@ function reviewedBefore(
     if (!line.startsWith(READ_FILES)) continue;
     for (const k of line.slice(READ_FILES.length, -" -->".length).split(",")) keys.add(k);
   }
-  const same = files.filter((f) => keys.has(fileKey(f) ?? ""));
-  // Nothing new to look at: a review asked for anyway sees the whole change.
-  return new Set(same.length === files.length ? [] : same.map((f) => f.path));
+  const same = new Set(files.filter((f) => keys.has(fileKey(f) ?? "")).map((f) => f.path));
+  // Nothing new to look at: a review asked for anyway sees the whole change. A withheld file
+  // or one without a patch is never recorded, and gives the reviewer nothing to read either.
+  const isNew = (f: ChangedFile) =>
+    f.patch !== undefined && !same.has(f.path) && !pathsOf(f).some((p) => matchesAny(p, exclude));
+  return files.some(isNew) ? same : new Set();
 }
 
 /** One review thread's text for a finding. */
@@ -741,7 +745,7 @@ export class SelfReviewer implements ReviewerAdapter {
     const earlier = await this.earlierReviews(run);
     const reviewed =
       this.options.changedFilesOnly && repoTools
-        ? reviewedBefore(run.ctx.files, run.botLogin ? earlier.bodies : [])
+        ? reviewedBefore(run.ctx.files, run.botLogin ? earlier.bodies : [], this.exclude)
         : new Set<string>();
     const diff = new ReviewDiff(run.ctx.files, {
       inlineChars: Math.min(

@@ -95472,15 +95472,16 @@ function readFilesMarker(files) {
 	return `${READ_FILES}${keys.join(",")} -->`;
 }
 /** Changed files an earlier review read as they are now. Empty when that is all of them. */
-function reviewedBefore(files, bodies) {
+function reviewedBefore(files, bodies, exclude) {
 	const keys = /* @__PURE__ */ new Set();
 	for (const body of bodies) {
 		const line = body.split("\n", 2)[1]?.trimEnd() ?? "";
 		if (!line.startsWith(READ_FILES)) continue;
 		for (const k of line.slice(36, -4).split(",")) keys.add(k);
 	}
-	const same = files.filter((f) => keys.has(fileKey(f) ?? ""));
-	return new Set(same.length === files.length ? [] : same.map((f) => f.path));
+	const same = new Set(files.filter((f) => keys.has(fileKey(f) ?? "")).map((f) => f.path));
+	const isNew = (f) => f.patch !== void 0 && !same.has(f.path) && !pathsOf(f).some((p) => matchesAny(p, exclude));
+	return files.some(isNew) ? same : /* @__PURE__ */ new Set();
 }
 /** One review thread's text for a finding. */
 function renderInlineFinding(f, reviewer) {
@@ -95621,7 +95622,7 @@ var SelfReviewer = class {
 		const withheldPaths = this.withheldPaths(run);
 		const repoTools = this.repositoryTools(run);
 		const earlier = await this.earlierReviews(run);
-		const reviewed = this.options.changedFilesOnly && repoTools ? reviewedBefore(run.ctx.files, run.botLogin ? earlier.bodies : []) : /* @__PURE__ */ new Set();
+		const reviewed = this.options.changedFilesOnly && repoTools ? reviewedBefore(run.ctx.files, run.botLogin ? earlier.bodies : [], this.exclude) : /* @__PURE__ */ new Set();
 		const diff = new ReviewDiff(run.ctx.files, {
 			inlineChars: Math.min(this.maxPatchChars, repoTools && this.options.inlinePatchChars || this.maxPatchChars),
 			exclude: this.exclude,

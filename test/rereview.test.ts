@@ -119,6 +119,14 @@ describe("a later review with changedFilesOnly", () => {
     expect((await push([A, B])).user).toContain("alpha();");
   });
 
+  // Protects: the same with files that are never recorded: a binary and a withheld one.
+  it("sends everything when only unreadable files are left", async () => {
+    const { push } = pullRequest();
+    const files = [A, B, file("logo.png", { patch: undefined }), changed("private/x.ts", "s")];
+    await push(files);
+    expect((await push(files)).user).toContain("alpha();");
+  });
+
   // Protects: only the orchestrator's own reviews say what was read; the author cannot.
   it("ignores a marker written by someone else, or when its own login is unknown", async () => {
     const { pr, push } = pullRequest();

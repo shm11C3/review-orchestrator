@@ -163,7 +163,8 @@ triage:
 
 Start with `stage: shadow`: both answer, the LLM's result is used, and the decision model's
 answer is recorded. `report` then shows, per threshold, how many pull requests the decision
-model would have decided and how often it chose a lower level than the LLM. Pick
+model would have decided, how often it chose a lower level than the LLM, and how often it
+would have dropped the LLM's request for a maintainer. Pick
 `min_confidence` from that and move to `trusted`; a stated probability of 0.9 is not proof of
 90% accuracy on your pull requests. With `trusted`, the LLM is skipped when the decision model
 is sure, and asked when it is unsure, fails or has no API key. The rules, floors and downgrade

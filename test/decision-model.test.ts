@@ -205,6 +205,36 @@ describe("triage.decision_model", () => {
   });
 });
 
+describe("report: maintainer requests", () => {
+  it("counts a maintainer request that the decision model would have dropped", async () => {
+    const records: DecisionRecord[] = [];
+    for (const [sha, probability] of [
+      ["a", 0.02],
+      ["b", 0.97],
+      ["c", 0.3],
+    ] as const) {
+      const { d } = await run(
+        {
+          level: { type: "choice", probabilities: { L3: 0.96 } },
+          maintainer: { type: "yes_no", probability },
+        },
+        "shadow",
+        {
+          extra: "  require_human: true\n",
+          llm: new FakeLlm({
+            triage: { proposed_level: "L3", reasons: [], confidence: 1, requires_maintainer: true },
+          }),
+        },
+      );
+      records.push({ decision: { ...d, headSha: sha }, labels: [], source: "replay" });
+    }
+    const [m] = buildReport(records).decisionModels;
+    const at = (t: number) => m?.rows.find((r) => r.threshold === t);
+    expect(at(0.5)).toMatchObject({ decided: 3, same: 3, maintainerLost: 2 });
+    expect(at(0.95)).toMatchObject({ decided: 2, same: 2, maintainerLost: 1 });
+  });
+});
+
 describe("GeminiDecisionClient", () => {
   const config = {
     adapter: "gemini-decisions" as const,

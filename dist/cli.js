@@ -77552,7 +77552,8 @@ function buildDecisionModelReport(records) {
 					decided: 0,
 					same: 0,
 					higher: 0,
-					lower: 0
+					lower: 0,
+					maintainerLost: 0
 				}))
 			};
 			byModel.set(a.model, r);
@@ -77577,6 +77578,7 @@ function buildDecisionModelReport(records) {
 			if (diff === 0) row.same++;
 			else if (diff > 0) row.higher++;
 			else row.lower++;
+			if (triage.requiresMaintainer && !(m !== void 0 && m > .5)) row.maintainerLost++;
 		}
 	}
 	return [...byModel.values()];
@@ -77586,10 +77588,10 @@ function renderDecisionModelReport(reports) {
 	for (const r of reports) {
 		out.push(`Triage decision model ${r.model}: ${r.answers} answers, ${r.failures} failures, ${r.used} used without the LLM, ${r.compared} compared with the LLM`);
 		if (r.compared === 0) continue;
-		out.push("  min_confidence  decided  same  higher  lower (than the LLM)");
+		out.push("  min_confidence  decided  same  higher  lower (than the LLM)  maintainer request lost");
 		for (const row of r.rows) {
 			const share = Math.round(100 * row.decided / r.compared);
-			out.push(`  ${row.threshold.toFixed(2).padEnd(14)}  ${`${share}%`.padStart(7)}  ${String(row.same).padStart(4)}  ${String(row.higher).padStart(6)}  ${String(row.lower).padStart(5)}`);
+			out.push(`  ${row.threshold.toFixed(2).padEnd(14)}  ${`${share}%`.padStart(7)}  ${String(row.same).padStart(4)}  ${String(row.higher).padStart(6)}  ${String(row.lower).padStart(5)}  ${String(row.maintainerLost).padStart(38)}`);
 		}
 		if (r.used > 0) out.push("  Heads decided without the LLM are not compared, so with stage trusted these rows cover only the unsure ones.");
 	}

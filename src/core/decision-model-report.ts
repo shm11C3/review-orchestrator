@@ -13,6 +13,11 @@ export interface ThresholdRow {
   higher: number;
   /** Decided a lower level than the LLM: the direction that loses review. */
   lower: number;
+  /**
+   * Decided without a maintainer although the LLM asked for one, whatever the level (only
+   * with `triage.require_human`). Counted beside the level columns, not instead of them.
+   */
+  maintainerLost: number;
 }
 
 export interface DecisionModelReport {
@@ -54,6 +59,7 @@ export function buildDecisionModelReport(records: DecisionRecord[]): DecisionMod
           same: 0,
           higher: 0,
           lower: 0,
+          maintainerLost: 0,
         })),
       };
       byModel.set(a.model, r);
@@ -79,6 +85,7 @@ export function buildDecisionModelReport(records: DecisionRecord[]): DecisionMod
       if (diff === 0) row.same++;
       else if (diff > 0) row.higher++;
       else row.lower++;
+      if (triage.requiresMaintainer && !(m !== undefined && m > 0.5)) row.maintainerLost++;
     }
   }
   return [...byModel.values()];
@@ -91,11 +98,13 @@ export function renderDecisionModelReport(reports: DecisionModelReport[]): strin
       `Triage decision model ${r.model}: ${r.answers} answers, ${r.failures} failures, ${r.used} used without the LLM, ${r.compared} compared with the LLM`,
     );
     if (r.compared === 0) continue;
-    out.push("  min_confidence  decided  same  higher  lower (than the LLM)");
+    out.push(
+      "  min_confidence  decided  same  higher  lower (than the LLM)  maintainer request lost",
+    );
     for (const row of r.rows) {
       const share = Math.round((100 * row.decided) / r.compared);
       out.push(
-        `  ${row.threshold.toFixed(2).padEnd(14)}  ${`${share}%`.padStart(7)}  ${String(row.same).padStart(4)}  ${String(row.higher).padStart(6)}  ${String(row.lower).padStart(5)}`,
+        `  ${row.threshold.toFixed(2).padEnd(14)}  ${`${share}%`.padStart(7)}  ${String(row.same).padStart(4)}  ${String(row.higher).padStart(6)}  ${String(row.lower).padStart(5)}  ${String(row.maintainerLost).padStart(38)}`,
       );
     }
     if (r.used > 0) {

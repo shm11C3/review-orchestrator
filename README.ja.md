@@ -314,6 +314,7 @@ GitHub.com が必要です（GitHub Enterprise Server にはまだありませ�
 | `builtin-policy-when-missing` | `true`                | ポリシーファイルがないとき組み込みポリシーを使います。                                                                                                                                                                                                                   |
 | `check-claude-auth`           | `false`               | PRを処理せず、Claudeの認証情報を検証します。自分の `workflow_dispatch` の入力から `${{ inputs.check-claude-auth \|\| false }}` で渡します。                                                                                                                              |
 | `aws-role-arn`, `aws-region`  | なし                  | Actionの前に GitHub OIDC でこのロールを引き受けます（Amazon Bedrock 用。`environment` が必要）。`environment` に変数 `AWS_ROLE_ARN` / `AWS_REGION` を設定してあればそれも使います（リポジトリ単位の `AWS_ROLE_ARN` だけではロールを引き受けません）。                    |
+| `app-id`, `app-slug`          | なし                  | 動かす身元にする自分のGitHub App。Secretの `REVIEW_APP_PRIVATE_KEY` も要ります。                                                                                                                                                                                         |
 | `timeout-minutes`             | `15`                  | 各ジョブのタイムアウト。                                                                                                                                                                                                                                                 |
 
 **呼び出し側が付与するもの。** `review` ジョブの `permissions` に、少なくとも `contents: read`、
@@ -334,6 +335,10 @@ Actionを直接使ってください。
 **Actionを直接使う**方法も引き続き使えます。別名のSecret、GitHub Enterprise Server、追加のステップなどの
 独自構成向けで、`uses: shm11C3/review-orchestrator@v0` に `github-token: ${{ secrets.GITHUB_TOKEN }}` と
 `env` のSecretsを渡します。`init --workflow standalone` は、その完全な2ジョブのワークフローを書き出します。
+
+**自分のGitHub Appとして動かす。** `app-id`、`app-slug` と、Secretの `REVIEW_APP_PRIVATE_KEY` を渡すと、
+`github-actions[bot]` の代わりに自分のAppとして動きます。APIの上限もApp側の別枠になり、サーバーは
+要りません。手順は [docs/github-app-in-actions.md](docs/github-app-in-actions.md) を参照してください。
 
 ### 2. `init` でポリシーを生成する
 

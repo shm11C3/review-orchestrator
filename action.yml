@@ -2,8 +2,17 @@ name: review-orchestrator
 description: Route pull requests to the right reviewers by review level, and gate merges on the result.
 inputs:
   github-token:
-    description: Token with pull-requests, checks, issues and statuses write access.
-    required: true
+    description: Token with pull-requests, checks, issues and statuses write access. Not used when a GitHub App is set.
+    required: false
+  app-id:
+    description: ID of your own GitHub App to act as, instead of github-actions[bot]. Set app-slug and app-private-key too. See docs/github-app-in-actions.md.
+    default: ""
+  app-slug:
+    description: Slug of that GitHub App (the last part of its github.com/apps/ address).
+    default: ""
+  app-private-key:
+    description: Private key of that GitHub App (the whole .pem file), from a secret.
+    default: ""
   policy-path:
     description: Path of the policy file, read from the base branch.
     default: .review-policy.yaml

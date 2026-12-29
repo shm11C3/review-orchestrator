@@ -9,6 +9,9 @@ The GitHub Action covers most needs. Run your own GitHub App server when you als
 - approvals posted by your App instead of `github-actions[bot]`, without the repository
   setting that lets every workflow approve pull requests.
 
+If you only want a larger API budget or your App's name on the reviews, you do not need a
+server: see [github-app-in-actions.md](github-app-in-actions.md).
+
 You create the App yourself and run the server wherever you like. Nobody else hosts it,
 and your code, tokens and API keys stay with you. Design: spec §17–§18.
 

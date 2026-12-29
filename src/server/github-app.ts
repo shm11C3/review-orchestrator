@@ -11,6 +11,9 @@ export function installationPorts(config: ServerConfig): (id: number) => Promise
   const auth = createAppAuth({ appId: config.appId, privateKey: config.privateKey });
   return async (installationId) => {
     const { token } = await auth({ type: "installation", installationId });
-    return new OctokitPort(token, config.githubApiUrl);
+    return new OctokitPort(token, config.githubApiUrl, {
+      id: config.appId,
+      slug: config.appSlug,
+    });
   };
 }

@@ -401,6 +401,7 @@ action directly (below).
 | `builtin-policy-when-missing` | `true`                | Use the built-in policy when there is no policy file.                                                                                                                                                                                                                           |
 | `check-claude-auth`           | `false`               | Verify the Claude credential instead of handling a PR. Pass `${{ inputs.check-claude-auth \|\| false }}` from your own `workflow_dispatch` input.                                                                                                                               |
 | `aws-role-arn`, `aws-region`  | none                  | Assume this role through GitHub OIDC before the action, for Amazon Bedrock (needs `environment`). `AWS_ROLE_ARN` / `AWS_REGION` set as variables on the `environment` are used too; a repository-level `AWS_ROLE_ARN` alone does not make the workflow assume a role.           |
+| `app-id`, `app-slug`          | none                  | Your own GitHub App to act as. Needs the secret `REVIEW_APP_PRIVATE_KEY`.                                                                                                                                                                                                       |
 | `timeout-minutes`             | `15`                  | Timeout of each job.                                                                                                                                                                                                                                                            |
 
 **What the caller grants.** `permissions` on the `review` job: at least `contents: read`,
@@ -425,6 +426,11 @@ directly.
 GitHub Enterprise Server or extra steps: `uses: shm11C3/review-orchestrator@v0` with
 `github-token: ${{ secrets.GITHUB_TOKEN }}` and the secrets as `env`. `init --workflow
 standalone` writes that full two-job workflow.
+
+**Acting as your own GitHub App.** With `app-id`, `app-slug` and the secret
+`REVIEW_APP_PRIVATE_KEY`, both jobs act as your App instead of `github-actions[bot]`, with
+the App's own API budget and no server to run. See
+[docs/github-app-in-actions.md](docs/github-app-in-actions.md).
 
 ### 2. Generate a policy with `init`
 

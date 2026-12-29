@@ -63,6 +63,8 @@ export interface HandleOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Replaces the default sleep-based debounce (the App server schedules instead). */
   debounce?: RunContext["debounce"];
+  /** Replaces the default sleep while a reviewer is awaited (same reason). */
+  awaitReviewer?: NonNullable<RunContext["awaitReviewer"]>;
   log?: (m: string) => void;
 }
 
@@ -99,6 +101,9 @@ export function hasLlmReviewWithoutVerdict(d: Decision, policy: LoadedPolicy["po
   );
 }
 
+/** How often an awaited reviewer is looked at; each look costs a few API requests. */
+export const AWAIT_POLL_MS = 60_000;
+
 /** Earlier heads looked at for a decision to reuse; each costs one check run lookup. */
 const MAX_EARLIER_HEADS = 5;
 
@@ -113,11 +118,15 @@ export function carryOver(
   at: string,
 ): Decision {
   const note = `unchanged since ${previous.headSha.slice(0, 7)}`;
-  const steps: ReviewStep[] = previous.steps.map((s) =>
-    s.state === "completed"
-      ? { ...s, note: [s.note, note].filter(Boolean).join("; ") }
-      : { reviewer: s.reviewer, role: s.role, state: "planned" },
-  );
+  const steps: ReviewStep[] = previous.steps.map((s, i) => {
+    if (s.state === "completed") {
+      return { ...s, note: [s.note, note].filter(Boolean).join("; ") };
+    }
+    // Not needed for the same change then, so not needed now.
+    const settled =
+      s.role === "cascade" && s.state === "skipped" && previous.steps[i - 1]?.state === "completed";
+    return { reviewer: s.reviewer, role: s.role, state: settled ? "skipped" : "planned" };
+  });
   const { merge: _merge, policyDrift: _drift, ...rest } = previous;
   return {
     ...rest,
@@ -360,6 +369,19 @@ export async function handlePullRequest(
           log,
         })));
 
+    const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const stillLatest = async () =>
+      (await gh.getPull(repo, ctx.number)).headSha === ctx.headSha
+        ? ("ready" as const)
+        : ("superseded" as const);
+    const awaitReviewer =
+      opts.awaitReviewer ??
+      (async (deadline: Date) => {
+        const left = deadline.getTime() - now().getTime();
+        await sleep(Math.min(Math.max(left, 0), AWAIT_POLL_MS));
+        return stillLatest();
+      });
+
     const run: RunContext = {
       gh,
       repo,
@@ -373,11 +395,10 @@ export async function handlePullRequest(
         (async (seconds) => {
           // In a GitHub Action: wait, then check whether a newer commit arrived. The
           // workflow's concurrency group also cancels this run when one does.
-          const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
           await sleep(seconds * 1000);
-          const latest = await gh.getPull(repo, ctx.number);
-          return latest.headSha === ctx.headSha ? "ready" : "superseded";
+          return stillLatest();
         }),
+      ...(opts.dryRun || opts.existingOnly ? {} : { awaitReviewer }),
       log,
       ...(opts.botLogin ? { botLogin: opts.botLogin } : {}),
       clicks: opts.clicks ?? [],

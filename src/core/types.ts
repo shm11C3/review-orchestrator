@@ -232,6 +232,8 @@ export interface ReviewStep {
    * instead of starting the reviewer a second time. It is not an independent review.
    */
   viaSample?: boolean;
+  /** Ended unavailable because no review came in time; a late one still counts. */
+  timedOut?: boolean;
   /** Observed only: the service runs on its own (shadow mode) and was not triggered. */
   passive?: boolean;
   /** Tokens the LLM reviewer's calls used, when the provider reported them. */

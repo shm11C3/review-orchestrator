@@ -9,6 +9,8 @@ const isDead = (s: ReviewStep): boolean => s.state === "unavailable" || s.state 
 /** What the step before a cascade step did that moved the chain on (see `advance`). */
 function escalatedBy(prev: ReviewStep): string {
   if (isDead(prev)) return `${names([prev])} could not complete its review`;
+  if (prev.reviewedHead !== undefined && !prev.findingsCount)
+    return `${names([prev])} reviewed an earlier commit`;
   // Severity first, as in `escalates`; without one, any finding moves the chain on.
   if (prev.maxSeverity)
     return `${names([prev])} reported a finding of ${prev.maxSeverity} severity`;

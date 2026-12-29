@@ -250,7 +250,10 @@ export function evaluateGate(input: GateInput): GateState {
       reasons.push("waiting for required reviewers");
     } else {
       const live = required.filter((s) => s.state !== "skipped");
-      const dead = strategy.type === "review" ? live.filter(isDead) : live.slice(-1).filter(isDead);
+      // In a handoff either reviewer's review of this head is enough, also one that came late.
+      const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead);
+      const last = strategy.type === "review" ? live : live.slice(-1);
+      const dead = satisfied ? [] : last.filter(isDead);
       if (dead.length > 0) {
         const names = dead.map((d) => d.reviewer).join(", ");
         if (!fb) {

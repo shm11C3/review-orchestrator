@@ -325,7 +325,7 @@ strategies:
     block_on: { min_severity: high }
 ```
 
-- The first reviewer reviews the pull request once. While its review is of the current head, the second one does not run.
+- The first reviewer must use `adapter: coderabbit`. It reviews the pull request once. While its review is of the current head, the second one does not run.
 - The second reviewer reviews every later commit. It also stands in when the first is unavailable (for example rate limited), fails, or gives no review within `wait_minutes`. The first is then asked again on the next push, until it has reviewed once.
 - A review of the head by either one satisfies the gate, at every level. If neither could review it, the gate is `action_required`.
 - A change request of the first reviewer carries to later commits (`block_on`), as in the other strategies. One that arrives after the wait counts too, once a review event or a new run reads it.

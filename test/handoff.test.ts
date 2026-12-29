@@ -76,7 +76,7 @@ function setup(yaml = YAML) {
     pr.files = [file(path, { blobSha: path })];
   };
   const asked = () => pr.comments.filter((c) => c.body.startsWith("@coderabbitai review")).length;
-  return { gh, pr, review, run, at, crReviews, push, asked, minutes };
+  return { gh, adapters, pr, review, run, at, crReviews, push, asked, minutes };
 }
 
 const states = (d: Decision) => d.steps.map((s) => `${s.reviewer}:${s.state}`);
@@ -151,6 +151,17 @@ describe("handoff strategy", () => {
     expect(t.review.calls).toHaveLength(1);
   });
 
+  it("a late review of the head satisfies the gate when the second reviewer failed", async () => {
+    const t = setup();
+    const first = await t.run({ adapters: new Map([...t.adapters].slice(1)) });
+    expect(states(first)).toEqual(["coderabbit:unavailable", "self:unavailable"]);
+    expect(first.gate.conclusion).toBe("action_required");
+    t.crReviews();
+    const d = await t.run({ existingOnly: true });
+    expect(states(d)).toEqual(["coderabbit:completed", "self:unavailable"]);
+    expect(d.gate.conclusion).toBe("success");
+  });
+
   it("a change request of the first reviewer carries to later pushes", async () => {
     const t = setup();
     t.at(1, () => t.crReviews("CHANGES_REQUESTED"));
@@ -214,6 +225,7 @@ describe("handoff strategy", () => {
     expect(load("[self, self]")).toThrow("two different reviewers");
     expect(load("[humans, self]")).toThrow("human reviewer");
     expect(load("[coderabbit, nobody]")).toThrow("unknown reviewer");
-    expect(load("[self, coderabbit]")).not.toThrow("handoff");
+    expect(load("[self, coderabbit]")).toThrow("must be a coderabbit reviewer");
+    expect(load("[coderabbit, self]")).not.toThrow("handoff");
   });
 });

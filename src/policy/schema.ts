@@ -394,6 +394,12 @@ function crossFieldIssues(p: PolicyShape): string[] {
         issues.push(`strategies.${l}: reviewer "${r}" is a human reviewer`);
       }
     }
+    // Only CodeRabbit reviews a pull request once and carries that review to later commits
+    // (ADR 0019); an LLM first reviewer would review every push and never hand over.
+    const first = s.type === "handoff" ? p.reviewers[s.reviewers[0] ?? ""] : undefined;
+    if (first && first.adapter !== "coderabbit" && first.adapter !== "human") {
+      issues.push(`strategies.${l}: the first reviewer of a handoff must be a coderabbit reviewer`);
+    }
   }
   for (const [l, s] of Object.entries(p.strategies)) {
     if (!s || !("sample" in s) || !s.sample) continue;

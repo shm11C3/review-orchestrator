@@ -64,19 +64,19 @@ workload", then "GitHub Actions". The wizard's guided fields build a `ref`-based
 and set the values below. **Do not click "regenerate from guided fields" afterwards: it
 overwrites the subject.**
 
-| Wizard field                | Value                                                                                                           |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Issuer                      | `https://token.actions.githubusercontent.com`                                                                   |
-| Audience                    | leave blank (the default `https://api.anthropic.com`, which the Action requests)                                |
-| Subject pattern (advanced)  | exactly `repo:<owner>/<repo>:environment:review-orchestrator`                                                   |
-| Claim `repository_owner`    | `<owner>` (exact match)                                                                                         |
-| Claim `repository`          | `<owner>/<repo>` (exact match)                                                                                  |
-| Claim `repository_owner_id` | numeric ID of the owner (exact match)                                                                           |
-| Claim `repository_id`       | numeric ID of the repository (exact match)                                                                      |
-| CEL condition (optional)    | `claims.workflow_ref == "<owner>/<repo>/.github/workflows/review-orchestrator.yml@refs/heads/<default-branch>"` |
-| Workspace                   | select ONE workspace, not "all workspaces"                                                                      |
-| Scope                       | `workspace:developer`                                                                                           |
-| Token lifetime              | 10 minutes (the maximum is twice the remaining life of the GitHub token)                                        |
+| Wizard field                | Value                                                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Issuer                      | `https://token.actions.githubusercontent.com`                                                                    |
+| Audience                    | leave blank (the default `https://api.anthropic.com`, which the Action requests)                                 |
+| Subject pattern (advanced)  | exactly `repo:<owner>/<repo>:environment:review-orchestrator`, or the form with IDs below for a newer repository |
+| Claim `repository_owner`    | `<owner>` (exact match)                                                                                          |
+| Claim `repository`          | `<owner>/<repo>` (exact match)                                                                                   |
+| Claim `repository_owner_id` | numeric ID of the owner (exact match)                                                                            |
+| Claim `repository_id`       | numeric ID of the repository (exact match)                                                                       |
+| CEL condition (optional)    | `claims.workflow_ref == "<owner>/<repo>/.github/workflows/review-orchestrator.yml@refs/heads/<default-branch>"`  |
+| Workspace                   | select ONE workspace, not "all workspaces"                                                                       |
+| Scope                       | `workspace:developer`                                                                                            |
+| Token lifetime              | 10 minutes (the maximum is twice the remaining life of the GitHub token)                                         |
 
 - The IDs protect against a renamed or deleted organization or user being registered again
   by someone else, which would otherwise satisfy the name-based claims. Get them with:

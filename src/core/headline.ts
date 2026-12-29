@@ -1,5 +1,5 @@
 import type { MaintainerSources } from "./maintainer.js";
-import { BLOCK_ON_MARKER, UNREVIEWED_HEAD_MARKER } from "./strategy.js";
+import { BLOCK_ON_MARKER, PARTLY_READ_MARKER, UNREVIEWED_HEAD_MARKER } from "./strategy.js";
 import type { GateState, ReviewStep } from "./types.js";
 
 export interface HeadlineInput {
@@ -26,12 +26,12 @@ const isReviewerBlocker = (r: string): boolean =>
 
 /**
  * What asks for a maintainer, as short phrases: the findings that hold the gate, then the
- * rules, the strategy and triage. Built from reviewer names, rule names and levels only.
+ * rules, the strategy, triage and the size. Built from reviewer names, rule names and levels only.
  */
 function maintainerWhy(i: HeadlineInput): string[] {
   const parts: string[] = [];
   for (const segment of i.blockReason?.split("; ") ?? []) {
-    for (const marker of [BLOCK_ON_MARKER, UNREVIEWED_HEAD_MARKER]) {
+    for (const marker of [BLOCK_ON_MARKER, UNREVIEWED_HEAD_MARKER, PARTLY_READ_MARKER]) {
       const at = segment.indexOf(` ${marker}`);
       if (at > 0) parts.push(segment.slice(0, at));
     }
@@ -41,6 +41,7 @@ function maintainerWhy(i: HeadlineInput): string[] {
   }
   if (i.sources.strategy) parts.push(`${i.sources.strategy} strategy`);
   if (i.sources.triage) parts.push("triage");
+  if (i.sources.size) parts.push(`large change: ${i.sources.size}`);
   return parts;
 }
 

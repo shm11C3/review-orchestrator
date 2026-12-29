@@ -160,9 +160,9 @@ reviewers:
 
 `max_patch_chars` に入らない差分は、Claudeのレビュアーには切り捨てずに読ませます。メッセージで、差分を
 含まないファイルに印を付け、レビュアーがツール（`read_diff`、1回のレビューで40万文字まで）で読みます。
-読み残したまま答えたら一度だけ差し戻し、それでも読んでいないファイルがある変更は承認しません。
-`context: { inline_patch_chars: 100000 }` とすると、メッセージに入れる差分を減らし、残りをツールに
-任せます（既定は `max_patch_chars` と同じ）。詳しくは [ADR 0025](docs/adr/0025-read-the-diff-with-tools.md) を
+読み残したまま答えたら一度だけ差し戻し、それでも残れば、ゲートは読めなかったファイルを示してメンテナを
+待ちます。`context: { inline_patch_chars: 100000 }` とすると、メッセージに入れる差分（と `full_files`）を
+減らし、差分の残りをツールに任せます（既定は `max_patch_chars` と同じ）。詳しくは [ADR 0025](docs/adr/0025-read-the-diff-with-tools.md) を
 参照してください。
 
 `self` レビュアーは、確かめた指摘だけを出します（再現率より精度を優先します）。各指摘は、根拠にした行を
@@ -208,6 +208,21 @@ reviewers:
   （合計60,000文字を超えた、またはファイルがない）は、ステップの `note` に残ります。
 
 有効にする前に、`eval-review` で過去のコミットを両方のレビュアーに通して比べられます（[eval/README.md](eval/README.md)）。
+
+### 大規模な変更でメンテナに聞く
+
+大規模な変更は、設計の判断を含むことが多くあります。`require_human_above` を書くと、上限を超えた変更では、
+レベルやレビューの結果にかかわらず、ゲートがメンテナを待ちます。既定では無効です
+（[ADR 0026](docs/adr/0026-maintainer-for-unread-and-large-changes.md)）。
+
+```yaml
+require_human_above:
+  changed_lines: 1000 # 追加と削除の合計
+  changed_files: 60 # どちらかを超えれば対象。片方だけでもよい
+  exclude: ["docs/**", "**/*.md"] # 生成されたファイルやドキュメントなど
+```
+
+`paths.lockfiles` は数えません。レベルとレビュアーは変わりません。承認はコミットごとなので、pushするとまた必要です。
 
 ### 重大な指摘でゲートを止める
 

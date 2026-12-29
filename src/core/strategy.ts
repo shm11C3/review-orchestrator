@@ -93,6 +93,8 @@ const reviewedThisHead = (s: ReviewStep) =>
 function escalates(s: ReviewStep, min: Severity): boolean {
   if (isDead(s)) return true;
   if (s.state !== "completed") return false;
+  // What this reviewer did not read, the next one may.
+  if (s.unread) return true;
   if (s.maxSeverity) return severityAtLeast(s.maxSeverity, min);
   // A reviewer that cannot report severity escalates on any finding.
   return Boolean(s.severityUnknown && (s.findingsCount ?? 0) > 0);
@@ -251,7 +253,9 @@ export function evaluateGate(input: GateInput): GateState {
     } else {
       const live = required.filter((s) => s.state !== "skipped");
       // In a handoff either reviewer's review of this head is enough, also one that came late.
-      const satisfied = strategy.type === "handoff" && live.some(reviewedThisHead);
+      const satisfied =
+        (strategy.type === "handoff" && live.some(reviewedThisHead)) ||
+        (strategy.type === "cascade" && heldAsPartial(strategy, steps, input.level));
       const last = strategy.type === "review" ? live : live.slice(-1);
       const dead = satisfied ? [] : last.filter(isDead);
       if (dead.length > 0) {
@@ -438,6 +442,64 @@ export function unreviewedHead(
   const names = [...new Set(carried.map((s) => s.reviewer))].join(", ");
   const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
   return `${names} did not review this commit ${UNREVIEWED_HEAD_MARKER}, ${dead.map((s) => s.reviewer).join(", ")} could not; ${who}`;
+}
+
+/**
+ * A cascade that moved on only because a review was partial, to reviewers that could not
+ * review: the partial review stands and `partlyReadHead` holds the gate, so a maintainer's
+ * approval clears it. A dead reviewer after a serious finding still blocks.
+ */
+function heldAsPartial(
+  strategy: Extract<StrategyConfig, { type: "cascade" }>,
+  steps: ReviewStep[],
+  level: Level,
+): boolean {
+  const partial = partialReviews(strategy, steps, level);
+  return (
+    partial.length > 0 &&
+    !steps.some((s) => s.role === "fallback" && isOpen(s)) &&
+    partial.every(({ unread: _unread, ...s }) => !escalates(s, strategy.escalate_on.min_severity))
+  );
+}
+
+/** Present in the reason that `partlyReadHead` produces. */
+export const PARTLY_READ_MARKER = "(diff not read in full)";
+
+/** The required reviews of this head that cover only part of the diff, if nothing covers it all. */
+export function partialReviews(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  level: Level,
+): ReviewStep[] {
+  if (strategy.type === "skip") return [];
+  const counted = steps.filter((s) => s.role !== "audit" && s.role !== "sample");
+  if (counted.some((s) => s.state === "triggered")) return [];
+  // From L3 up a cascade's fallback does not replace a required review, complete or not.
+  const replaces = strategy.type !== "cascade" || compareLevel(level, "L3") < 0;
+  const done = counted.filter((s) => reviewedThisHead(s) && (replaces || s.role !== "fallback"));
+  // In a cascade and a handoff one complete review of the head is enough; reviewers of a
+  // `review` strategy are all required.
+  if (strategy.type !== "review" && done.some((s) => !s.unread)) return [];
+  return done.filter((s) => s.unread);
+}
+
+/**
+ * The reason the gate waits for a maintainer because a reviewer was not shown the whole diff
+ * (ADR 0026). That is no fault of the change, so it is not a request for changes.
+ */
+export function partlyReadHead(
+  strategy: StrategyConfig,
+  steps: ReviewStep[],
+  level: Level,
+  atMerge = false,
+): string | undefined {
+  const partial = partialReviews(strategy, steps, level);
+  if (partial.length === 0) return undefined;
+  const names = [...new Set(partial.map((s) => s.reviewer))].join(", ");
+  const files = Math.max(...partial.map((s) => s.unread?.files ?? 0));
+  const who = atMerge ? AT_MERGE_REASON : "a maintainer must approve";
+  // No paths here: they are the author's text, and this reason feeds the headline.
+  return `${names} did not read everything ${PARTLY_READ_MARKER}${files > 0 ? `, ${files} file(s) left` : ""}; ${who}`;
 }
 
 function foundSomething(s: ReviewStep, min: Severity): boolean {

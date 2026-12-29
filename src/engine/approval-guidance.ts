@@ -6,8 +6,14 @@ import {
 } from "../adapters/human.js";
 import { maintainerSources } from "../core/maintainer.js";
 import { code } from "../core/markdown.js";
-import { blockingFinding, blockingHolds, strategyFor, unreviewedHead } from "../core/strategy.js";
-import type { Decision } from "../core/types.js";
+import {
+  blockingFinding,
+  blockingHolds,
+  partialReviews,
+  strategyFor,
+  unreviewedHead,
+} from "../core/strategy.js";
+import type { Decision, ReviewStep } from "../core/types.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { Policy } from "../policy/schema.js";
 
@@ -28,6 +34,21 @@ export function waitsForMaintainer(d: Decision): boolean {
 /** Logins must not notify anyone from this comment. */
 const mention = (login: string): string => `@​${login}`;
 
+/** What a reviewer left unread, so the maintainer knows where to look. */
+function unreadList({ unread }: ReviewStep): string {
+  if (!unread) return "";
+  const names = unread.names.map(code).join(", ");
+  const more = unread.files - unread.names.length;
+  return [
+    unread.files > 0
+      ? `${unread.files} file(s) not read in full (${names}${more > 0 ? `, and ${more} more` : ""})`
+      : "",
+    unread.listTruncated ? "GitHub did not list every changed file" : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 /** Why a maintainer is needed, from the decision and the policy only (no model text). */
 function whyNeeded(d: Decision, policy: Policy): string {
   const src = maintainerSources(policy, d);
@@ -45,9 +66,13 @@ function whyNeeded(d: Decision, policy: Policy): string {
   }
   if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
   if (src.triage) parts.push("triage asked for a maintainer");
+  if (src.size) parts.push(`the change is large: ${src.size}`);
   const strategy = strategyFor(policy, d.strategyLevel);
   if (unreviewedHead(strategy, d.steps)) {
     parts.push("a required reviewer was unavailable and no other review covers this commit");
+  }
+  for (const s of partialReviews(strategy, d.steps, d.strategyLevel)) {
+    parts.push(`${code(s.reviewer)} could not read the whole diff: ${unreadList(s)}`);
   }
   if (parts.length === 0) parts.push("a review finding holds the gate until a maintainer approves");
   return `${parts.join("; ")}.`;
@@ -86,8 +111,10 @@ function codeRabbitHint(d: Decision, policy: Policy): string | null {
     src.rules.length > 0 ||
     src.strategy !== undefined ||
     src.triage ||
+    src.size !== undefined ||
     blockingFinding(strategy, others) !== undefined ||
-    unreviewedHead(strategy, d.steps) !== undefined;
+    unreviewedHead(strategy, d.steps) !== undefined ||
+    partialReviews(strategy, d.steps, d.strategyLevel).length > 0;
   return more ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 

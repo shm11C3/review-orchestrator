@@ -88,14 +88,13 @@ describe("SelfReviewer verdict", () => {
     expect(step.verdict).toBeUndefined();
   });
 
-  // Protects: the model cannot approve code it was not shown.
-  it("does not approve a diff that was truncated for review", async () => {
+  // Protects: the model cannot approve code it was not shown; the step says what is missing.
+  it("marks a review of a diff that did not fit as partial", async () => {
     const big = file("src/a.ts", { patch: `@@ -1 +1 @@\n${"+x\n".repeat(5000)}` });
     const { gh, rc } = run([big]);
     const step = await reviewWith({ verdict: "approve", verdict_reason: "fine" }, 500).trigger(rc);
-    expect(step).toMatchObject({ state: "completed", verdict: "request_changes" });
-    expect(step.verdictReason).toContain("not read in full: src/a.ts");
-    expect(gh.commentReviews[0]?.body).toContain("Verdict: request changes");
+    expect(step).toMatchObject({ state: "completed", unread: { files: 1, names: ["src/a.ts"] } });
+    expect(gh.commentReviews[0]?.body).toContain("approve only the part that was read");
   });
 
   // Protects: optional full-file context that did not fit never blocks an approval on a

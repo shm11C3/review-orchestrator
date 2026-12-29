@@ -12,6 +12,7 @@ import {
   blockingFinding,
   evaluateGate,
   isMissCandidate,
+  partlyReadHead,
   strategyFor,
   unreviewedHead,
 } from "../core/strategy.js";
@@ -172,12 +173,23 @@ export async function progress(
   // approval, so the gate only records that it is left to them (`humanAtMerge`).
   const methods = run.policy.approval.human;
   const atMerge = methods.includes("merge");
-  // So is a head that no reviewer has read because the one that should have was unavailable.
+  // So is a head that no reviewer has read because the one that should have was unavailable,
+  // or that was read only in part.
   const blockReason =
-    [blockingFinding(strategy, steps, atMerge), unreviewedHead(strategy, steps, atMerge)]
+    [
+      blockingFinding(strategy, steps, atMerge),
+      unreviewedHead(strategy, steps, atMerge),
+      partlyReadHead(strategy, steps, decision.strategyLevel, atMerge),
+    ]
       .filter(Boolean)
       .join("; ") || undefined;
-  const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage);
+  const requirement = maintainerRequirement(
+    run.policy,
+    decision.rule,
+    strategy,
+    decision.triage,
+    decision.size,
+  );
   const humanRequired = requirement.required || blockReason !== undefined;
   // `merge` alone has nothing to look up; combined with other methods an explicit approval
   // still counts (and then no longer waits for the merge).
@@ -214,6 +226,9 @@ export async function progress(
   // already visible in the policy.
   if (requirement.byTriage && blockReason === undefined && !human.approved) {
     gate.reasons.push(TRIAGE_MAINTAINER_REASON);
+  }
+  if (decision.size?.above && !human.approved) {
+    gate.reasons.push(`large change: ${decision.size.above}`);
   }
   gate.headline = gateHeadline({
     gate,

@@ -247,10 +247,10 @@ or sent.
 
 A diff that does not fit in `max_patch_chars` is not cut off for a Claude reviewer: the message
 marks the files whose diff is missing, and the reviewer reads them with a tool (`read_diff`, up to
-400,000 characters per review). It is reminded once if it answers before it has read everything,
-and a change with unread files is never approved. `context: { inline_patch_chars: 100000 }` puts
-less of the diff in the message and leaves the rest to that tool; the default is
-`max_patch_chars`. See [ADR 0025](docs/adr/0025-read-the-diff-with-tools.md).
+400,000 characters per review). It is reminded once if it answers before it has read everything.
+If files are still unread, the gate waits for a maintainer and names them.
+`context: { inline_patch_chars: 100000 }` puts less of the diff (and of `full_files`) in the
+message and leaves the rest of the diff to that tool; the default is `max_patch_chars`. See [ADR 0025](docs/adr/0025-read-the-diff-with-tools.md).
 
 The `self` reviewer posts only findings it has verified (precision over recall). Each finding
 quotes the exact lines it is about, and a deterministic filter drops findings whose quote is not
@@ -307,6 +307,22 @@ reviewers:
 
 To see whether an option helps before you turn it on, run past commits through both reviewers
 with `eval-review` ([eval/README.md](eval/README.md)).
+
+### Asking a maintainer about large changes
+
+A large change often carries design decisions. `require_human_above` makes the gate wait for a
+maintainer above a size, whatever the level and whatever the reviewers say. It is off by default
+([ADR 0026](docs/adr/0026-maintainer-for-unread-and-large-changes.md)):
+
+```yaml
+require_human_above:
+  changed_lines: 1000 # added plus deleted
+  changed_files: 60 # either limit is enough; set one or both
+  exclude: ["docs/**", "**/*.md"] # generated files and documents, for example
+```
+
+`paths.lockfiles` never count. The level and the reviewers stay as they are. An approval covers one
+commit, so a new push needs a new one.
 
 ### Holding the gate on serious findings
 

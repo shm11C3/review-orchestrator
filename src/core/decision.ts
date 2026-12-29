@@ -100,6 +100,11 @@ export function renderSummary(d: Decision): string {
       `| Maintainer waiver | ${w.reason} (${w.rules.join(", ")}, stage ${w.stage}${w.reason === "shadow" ? ", would lift the requirement" : ""}) |`,
     );
   }
+  if (d.size) {
+    lines.push(
+      `| Change size | ${d.size.lines} lines in ${d.size.files} files${d.size.above ? `; above the limit: ${d.size.above}` : ""} |`,
+    );
+  }
   lines.push(
     `| Maintainer approval | ${d.gate.humanRequired ? (d.gate.humanApproved ? "approved" : d.gate.humanAtMerge ? "decided at merge" : "required") : "not required"} |`,
   );

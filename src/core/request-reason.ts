@@ -11,6 +11,7 @@ function escalatedBy(prev: ReviewStep): string {
   if (isDead(prev)) return `${names([prev])} could not complete its review`;
   if (prev.reviewedHead !== undefined && !prev.findingsCount)
     return `${names([prev])} reviewed an earlier commit`;
+  if (prev.unread) return `${names([prev])} could not read the whole diff`;
   // Severity first, as in `escalates`; without one, any finding moves the chain on.
   if (prev.maxSeverity)
     return `${names([prev])} reported a finding of ${prev.maxSeverity} severity`;

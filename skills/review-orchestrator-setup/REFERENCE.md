@@ -94,6 +94,8 @@ the model's judgment only; it never makes a downgrade apply.
 
 An LLM reviewer takes the same `prompt.instructions` / `prompt.instructions_path` and
 `context.full_files: true` (changed files after the change, within `max_patch_chars`).
+`require_human_above: { changed_lines: N, exclude: [...] }` (top level) asks a maintainer to
+approve changes above a size; take N from the sizes of past pull requests.
 `context.inline_patch_chars` puts less of a large diff in the message; a Claude reviewer reads the
 rest with a tool.
 `context.guidelines: {}` also sends the `AGENTS.md` files that apply to the changed files (and

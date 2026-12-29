@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { commentableLines } from "../core/diff.js";
 import { matchesAny, pathsOf } from "../core/glob.js";
+import { code } from "../core/markdown.js";
 import { UsageCollector } from "../core/usage.js";
 import {
   type ChangedFile,
@@ -9,6 +10,7 @@ import {
   type ReviewVerdict,
   SEVERITIES,
   type Severity,
+  type UnreadDiff,
 } from "../core/types.js";
 import type { JsonRequest, LlmClient } from "../llm/client.js";
 import type { ReviewerGuidelines } from "../policy/schema.js";
@@ -102,8 +104,12 @@ When you have what you need, give your answer.`;
 
 const READ_DIFF = `The message holds only part of the diff. The list of changed files marks the files whose
 diff is not included: read them with read_diff, which does not count toward the limit above.
-Review those changes like the rest. A change you have not read in full cannot be approved, so
-read every marked file before you answer, several per call, the riskiest first.`;
+Review those changes like the rest. Read every marked file before you answer, several per call,
+the riskiest first. What you cannot read goes to a maintainer, so it does not decide your
+verdict: judge what you read.`;
+
+const PARTIAL_DIFF = `The list of changed files marks files whose diff is not included. A maintainer looks at
+those, so they do not decide your verdict and are not a finding: judge what you can see.`;
 
 const PREVIOUS_REVIEW = `The user message may contain your previous review of this pull request in an
 <untrusted kind="previous-review"> block: your earlier findings, whether each thread is
@@ -205,8 +211,8 @@ export function buildReviewSystemPrompt(
   instructions: readonly string[] = [],
   options: {
     tools?: { maxCalls: number };
-    /** Part of the diff is not in the message and is read with read_diff. */
-    readDiff?: boolean;
+    /** Part of the diff is not in the message: read with read_diff, or not available. */
+    partialDiff?: "tool" | "missing";
     previous?: boolean;
     guidelines?: readonly Guideline[];
     /** "candidates" and "verify" are the passes of a two-stage review. */
@@ -215,17 +221,16 @@ export function buildReviewSystemPrompt(
 ): string {
   const extra = instructions.map((t) => t.trim()).filter(Boolean);
   const { tools, pass = "single" } = options;
+  const partial = options.partialDiff
+    ? [options.partialDiff === "tool" ? READ_DIFF : PARTIAL_DIFF]
+    : [];
   const parts =
     pass === "candidates"
-      ? [
-          CANDIDATE_HEAD,
-          ...(tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : []),
-          ...(options.readDiff ? [READ_DIFF] : []),
-        ]
+      ? [CANDIDATE_HEAD, ...(tools ? [TOOLS_FOR_CANDIDATES(tools.maxCalls)] : []), ...partial]
       : [
           SYSTEM_HEAD,
           tools ? withTools(tools.maxCalls) : NO_TOOLS,
-          ...(options.readDiff ? [READ_DIFF] : []),
+          ...partial,
           ...(pass === "verify" ? [VERIFY_CANDIDATES] : []),
           ...(options.previous ? [PREVIOUS_REVIEW] : []),
         ];
@@ -276,6 +281,8 @@ export interface SelfReviewAnalysis {
   reason: string;
   withheldPaths: string[];
   notes: string[];
+  /** Set when the model was not shown the whole diff. */
+  unread?: UnreadDiff;
 }
 
 function renderCandidates(candidates: readonly Candidate[]): string {
@@ -305,19 +312,28 @@ function renderChange(ctx: PullRequestContext, diff: ReviewDiff, readDiff: boole
     .join("\n\n");
 }
 
-const MAX_NAMED_UNREAD = 5;
+const MAX_NAMED_UNREAD = 10;
 
 /** What of the change the model did not see, or undefined when it saw all of it. */
-function describeUnread(unread: readonly string[], listTruncated: boolean): string | undefined {
-  const names = unread.slice(0, MAX_NAMED_UNREAD).join(", ");
-  const more = unread.length - MAX_NAMED_UNREAD;
-  const parts = [
-    unread.length > 0
-      ? `the diff of ${unread.length} file(s) was not read in full: ${names}${more > 0 ? `, and ${more} more` : ""}`
+function unreadDiff(paths: readonly string[], listTruncated: boolean): UnreadDiff | undefined {
+  if (paths.length === 0 && !listTruncated) return undefined;
+  return {
+    files: paths.length,
+    names: paths.slice(0, MAX_NAMED_UNREAD),
+    ...(listTruncated ? { listTruncated } : {}),
+  };
+}
+
+function describeUnread({ files, names, listTruncated }: UnreadDiff): string {
+  const more = files - names.length;
+  return [
+    files > 0
+      ? `the diff of ${files} file(s) was not read in full: ${names.map(code).join(", ")}${more > 0 ? `, and ${more} more` : ""}`
       : "",
     listTruncated ? "GitHub did not list every changed file" : "",
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join("; ") : undefined;
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 /** Model turns allowed after the tool-call budget, for the model to conclude. */
@@ -356,6 +372,20 @@ function maxSeverity(findings: Finding[]): Severity | undefined {
   return best >= 0 ? SEVERITIES[best] : undefined;
 }
 
+/** What the posted review says at the top. */
+interface ReviewConclusion {
+  /** Null when the review ended without one it can stand behind. */
+  verdict: ReviewVerdict | null;
+  reason?: string;
+  unread?: UnreadDiff;
+}
+
+function verdictLabel({ verdict, unread }: ReviewConclusion): string {
+  if (verdict === null) return "No verdict";
+  if (verdict === "request_changes") return "Verdict: request changes";
+  return unread ? "Verdict: approve only the part that was read" : "Verdict: approve";
+}
+
 export function renderSelfReview(
   reviewer: string,
   headSha: string,
@@ -363,8 +393,7 @@ export function renderSelfReview(
   findings: Finding[],
   withheldPaths: readonly string[] = [],
   inlineCount = 0,
-  /** `verdict: null` when the review ended without one it can stand behind. */
-  verdict?: { verdict: ReviewVerdict | null; reason?: string },
+  verdict?: ReviewConclusion,
   continuedCount = 0,
 ): string {
   const lines = [
@@ -373,8 +402,11 @@ export function renderSelfReview(
     "",
     ...(verdict
       ? [
-          `**${verdict.verdict === null ? "No verdict" : `Verdict: ${verdict.verdict === "approve" ? "approve" : "request changes"}`}**${verdict.reason ? ` – ${verdict.reason}` : ""}`,
+          `**${verdictLabel(verdict)}**${verdict.reason ? ` – ${verdict.reason}` : ""}`,
           "",
+          ...(verdict.unread
+            ? [`_A maintainer must look at the rest: ${describeUnread(verdict.unread)}._`, ""]
+            : []),
         ]
       : []),
     summary.trim() || "_No summary._",
@@ -548,6 +580,7 @@ export class SelfReviewer implements ReviewerAdapter {
       const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
         verdict: a.verdict,
         ...(a.reason ? { reason: a.reason } : {}),
+        ...(a.unread ? { unread: a.unread } : {}),
       });
       await this.supersedeEarlier(run, continued);
       return {
@@ -557,6 +590,7 @@ export class SelfReviewer implements ReviewerAdapter {
         findingsCount: a.findings.length,
         verdict: a.verdict,
         ...(a.reason ? { verdictReason: a.reason } : {}),
+        ...(a.unread ? { unread: a.unread } : {}),
         ...(sev ? { maxSeverity: sev } : {}),
         ...(a.notes.length > 0 ? { note: a.notes.join("; ") } : {}),
         ...usageInfo(),
@@ -588,9 +622,10 @@ export class SelfReviewer implements ReviewerAdapter {
         (repoTools && this.options.inlinePatchChars) || this.maxPatchChars,
       ),
       exclude: this.exclude,
+      lockfiles: run.policy.paths.lockfiles,
       log: (m) => run.log(`self review ${this.id}: ${m}`),
     });
-    const readDiff = repoTools !== undefined && diff.unread().length > 0;
+    const readDiff = repoTools !== undefined && diff.readable().length > 0;
     let user = renderChange(run.ctx, diff, readDiff);
     let contextOmitted = false;
     // Full-file context the model was shown counts as evidence, like text read with tools.
@@ -616,7 +651,11 @@ export class SelfReviewer implements ReviewerAdapter {
     const system = (pass: "single" | "candidates" | "verify") =>
       buildReviewSystemPrompt(this.options.instructions, {
         ...(repoTools ? { tools: { maxCalls: repoTools.maxCalls } } : {}),
-        readDiff,
+        ...(readDiff
+          ? { partialDiff: "tool" }
+          : diff.unread().length > 0
+            ? { partialDiff: "missing" }
+            : {}),
         previous: previous.length > 0,
         guidelines,
         pass,
@@ -662,7 +701,7 @@ export class SelfReviewer implements ReviewerAdapter {
       repoTools,
       readDiff ? diff : undefined,
       () => {
-        const unread = diff.unread();
+        const unread = diff.readable();
         if (reminded || unread.length === 0 || !diff.canRead()) return undefined;
         reminded = true;
         return unreadReminder(unread);
@@ -699,9 +738,8 @@ export class SelfReviewer implements ReviewerAdapter {
       );
     }
     if (readDiff) notes.push(`rest of the diff: ${diff.usage().calls} read(s)`);
-    const unread = diff.unread();
-    const partlyRead = describeUnread(unread, run.ctx.filesTruncated);
-    if (partlyRead) notes.push(partlyRead);
+    const unread = unreadDiff(diff.unread(), run.ctx.filesTruncated);
+    if (unread) notes.push(describeUnread(unread));
     const droppedNote = describeDropped(dropped);
     if (droppedNote) notes.push(droppedNote);
     // A finding that repeats an earlier one is held to what the author did about it.
@@ -709,12 +747,10 @@ export class SelfReviewer implements ReviewerAdapter {
     const guardNote = describeGuard(guard);
     if (guardNote) notes.push(guardNote);
     const findings = guard.kept.map((g) => g.finding);
-    // A diff the model only saw in part cannot be approved: what it did not see is unreviewed.
-    // Omitted optional full-file context does not matter here.
-    const verdict = partlyRead ? "request_changes" : toVerdict(out.verdict);
-    const reason = partlyRead
-      ? partlyRead
-      : out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
+    // A diff the model saw only in part keeps the model's verdict, and `unread` makes the gate
+    // wait for a maintainer (ADR 0026). Omitted full-file context does not matter here.
+    const verdict = toVerdict(out.verdict);
+    const reason = out.verdict_reason.replace(/\s+/g, " ").trim().slice(0, MAX_VERDICT_REASON);
     // An approval that rests on reads GitHub refused, in either pass, is no review (ADR 0021).
     const unreadable = verdict === "approve" && repoTools?.hasUnreadable() === true;
     return {
@@ -725,6 +761,7 @@ export class SelfReviewer implements ReviewerAdapter {
       reason: unreadable ? UNREADABLE : reason,
       withheldPaths,
       notes,
+      ...(unread ? { unread } : {}),
     };
   }
 
@@ -846,7 +883,7 @@ export class SelfReviewer implements ReviewerAdapter {
     summary: string,
     guarded: readonly GuardedFinding[],
     withheldPaths: readonly string[],
-    verdict: { verdict: ReviewVerdict | null; reason?: string },
+    verdict: ReviewConclusion,
   ): Promise<ReadonlySet<number>> {
     const findings = guarded.map((g) => g.finding);
     const { inline, rest } = splitFindings(

@@ -201,6 +201,16 @@ export type StepState =
   | "failed"
   | "skipped";
 
+/** What of the change a reviewer did not see. */
+export interface UnreadDiff {
+  /** Changed files whose diff was not read in full. */
+  files: number;
+  /** The first of them. Paths come from the pull request: untrusted text. */
+  names: string[];
+  /** GitHub did not list every changed file. */
+  listTruncated?: boolean;
+}
+
 export interface ReviewStep {
   reviewer: string;
   role: StepRole;
@@ -232,6 +242,11 @@ export interface ReviewStep {
    * instead of starting the reviewer a second time. It is not an independent review.
    */
   viaSample?: boolean;
+  /**
+   * The LLM reviewer was not shown the whole diff (ADR 0026). The verdict then covers only
+   * what it read, and a maintainer must approve.
+   */
+  unread?: UnreadDiff;
   /** Ended unavailable because no review came in time; a late one still counts. */
   timedOut?: boolean;
   /** Observed only: the service runs on its own (shadow mode) and was not triggered. */
@@ -291,6 +306,14 @@ export interface MergeRecord {
   verdicts: Record<string, ReviewVerdict>;
 }
 
+/** Size of the change under `require_human_above`. */
+export interface ChangeSize {
+  lines: number;
+  files: number;
+  /** What is above the limit, for people; absent when nothing is. */
+  above?: string;
+}
+
 export interface Decision {
   schema: 1;
   repo: string;
@@ -322,6 +345,8 @@ export interface Decision {
    * already has `requireHuman: false`; otherwise it is the record of what was checked.
    */
   humanWaiver?: HumanWaiver;
+  /** Set when the policy has `require_human_above`. */
+  size?: ChangeSize;
   resolution: Resolution;
   strategyLevel: Level;
   /** Meaning of the final level as the policy described it (`triage.prompt.levels`, else the built-in guide); display only. */

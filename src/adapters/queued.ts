@@ -56,9 +56,10 @@ export class QueuedReviewer implements ReviewerAdapter {
 
   async observe(run: RunContext, step: ReviewStep): Promise<StepUpdate> {
     if (!step.jobId) return {};
+    const posted = await this.board.posted(step.jobId);
+    if (posted) return posted;
     const record = await this.board.get(step.jobId);
     if (!record) return { state: "unavailable", note: "the worker's job is gone" };
-    if (record.posted) return record.posted;
     if (record.state === "failed") {
       return { state: "unavailable", note: `worker: ${record.error ?? "failed"}`.slice(0, 200) };
     }

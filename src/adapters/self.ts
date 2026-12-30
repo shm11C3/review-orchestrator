@@ -754,11 +754,7 @@ export class SelfReviewer implements ReviewerAdapter {
 
   /** Runs the review and returns what it concluded. Posts nothing; throws when the model fails. */
   async analyze(run: RunContext, usage = new UsageCollector()): Promise<SelfReviewAnalysis> {
-    this.client.assertMayWorkOn?.({
-      repo: run.repo,
-      number: run.ctx.number,
-      headSha: run.ctx.headSha,
-    });
+    const about = { repo: run.repo, number: run.ctx.number, headSha: run.ctx.headSha };
     const withheldPaths = this.withheldPaths(run);
     const repoTools = this.repositoryTools(run);
     const earlier = await this.earlierReviews(run);
@@ -833,6 +829,7 @@ export class SelfReviewer implements ReviewerAdapter {
       try {
         const { candidates } = await this.ask(
           {
+            about,
             system: system("candidates"),
             user,
             schema: candidateOutputSchema,
@@ -862,6 +859,7 @@ export class SelfReviewer implements ReviewerAdapter {
       v.InferOutput<typeof reviewOutputSchema> & { intent_checks?: IntentCheck[] }
     >(
       {
+        about,
         system: system(pass),
         user,
         schema: intent ? intentReviewSchema : reviewOutputSchema,

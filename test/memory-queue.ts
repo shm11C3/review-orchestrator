@@ -5,6 +5,7 @@ import type { Delivery, JobBoard, JobRecord, WorkerQueue } from "../src/queue/po
 /** The queue in memory, with the rules `AwsQueue` keeps with conditional writes. */
 export class MemoryQueue implements JobBoard, WorkerQueue {
   records = new Map<string, JobRecord & { attempts: number; claimed?: true; collected?: true }>();
+  posts = new Map<string, StepUpdate>();
   messages: Delivery[] = [];
   /** Delays asked for, in order. */
   delays: number[] = [];
@@ -38,8 +39,10 @@ export class MemoryQueue implements JobBoard, WorkerQueue {
     return true;
   }
   async recordPosted(id: string, update: StepUpdate) {
-    const r = this.records.get(id);
-    if (r) r.posted = update;
+    this.posts.set(id, update);
+  }
+  async posted(id: string) {
+    return this.posts.get(id) ?? null;
   }
   async uncollected() {
     return [...this.records.values()].filter(

@@ -64,6 +64,21 @@ test("each identity has only the actions it uses", () => {
   t.resourceCountIs("AWS::IAM::AccessKey", 0);
 });
 
+// Protects: a stolen worker key cannot write that a review was posted and approved.
+test("the worker reaches only the jobs and its own sign of life in the table", () => {
+  const statements = Object.values(
+    template({ subjects: [SUBJECT] }).findResources("AWS::IAM::Policy"),
+  )
+    .filter((p) => p.Properties.Users)
+    .flatMap((p) => p.Properties.PolicyDocument.Statement)
+    .filter((s: { Action: string | string[] }) => [s.Action].flat()[0]?.startsWith("dynamodb:"));
+  assert.equal(statements.length, 1);
+  assert.deepEqual(statements[0].Condition, {
+    "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["worker", "job#*"] },
+    Null: { "dynamodb:LeadingKeys": "false" },
+  });
+});
+
 test("an existing provider for GitHub is used instead of a second one", () => {
   const arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com";
   const own = template({ subjects: [SUBJECT] });

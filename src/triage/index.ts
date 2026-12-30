@@ -174,12 +174,12 @@ export async function runTriage(
   const withheldInfo = withheld > 0 ? { withheldFiles: withheld } : {};
   const inputHash = `sha256:${createHash("sha256").update(system).update(user).digest("hex")}`;
   try {
-    client.assertMayWorkOn?.({
-      repo: { owner: ctx.repo.owner, repo: ctx.repo.name },
-      number: ctx.number,
-      headSha: ctx.headSha,
-    });
     const out = await client.generateJson({
+      about: {
+        repo: { owner: ctx.repo.owner, repo: ctx.repo.name },
+        number: ctx.number,
+        headSha: ctx.headSha,
+      },
       system,
       user,
       schema: triageOutputSchema,

@@ -4,6 +4,7 @@ import { LlmError } from "../src/llm/client.js";
 import { loadPolicy } from "../src/policy/load.js";
 import { triageOutputSchema } from "../src/triage/index.js";
 import { POLICY_YAML } from "./policy-fixture.js";
+import { ABOUT } from "./fakes.js";
 
 const config = {
   adapter: "bedrock" as const,
@@ -69,7 +70,7 @@ describe("BedrockClient tool loop", () => {
     }) as typeof fetch;
     const client = new BedrockClient(config, { ...KEYS, AWS_REGION: "us-east-1" }, fetchImpl);
     const out = await client.generateJsonWithTools(
-      { system: "s", user: "u", schema: triageOutputSchema, schemaName: "triage" },
+      { about: ABOUT, system: "s", user: "u", schema: triageOutputSchema, schemaName: "triage" },
       [{ name: "read_file", description: "d", inputSchema: { type: "object", properties: {} } }],
       { read_file: async () => ({ text: "file text" }) },
       { maxTurns: 4 },
@@ -117,6 +118,7 @@ describe("BedrockClient", () => {
     );
     const client = new BedrockClient(config, { ...KEYS, AWS_REGION: "us-east-1" }, fetchImpl);
     const out = await client.generateJson({
+      about: ABOUT,
       system: "s",
       user: "u",
       schema: triageOutputSchema,
@@ -156,6 +158,7 @@ describe("BedrockClient", () => {
       fetchImpl,
     );
     await client.generateJson({
+      about: ABOUT,
       system: "s",
       user: "u",
       schema: triageOutputSchema,
@@ -172,6 +175,7 @@ describe("BedrockClient", () => {
         { ...KEYS, AWS_REGION: "us-east-1" },
         refused.fetchImpl,
       ).generateJson({
+        about: ABOUT,
         system: "s",
         user: "u",
         schema: triageOutputSchema,
@@ -188,6 +192,7 @@ describe("BedrockClient", () => {
         { ...KEYS, AWS_REGION: "us-east-1" },
         denied.fetchImpl,
       ).generateJson({
+        about: ABOUT,
         system: "s",
         user: "u",
         schema: triageOutputSchema,

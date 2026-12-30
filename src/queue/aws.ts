@@ -21,9 +21,16 @@ import type { QueueConfig } from "../policy/schema.js";
 import { type Job, type JobResult, jobSchema } from "./job.js";
 import type { Delivery, JobBoard, JobRecord, JobState, WorkerQueue, WorkerStatus } from "./port.js";
 
+/**
+ * The keys of the table. The worker's identity may touch `worker` and `job#…` only
+ * (`infra/aws/stack.ts`), so it cannot write that a review was posted.
+ */
 const WORKER_KEY = "worker";
+const jobKey = (id: string) => `job#${id}`;
+const postKey = (id: string) => `post#${id}`;
 /** Records outlive the longest time SQS keeps a message (14 days). */
 const KEEP_SECONDS = 30 * 86_400;
+const expiry = (at: number) => Math.floor(at / 1000) + KEEP_SECONDS;
 /** A run that claimed a result and has not posted it by then was stopped. */
 const POSTING_LEASE_MS = 10 * 60_000;
 /** DynamoDB takes 400 KB per item; the rest of the item is small. */
@@ -43,7 +50,6 @@ function toRecord(item: Item | undefined): JobRecord | null {
     state: (item.state?.S ?? "queued") as JobState,
     ...(item.result?.S ? { result: JSON.parse(item.result.S) as unknown } : {}),
     ...(item.error?.S ? { error: item.error.S } : {}),
-    ...(item.posted?.S ? { posted: JSON.parse(item.posted.S) as StepUpdate } : {}),
   };
 }
 
@@ -124,12 +130,12 @@ export class AwsQueue implements JobBoard, WorkerQueue {
         new PutItemCommand({
           TableName: this.config.table,
           Item: {
-            id: s(job.id),
+            id: s(jobKey(job.id)),
             repo: s(`${job.repo.owner}/${job.repo.repo}`.toLowerCase()),
             job: s(JSON.stringify(job)),
             state: s("queued"),
             createdAt: n(at),
-            expiresAt: n(Math.floor(at / 1000) + KEEP_SECONDS),
+            expiresAt: n(expiry(at)),
           },
           ConditionExpression: "attribute_not_exists(#id) OR #state = :failed",
           ExpressionAttributeNames: { "#state": "state", "#id": "id" },
@@ -139,20 +145,20 @@ export class AwsQueue implements JobBoard, WorkerQueue {
     } catch (e) {
       if (!conflict(e)) throw e;
       // It exists. Without `sentAt` the run that made it stopped before it sent the message.
-      const item = await this.read(job.id);
+      const item = await this.read(jobKey(job.id));
       const record = toRecord(item);
       if (record && (record.state !== "queued" || item?.sentAt)) return record;
       send = record !== null;
     }
     if (send) {
       await this.send(job);
-      await this.change(job.id, "SET #sentAt = :at", { ":at": n(at) });
+      await this.change(jobKey(job.id), "SET #sentAt = :at", { ":at": n(at) });
     }
     return { job, state: "queued" };
   }
 
   async get(id: string): Promise<JobRecord | null> {
-    return toRecord(await this.read(id));
+    return toRecord(await this.read(jobKey(id)));
   }
 
   async worker(): Promise<WorkerStatus | null> {
@@ -167,15 +173,23 @@ export class AwsQueue implements JobBoard, WorkerQueue {
   claimPosting(id: string): Promise<boolean> {
     const at = this.now().getTime();
     return this.change(
-      id,
-      "SET #postingAt = :at",
-      { ":at": n(at), ":old": n(at - POSTING_LEASE_MS) },
+      postKey(id),
+      "SET #postingAt = :at, #expiresAt = :end",
+      { ":at": n(at), ":old": n(at - POSTING_LEASE_MS), ":end": n(expiry(at)) },
       "attribute_not_exists(#posted) AND (attribute_not_exists(#postingAt) OR #postingAt < :old)",
     );
   }
 
+  async posted(id: string): Promise<StepUpdate | null> {
+    const item = await this.read(postKey(id));
+    return item?.posted?.S ? (JSON.parse(item.posted.S) as StepUpdate) : null;
+  }
+
   async recordPosted(id: string, update: StepUpdate): Promise<void> {
-    await this.change(id, "SET #posted = :p", { ":p": s(JSON.stringify(update)) });
+    await this.change(postKey(id), "SET #posted = :p, #expiresAt = :end", {
+      ":p": s(JSON.stringify(update)),
+      ":end": n(expiry(this.now().getTime())),
+    });
   }
 
   async uncollected(repo: RepoRef): Promise<JobRecord[]> {
@@ -208,7 +222,7 @@ export class AwsQueue implements JobBoard, WorkerQueue {
   }
 
   async markCollected(id: string): Promise<void> {
-    await this.change(id, "SET #collectedAt = :at", { ":at": n(this.now().getTime()) });
+    await this.change(jobKey(id), "SET #collectedAt = :at", { ":at": n(this.now().getTime()) });
   }
 
   async receive(): Promise<Delivery | null> {
@@ -230,7 +244,7 @@ export class AwsQueue implements JobBoard, WorkerQueue {
   ): Promise<Awaited<ReturnType<WorkerQueue["start"]>>> {
     const at = this.now().getTime();
     const started = await this.change(
-      id,
+      jobKey(id),
       "SET #state = :running, #leaseUntil = :until ADD #attempts :one",
       {
         ":running": s("running"),
@@ -241,7 +255,7 @@ export class AwsQueue implements JobBoard, WorkerQueue {
       },
       "#state = :queued OR (#state = :running AND #leaseUntil < :now)",
     );
-    const item = await this.read(id);
+    const item = await this.read(jobKey(id));
     if (started) return { status: "started", attempts: Number(item?.attempts?.N ?? 1) };
     // No record: nobody waits for this result.
     return { status: item?.state?.S === "running" ? "taken" : "finished" };
@@ -260,7 +274,7 @@ export class AwsQueue implements JobBoard, WorkerQueue {
   async extend(id: string, receipt: string, leaseSeconds: number): Promise<void> {
     await this.setVisibility(receipt, leaseSeconds);
     await this.change(
-      id,
+      jobKey(id),
       "SET #leaseUntil = :until",
       { ":until": n(this.now().getTime() + leaseSeconds * 1000), ":running": s("running") },
       "#state = :running",
@@ -270,7 +284,7 @@ export class AwsQueue implements JobBoard, WorkerQueue {
   async finish(id: string, outcome: { result: JobResult } | { error: string }): Promise<void> {
     if ("error" in outcome) {
       await this.change(
-        id,
+        jobKey(id),
         "SET #state = :state, #error = :error",
         {
           ":state": s("failed"),
@@ -286,7 +300,7 @@ export class AwsQueue implements JobBoard, WorkerQueue {
       return this.finish(id, { error: "the result is too large to store" });
     }
     await this.change(
-      id,
+      jobKey(id),
       "SET #state = :state, #result = :result",
       { ":state": s("done"), ":result": s(result), ":running": s("running") },
       "#state = :running",
@@ -295,7 +309,7 @@ export class AwsQueue implements JobBoard, WorkerQueue {
 
   private async release(id: string, uncount = false): Promise<void> {
     await this.change(
-      id,
+      jobKey(id),
       `SET #state = :queued REMOVE #leaseUntil${uncount ? " ADD #attempts :less" : ""}`,
       {
         ":queued": s("queued"),

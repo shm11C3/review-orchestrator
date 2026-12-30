@@ -428,6 +428,9 @@ export class FakeGitHub implements GitHubPort {
 }
 
 /** LLM stub that returns canned objects per schema name. */
+/** For requests in tests where the pull request does not matter. */
+export const ABOUT = { repo: REPO, number: 1, headSha: "a".repeat(40) };
+
 export class FakeLlm implements LlmClient {
   readonly id = "fake";
   readonly model = "fake-model";

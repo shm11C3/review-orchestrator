@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as core from "@actions/core";
+import type { Decision } from "../../core/types.js";
 import { handlePullRequest } from "../../engine/handle.js";
 import { mergeFromEvent, recordMerge } from "../../engine/merge.js";
 import { isPolicyProblem, reportPolicyError } from "../../engine/report-error.js";
@@ -194,7 +195,7 @@ async function handle(
   repoName: string,
   number: number,
   { existingOnly }: { existingOnly: boolean },
-): Promise<void> {
+): Promise<Decision | null> {
   const repo = { owner, repo: repoName };
   try {
     const result = await handlePullRequest({
@@ -213,7 +214,7 @@ async function handle(
     });
     if ("skipped" in result) {
       core.info(`PR #${number}: ${result.skipped}`);
-      return;
+      return null;
     }
     const d = result.decision;
     core.setOutput("level", d.resolution.finalLevel);
@@ -222,6 +223,7 @@ async function handle(
     core.info(
       `PR #${number}: ${d.rule.level} -> ${d.resolution.finalLevel} (${d.resolution.downgrade.reason}), gate ${d.gate.enforcedConclusion}${result.reused ? " [reused decision]" : ""}`,
     );
+    return d;
   } catch (e) {
     if (isPolicyProblem(e)) await reportPolicyError(gh, repo, number, e, core.warning);
     throw e;

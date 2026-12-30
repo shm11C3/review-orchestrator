@@ -3,11 +3,12 @@ import * as v from "valibot";
 import { describe, expect, it } from "vitest";
 import { generateWithMessagesAndTools } from "../src/llm/anthropic.js";
 import { LlmError, type ToolHandlers } from "../src/llm/client.js";
+import { ABOUT } from "./fakes.js";
 
 type Params = Parameters<Anthropic["messages"]["create"]>[0];
 
 const schema = v.object({ answer: v.string() });
-const req = { system: "sys", user: "go", schema, schemaName: "x" };
+const req = { about: ABOUT, system: "sys", user: "go", schema, schemaName: "x" };
 const opts = { model: "m", effort: "high" as const, provider: "Anthropic", promptCache: true };
 
 const toolUse = (id: string, name: string, input: unknown) => ({

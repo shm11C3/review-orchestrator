@@ -67,8 +67,13 @@ jobs:
     permissions: { ..., id-token: write }
     with:
       environment: review-orchestrator
-      timeout-minutes: 45 # more than wait_minutes, plus the wait of a handoff
+      timeout-minutes: 60 # see below
 ```
+
+The time must cover every wait of one run: `wait_minutes` for the triage, the wait of a handoff (15
+minutes by default), and `wait_minutes` again for the review. The AWS credentials of a run last an
+hour, so do not go above 60; with the values here the waits take at most 45 minutes. A result that
+comes later is collected by the schedule.
 
 And in `.review-policy.yaml`:
 
@@ -78,7 +83,7 @@ queue:
   region: ap-northeast-1
   queue_url: ${REVIEW_QUEUE_URL}
   table: ${REVIEW_QUEUE_TABLE}
-  wait_minutes: 20
+  wait_minutes: 15
 model_use:
   authors: [your-login]
   commit_authors: [claude]
@@ -100,6 +105,11 @@ Start the worker before you merge this, or every pull request waits for a mainta
 
 On the machine with the models, install Node.js 22 or later, and [Claude
 Code](https://code.claude.com/docs/en/setup) if the policy uses it. Start `claude` once and sign in.
+For a personal plan, also open Settings > Usage on claude.ai and check that
+[usage credits](https://support.claude.com/en/articles/12429409) are off. When they are on, Claude Code goes on after the plan's limit and
+bills you at API prices. The worker removes API keys from Claude Code's environment, but it cannot
+see or change this setting.
+
 Clone this repository at the version the workflow uses, and write `worker.env` next to it:
 
 ```ini
@@ -139,14 +149,14 @@ The worker does one job at a time. Ctrl+C stops it after the job in progress.
 
 ## What happens when
 
-| Situation                   | Result                                                                                                               |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| The machine is off          | Runs do not wait. The gate asks for a maintainer until the machine is back and a scheduled run has posted the review |
-| The plan's limit is used up | The job goes back, and the worker tries again every 15 minutes. An API key is never used instead                     |
-| Claude Code is signed out   | The same; the worker's log and the table say why                                                                     |
-| A job fails three times     | The reviewer counts as unavailable, so a fallback or a maintainer takes over                                         |
-| A new commit arrives        | The worker rejects jobs for the old one; a review already running is not posted                                      |
-| Someone else's pull request | No job is made. The worker proves whose it is before it starts Claude Code                                           |
+| Situation                   | Result                                                                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The machine is off          | Runs do not wait. The gate asks for a maintainer until the machine is back and a scheduled run has posted the review                              |
+| The plan's limit is used up | The job goes back, and the worker tries again every 15 minutes. An API key is never used instead; usage credits are, unless they are off (step 3) |
+| Claude Code is signed out   | The same; the worker's log and the table say why                                                                                                  |
+| A job fails three times     | The reviewer counts as unavailable, so a fallback or a maintainer takes over                                                                      |
+| A new commit arrives        | The worker rejects jobs for the old one; a review already running is not posted                                                                   |
+| Someone else's pull request | No job is made. The worker proves whose it is before it starts Claude Code                                                                        |
 
 SQS keeps a job for 14 days. Jobs that made the worker stop six times go to the `DeadJobs` queue.
 

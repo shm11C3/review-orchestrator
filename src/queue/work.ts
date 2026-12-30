@@ -17,12 +17,15 @@ import type { Job, JobResult } from "./job.js";
 
 /** The job cannot be done, now or later. */
 export class JobRejected extends Error {}
-/** The model cannot be used for now: the plan's limit is used up, or nobody is signed in. */
+/**
+ * The model cannot be used for now: the plan's limit is used up, nobody is signed in, or the
+ * local model server is not running.
+ */
 export class ModelPaused extends Error {}
 
 /** Not any "limit": a prompt that is too long will not get shorter by waiting. */
 const PAUSED =
-  /(?:usage|session|weekly|rate|hour|plan) limit|hit your [\w ]*limit|limit reached|(?:signed|logged) in|\blog ?in\b|authenticat|oauth/i;
+  /(?:usage|session|weekly|rate|hour|plan) limit|hit your [\w ]*limit|limit reached|(?:signed|logged) in|\blog ?in\b|authenticat|oauth|ECONNREFUSED/i;
 
 export interface WorkDeps {
   /** Only read from. */

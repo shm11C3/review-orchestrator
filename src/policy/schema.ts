@@ -116,7 +116,21 @@ const openAiCompatibleConfig = v.strictObject({
   adapter: v.literal("openai-compatible"),
   base_url: v.pipe(v.string(), v.url()),
   model: nonEmpty,
-  api_key_secret: nonEmpty,
+  /** Without it no key is sent, as for a server on one's own machine. */
+  api_key_secret: v.optional(nonEmpty),
+  /** Sent as it is; which values exist depends on the model. */
+  reasoning_effort: v.optional(nonEmpty),
+  /**
+   * The server and the model can call tools, so a reviewer may read the repository
+   * (ADR 0034). Off by default: a model that cannot would fail or ignore them.
+   */
+  tool_calls: v.optional(v.boolean(), false),
+  /** The context the server runs the model with. A review stops reading before it is full. */
+  context_tokens: v.optional(positiveInt),
+  /** Most tokens of one answer, reasoning included. */
+  max_output_tokens: v.optional(positiveInt),
+  /** Longest wait for one answer. Default: 120. */
+  timeout_seconds: v.optional(v.pipe(positiveInt, v.maxValue(3600))),
   max_patch_chars: v.optional(positiveInt, 60_000),
 });
 
@@ -239,8 +253,8 @@ export type ReviewerContext = v.InferOutput<typeof reviewerContextSchema>;
 
 /**
  * Read-only repository tools during an LLM review (list_files, read_file, search at the
- * head commit). On by default for the Claude adapters (anthropic, bedrock); an
- * openai-compatible reviewer has no tool loop and ignores it.
+ * head commit). On by default; an openai-compatible reviewer uses them only with
+ * `tool_calls: true`.
  */
 const reviewerToolsSchema = v.strictObject({
   repository: v.optional(v.boolean(), true),
@@ -485,9 +499,9 @@ function crossFieldIssues(p: PolicyShape): string[] {
     (c) => c !== undefined && "via" in c && c.via === "queue",
   );
   if (queued.length > 0 && !p.queue) issues.push("queue: missing, but `via: queue` is used");
-  // A personal plan must not work on other people's pull requests.
-  if (queued.some((c) => c?.adapter === "claude-code") && !p.model_use) {
-    issues.push("model_use: required when a claude-code model is used `via: queue`");
+  // The worker is somebody's own machine: whose pull requests it works on is said, not assumed.
+  if (queued.length > 0 && !p.model_use) {
+    issues.push("model_use: required when a model is used `via: queue`");
   }
   const names = new Set<string>();
   for (const c of p.downgrade?.classes ?? []) {

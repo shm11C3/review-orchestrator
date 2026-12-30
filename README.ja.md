@@ -181,8 +181,8 @@ APIの課金ではなく、そのClaudeのプランの利用枠を使います�
 判定（verdict）はモデルの答えのままで、残った指摘から計算し直しません。Claudeのレビュアー（`anthropic`、
 `bedrock`、`claude-code`）は、差分の外に「ない」と主張する前に、PRのheadをリポジトリから読み取り専用で調べられます
 （`list_files`、`read_file`、`search`。1回のレビューで呼び出し20回、200 KBまで）。`tools: { repository: false }`
-で止め、`tools: { max_calls: N }` で予算を変えます（`openai-compatible` にはツールのループがないので、`tools`
-は無視されます）。`model_input.exclude` に一致するパスは、ツールからは見えません。
+で止め、`tools: { max_calls: N }` で予算を変えます（`openai-compatible` では
+`tool_calls: true` を指定したときだけ使えます。[ADR 0034](docs/adr/0034-repository-tools-for-openai-compatible-models.md)）。`model_input.exclude` に一致するパスは、ツールからは見えません。
 `search` は、headのアーカイブを1回だけ取得してメモリ上で読み（展開も実行もしません）、1 MB以下の全ファイルを調べます。
 レビュアーが求めたコードをGitHubが返さなかったとき（APIの上限など）は、承認を数えません。ステップは unavailable になり、
 次のレビュアーか fallback に進みます。そこに古いコミットへのCodeRabbitのレビューしかなければ、ゲートはメンテナを待ちます

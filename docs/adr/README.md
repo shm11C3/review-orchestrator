@@ -37,3 +37,4 @@
 | [0031](0031-models-only-for-listed-authors.md)                    | モデルを使うPRを、作者で限れるようにする                                               |
 | [0032](0032-reviews-on-a-worker-through-a-queue.md)               | モデルの呼び出しを、キューを通して自分のPCのワーカーに任せられるようにする             |
 | [0033](0033-claude-code-requires-proof-of-own-work.md)            | 本人のPRであることの証明がなければ、Claude Codeを呼べないようにする                    |
+| [0034](0034-repository-tools-for-openai-compatible-models.md)     | OpenAI互換のモデルでも、リポジトリを読むツールでレビューできるようにする               |

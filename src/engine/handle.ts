@@ -88,7 +88,7 @@ export class NoPolicyError extends Error {
   }
 }
 
-const LLM_ADAPTERS = new Set(["anthropic", "openai-compatible", "bedrock"]);
+const LLM_ADAPTERS = new Set(["anthropic", "openai-compatible", "bedrock", "claude-code"]);
 
 /**
  * A decision recorded before LLM reviews returned a verdict (ADR 0016) has completed LLM

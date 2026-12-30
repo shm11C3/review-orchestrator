@@ -6,6 +6,12 @@ import type { ReviewerAdapter, RunContext, StepUpdate } from "./types.js";
 
 type CodeRabbitConfig = Extract<ReviewerConfig, { adapter: "coderabbit" }>;
 
+/**
+ * CodeRabbit's own check run. It succeeds only for a commit it reviewed, and is `skipped`
+ * when it only looked at whether earlier findings were addressed (observed in 2026-12).
+ */
+export const CODERABBIT_CHECK = { app: "coderabbitai", name: "CodeRabbit" } as const;
+
 export const CODERABBIT_TRIGGER_MARKER = "review-orchestrator:coderabbit-trigger";
 
 /**
@@ -30,7 +36,9 @@ const APPROVED_NOTE =
  * CodeRabbit, started with an `@coderabbitai review` comment or a label, and observed
  * through the reviews it posts. It is requested until it has reviewed the pull request
  * once; from then on its latest review, on whichever head, is the result for every later
- * head, until it posts a newer one or a maintainer approves it. Auto review should be
+ * head, until it posts a newer one or a maintainer approves it. A step with `everyHead` is
+ * requested for each head instead, and only a review of that head completes it (ADR 0035).
+ * Auto review should be
  * disabled in .coderabbit.yaml once the orchestrator runs in enforce mode.
  */
 export class CodeRabbitReviewer implements ReviewerAdapter {
@@ -147,18 +155,93 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
     };
   }
 
+  /**
+   * For a step asked on every head: the completed step when CodeRabbit reviewed this very
+   * head, else only whether its latest change request is still unanswered. An empty approval
+   * is no proof of a review: CodeRabbit also posts one when a push addressed its findings or
+   * a maintainer told it to approve. Its check run tells them apart.
+   */
+  private async headResult(run: RunContext): Promise<StepUpdate> {
+    const { gh, repo, ctx } = run;
+    const reviews: ReviewInfo[] = [];
+    const all = (await gh.listReviews(repo, ctx.number))
+      .filter((r) => r.userLogin === this.config.bot_login)
+      .toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""));
+    for (const r of all) if (!(await this.isThreadReply(run, r))) reviews.push(r);
+
+    const latest = reviews[0];
+    const approval = await this.maintainerApproval(run);
+    const changesRequested =
+      latest?.state === "CHANGES_REQUESTED" && (approval?.at ?? "") < (latest.submittedAt ?? "");
+
+    const onHead = reviews.filter((r) => r.commitId === ctx.headSha);
+    const written = onHead.find((r) => (r.body ?? "").trim() !== "");
+    if (!written && (await this.headCheck(run))?.conclusion !== "success") {
+      return { changesRequested };
+    }
+    return {
+      state: "completed",
+      completedAt: (written ?? onHead[0])?.submittedAt ?? run.now().toISOString(),
+      severityUnknown: true,
+      changesRequested,
+      findingsCount: written ? await gh.countReviewComments(repo, ctx.number, written.id) : 0,
+    };
+  }
+
+  private headCheck(run: RunContext) {
+    const { app, name } = CODERABBIT_CHECK;
+    return run.gh.findAppCheck(run.repo, run.ctx.headSha, app, name);
+  }
+
+  /**
+   * Where some strategy asks on every push, CodeRabbit reviews each push of a labelled pull
+   * request by itself. Elsewhere one review is enough, so the label goes once it is there.
+   */
+  private async dropLabel(run: RunContext, step: ReviewStep): Promise<void> {
+    if (this.config.trigger !== "label" || step.everyHead || step.passive || run.dryRun) return;
+    const everyPush = Object.values(run.policy.strategies).some(
+      (s) => s?.type === "handoff" && s.fallback !== undefined,
+    );
+    if (!everyPush) return;
+    try {
+      await run.gh.removeLabel(run.repo, run.ctx.number, this.config.label);
+    } catch (e) {
+      run.log(`coderabbit ${this.id}: could not remove its label: ${(e as Error).message}`);
+    }
+  }
+
   private async result(run: RunContext, step: ReviewStep): Promise<StepUpdate | null> {
     const approval = await this.maintainerApproval(run);
     return this.resultOf(run, await this.latestReview(run, step), approval);
   }
 
   async trigger(run: RunContext, step: ReviewStep, why?: string): Promise<StepUpdate> {
-    const { gh, repo, ctx } = run;
     const now = run.now().toISOString();
     if (run.dryRun) return { state: "skipped", triggeredAt: now, note: "dry run: not triggered" };
 
-    const known = await this.result(run, step);
-    if (known) return { ...known, triggeredAt: now };
+    // An unanswered change request on an earlier commit holds the gate whoever reviews this one.
+    let held: StepUpdate = {};
+    if (step.everyHead) {
+      held = await this.headResult(run);
+      if (held.state === "completed") return { ...held, triggeredAt: now };
+    } else {
+      const known = await this.result(run, step);
+      if (known) {
+        if (run.ctx.labels.includes(this.config.label)) await this.dropLabel(run, step);
+        return { ...known, triggeredAt: now };
+      }
+    }
+    const update = await this.request(run, step, now, why);
+    return { ...held, ...update };
+  }
+
+  private async request(
+    run: RunContext,
+    step: ReviewStep,
+    now: string,
+    why?: string,
+  ): Promise<StepUpdate> {
+    const { gh, repo, ctx } = run;
 
     // max_per_head: cheap early exit when earlier runs already requested enough reviews.
     if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) {
@@ -173,7 +256,11 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
       }
       if (state === "wait") return { note: "waiting for more commits before triggering" };
       // A review of the previous head often arrives while this run sleeps.
-      const review = await this.latestReview(run, step);
+      if (step.everyHead) {
+        const arrived = await this.headResult(run);
+        if (arrived.state === "completed") return { ...arrived, triggeredAt: now };
+      }
+      const review = step.everyHead ? undefined : await this.latestReview(run, step);
       if (review) {
         const arrived = await this.resultOf(run, review, await this.maintainerApproval(run));
         if (arrived) return { ...arrived, triggeredAt: now };
@@ -181,6 +268,14 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
       // Another run may have triggered while this one slept.
       if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) {
         return { state: "triggered", triggeredAt: now, note: "already triggered for this commit" };
+      }
+    }
+
+    // CodeRabbit may have started on the push by itself; asking again would cost a review.
+    if (step.everyHead) {
+      const check = await this.headCheck(run);
+      if (check && check.status !== "completed") {
+        return { state: "triggered", triggeredAt: now, note: "already reviewing this commit" };
       }
     }
 
@@ -239,6 +334,14 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
    * comment review, or a maintainer's approval, clears it).
    */
   async refresh(run: RunContext, step: ReviewStep): Promise<StepUpdate> {
+    if (step.everyHead) {
+      const { completedAt, ...update } = await this.headResult(run);
+      if (step.state === "completed" || update.state !== "completed") {
+        const { state: _state, ...rest } = update;
+        return rest;
+      }
+      return { ...update, completedAt, note: undefined, timedOut: undefined };
+    }
     if (step.state !== "completed") return {};
     const result = await this.result(run, step);
     if (!result) return {};
@@ -252,8 +355,12 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
     if (step.state !== "triggered") return {};
     const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
 
-    const result = await this.result(run, step);
-    if (result) return result;
+    const held = step.everyHead ? await this.headResult(run) : {};
+    const result = step.everyHead ? held : await this.result(run, step);
+    if (result?.state === "completed") {
+      await this.dropLabel(run, step);
+      return result;
+    }
 
     // CodeRabbit edits its summary comment in place, so its created_at predates the
     // limit. When we only observe its auto review (shadow), any marker on the PR counts;
@@ -263,7 +370,11 @@ export class CodeRabbitReviewer implements ReviewerAdapter {
       (c) => c.userLogin === this.config.bot_login && c.body.includes(CODERABBIT_RATE_LIMIT_MARKER),
     );
     if (limited)
-      return { state: "unavailable", note: "CodeRabbit skipped the review (rate limited)" };
-    return {};
+      return {
+        ...held,
+        state: "unavailable",
+        note: "CodeRabbit skipped the review (rate limited)",
+      };
+    return held;
   }
 }

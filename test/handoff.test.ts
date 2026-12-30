@@ -248,11 +248,168 @@ describe("handoff strategy", () => {
   });
 
   it("the policy needs two different reviewers", () => {
-    expect(load("[coderabbit]")).toThrow("exactly two reviewers");
+    expect(load("[coderabbit]")).toThrow("handoff needs who takes over");
+    expect(load("[coderabbit, self, coderabbit]")).toThrow("at most two reviewers");
+    expect(load("[coderabbit], fallback: self")).not.toThrow();
+    expect(load("[coderabbit, self], fallback: self")).toThrow("not both");
+    expect(load("[coderabbit], fallback: coderabbit")).toThrow("two different reviewers");
+    expect(load("[coderabbit], fallback: nobody")).toThrow("unknown reviewer");
     expect(load("[self, self]")).toThrow("two different reviewers");
     expect(load("[humans, self]")).toThrow("human reviewer");
     expect(load("[coderabbit, nobody]")).toThrow("unknown reviewer");
     expect(load("[self, coderabbit]")).toThrow("must be a coderabbit reviewer");
     expect(load("[coderabbit, self]")).not.toThrow("handoff");
+  });
+});
+
+const EVERY = YAML.replace("[coderabbit, self], wait", "[coderabbit], fallback: self, wait");
+/** CodeRabbit finished reviewing the head and found nothing: an empty approval. */
+const clean = (t: ReturnType<typeof setup>) => {
+  review(t, "APPROVED");
+  t.gh.appChecks.set(t.pr.pull.headSha, { status: "completed", conclusion: "success" });
+};
+const review = (t: ReturnType<typeof setup>, state: string, body = "") => {
+  t.crReviews(state);
+  (t.pr.reviews.at(-1) as { body?: string }).body = body;
+};
+const limited = (t: ReturnType<typeof setup>) => () =>
+  t.pr.comments.push({
+    userLogin: "coderabbitai[bot]",
+    body: CODERABBIT_RATE_LIMIT_MARKER,
+    createdAt: new Date(START + t.minutes() * 60_000).toISOString(),
+  });
+
+const keepsLabel = async (yaml: string) => {
+  const t = setup(yaml);
+  t.adapters.set(
+    "coderabbit",
+    new CodeRabbitReviewer("coderabbit", {
+      adapter: "coderabbit",
+      trigger: "label",
+      label: "x",
+      bot_login: "coderabbitai[bot]",
+      budget: { max_per_head: 1, debounce_seconds: 0 },
+    }),
+  );
+  t.at(1, () => clean(t));
+  expect(states(await t.run())[0]).toBe("coderabbit:completed");
+  return t.pr.pull.labels.includes("x");
+};
+
+describe("handoff with a fallback asks the first reviewer on every push", () => {
+  it("a later push is reviewed by the first reviewer again, not by the fallback", async () => {
+    const t = setup(EVERY);
+    t.at(1, () => clean(t));
+    expect(states(await t.run())).toEqual(["coderabbit:completed", "self:skipped"]);
+    t.push("next");
+    t.at(3, () => clean(t));
+    const d = await t.run();
+    expect(states(d)).toEqual(["coderabbit:completed", "self:skipped"]);
+    expect(d.gate.conclusion).toBe("success");
+    expect(t.minutes()).toBe(3);
+    expect(t.asked()).toBe(2);
+    expect(t.review.calls).toHaveLength(0);
+  });
+
+  // Protects: a review of older code never passes a newer commit.
+  it("an earlier review and an empty approval of the new head do not count as its review", async () => {
+    const t = setup(EVERY);
+    t.at(1, () => clean(t));
+    await t.run();
+    t.push("next");
+    t.gh.appChecks.set("next", { status: "completed", conclusion: "skipped" });
+    t.at(2, () => review(t, "APPROVED"));
+    const d = await t.run();
+    expect(d.steps[0]).toMatchObject({ state: "unavailable", timedOut: true });
+    expect(d.steps[0]?.reviewedHead).toBeUndefined();
+    expect(states(d)[1]).toBe("self:completed");
+    expect(d.gate.conclusion).toBe("success");
+    expect(t.minutes()).toBe(11);
+  });
+
+  it("the fallback stands in at once when a later push is refused, and that satisfies L3", async () => {
+    const t = setup(EVERY);
+    t.at(1, () => clean(t));
+    await t.run();
+    t.push("next");
+    t.at(2, limited(t));
+    const d = await t.run();
+    expect(states(d)).toEqual(["coderabbit:unavailable", "self:completed"]);
+    expect(d.gate.conclusion).toBe("success");
+    expect(t.minutes()).toBe(2);
+  });
+
+  it("needs a maintainer when the later push is refused and the fallback is down", async () => {
+    const t = setup(EVERY);
+    t.at(1, () => clean(t));
+    await t.run();
+    t.push("next");
+    t.at(2, limited(t));
+    t.adapters.delete("self");
+    const d = await t.run();
+    expect(d.gate).toMatchObject({ conclusion: "action_required", awaitingMaintainer: true });
+  });
+
+  it("an unanswered change request still holds a later push the fallback reviewed", async () => {
+    const t = setup(EVERY);
+    t.at(1, () => review(t, "CHANGES_REQUESTED", "findings"));
+    expect((await t.run()).gate.conclusion).toBe("action_required");
+    t.push("next");
+    t.at(2, limited(t));
+    const d = await t.run();
+    expect(states(d)).toEqual(["coderabbit:unavailable", "self:completed"]);
+    expect(d.gate.conclusion).toBe("action_required");
+    expect(d.gate.reasons.join()).toContain("coderabbit requested changes");
+    // CodeRabbit sees the findings addressed: its approval answers them.
+    review(t, "APPROVED");
+    const cleared = await t.run({ existingOnly: true });
+    expect(states(cleared)).toEqual(["coderabbit:unavailable", "self:completed"]);
+    expect(cleared.gate.conclusion).toBe("success");
+  });
+
+  it("`@coderabbitai approve` clears the change request but is not a review", async () => {
+    const t = setup(EVERY);
+    t.at(1, () => review(t, "CHANGES_REQUESTED", "findings"));
+    await t.run();
+    t.push("next");
+    t.pr.comments.push({
+      userLogin: "boss",
+      body: "@coderabbitai approve",
+      createdAt: new Date(START + 90_000).toISOString(),
+    });
+    const d = await t.run();
+    expect(states(d)).toEqual(["coderabbit:unavailable", "self:completed"]);
+    expect(d.steps[0]?.changesRequested).toBe(false);
+    expect(d.gate.conclusion).toBe("success");
+    expect(t.asked()).toBe(2);
+  });
+
+  it("a review that comes after the refusal replaces it", async () => {
+    const t = setup(EVERY);
+    t.at(1, limited(t));
+    await t.run();
+    review(t, "CHANGES_REQUESTED", "findings");
+    const d = await t.run({ existingOnly: true });
+    expect(states(d)).toEqual(["coderabbit:completed", "self:completed"]);
+    expect(d.gate.conclusion).toBe("action_required");
+  });
+
+  it("does not ask for a review CodeRabbit started by itself", async () => {
+    const t = setup(EVERY);
+    t.gh.appChecks.set("head1", { status: "in_progress", conclusion: null });
+    t.at(2, () => clean(t));
+    expect(states(await t.run())).toEqual(["coderabbit:completed", "self:skipped"]);
+    expect(t.asked()).toBe(0);
+  });
+
+  it("keeps the label only where every push is reviewed", async () => {
+    expect(await keepsLabel(EVERY)).toBe(true);
+    // Nothing asks on every push: the label stays, as before.
+    expect(await keepsLabel(YAML)).toBe(true);
+    // Another level does: here one review is enough.
+    const L4 = "L4: { type: handoff, reviewers: [coderabbit], fallback: self }";
+    const mixed = YAML.replace(/L4: \{.*\}/, L4);
+    expect(mixed).toContain(L4);
+    expect(await keepsLabel(mixed)).toBe(false);
   });
 });

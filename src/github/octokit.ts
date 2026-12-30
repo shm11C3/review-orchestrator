@@ -1,6 +1,7 @@
 import { Octokit } from "@octokit/rest";
 import type { AuthorAssociation, ChangedFile, CommitInfo, FileStatus } from "../core/types.js";
 import type {
+  AppCheckInfo,
   CheckRunInfo,
   CheckRunWrite,
   CommitChange,
@@ -500,6 +501,24 @@ export class OctokitPort implements GitHubPort {
     } catch (e) {
       if (!isNotFound(e)) throw e;
     }
+  }
+
+  async findAppCheck(
+    r: RepoRef,
+    headSha: string,
+    appSlug: string,
+    name: string,
+  ): Promise<AppCheckInfo | null> {
+    const { data } = await this.octokit.checks.listForRef({
+      ...r,
+      ref: headSha,
+      check_name: name,
+      filter: "latest",
+      per_page: 10,
+    });
+    // By slug, not name alone: a workflow in the pull request can name its job anything.
+    const run = data.check_runs.find((c) => c.app?.slug === appSlug);
+    return run ? { status: run.status, conclusion: run.conclusion } : null;
   }
 
   async findCheckRun(r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null> {

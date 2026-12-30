@@ -401,12 +401,30 @@ strategies:
     block_on: { min_severity: high }
 ```
 
-- The first reviewer must use `adapter: coderabbit`. It reviews the pull request once. While its review is of the current head, the second one does not run.
+- The first reviewer must use `adapter: coderabbit`. With two reviewers it reviews the pull request once. While its review is of the current head, the second one does not run.
 - The second reviewer reviews every later commit. It also stands in when the first is unavailable (for example rate limited), fails, or gives no review within `wait_minutes`. The first is then asked again on the next push, until it has reviewed once.
 - A review of the head by either one satisfies the gate, at every level. If neither could review it, the gate is `action_required`.
 - A change request of the first reviewer carries to later commits (`block_on`), as in the other strategies. One that arrives after the wait counts too, once a review event or a new run reads it.
 - The pull request run stays alive while it waits, because later review events have no LLM credential. Set the workflow's `timeout-minutes` above the debounce, `wait_minutes` and one LLM review together: with a 180-second debounce and 15 minutes, use 30.
 - In `mode: shadow` nothing is awaited.
+
+To ask the first reviewer on every push, give it alone and name a `fallback`
+([ADR 0035](docs/adr/0035-ask-the-first-reviewer-on-every-push.md)):
+
+```yaml
+strategies:
+  L4:
+    type: handoff
+    reviewers: [coderabbit]
+    fallback: claude-opus-medium
+    wait_minutes: 15
+```
+
+- CodeRabbit is asked for each head, and only its review of that head counts. A review of an earlier commit, or an approval it posts because findings were addressed, does not. The fallback reviews the head when CodeRabbit is unavailable, fails or gives no review within `wait_minutes`, and that satisfies the gate at every level.
+- A change request on an earlier commit still holds the gate (`block_on`) until CodeRabbit clears it or a maintainer answers it, also when the fallback reviewed the head.
+- CodeRabbit must review later pushes: set `reviews.auto_review.auto_incremental_review: true` in its configuration. With `false` it skips them even when the label is added again, so every later push waits `wait_minutes` and goes to the fallback.
+- With `trigger: label`, CodeRabbit then reviews each push of a labelled pull request by itself. At levels where one review is enough, the label is therefore removed once CodeRabbit has reviewed.
+- Each push uses CodeRabbit's review allowance.
 
 ### Sampling a second reviewer
 

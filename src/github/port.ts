@@ -152,6 +152,11 @@ export interface CheckRunInfo {
   title?: string | null;
 }
 
+export interface AppCheckInfo {
+  status: string;
+  conclusion: string | null;
+}
+
 export interface CheckRunAction {
   /** At most 20 characters. */
   label: string;
@@ -237,6 +242,13 @@ export interface GitHubPort {
   addLabels(r: RepoRef, number: number, labels: string[]): Promise<void>;
   removeLabel(r: RepoRef, number: number, label: string): Promise<void>;
   findCheckRun(r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null>;
+  /** The latest check run another App made for the commit, by its slug and check name. */
+  findAppCheck(
+    r: RepoRef,
+    headSha: string,
+    appSlug: string,
+    name: string,
+  ): Promise<AppCheckInfo | null>;
   /**
    * Head commits the pull request had before its current one, newest first: heads replaced
    * by a force push (a rebase) and earlier commits of the branch. At most `limit`.

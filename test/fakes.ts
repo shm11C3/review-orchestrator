@@ -1,5 +1,6 @@
 import type { ChangedFile, CommitInfo, PullRequestContext, TokenUsage } from "../src/core/types.js";
 import type {
+  AppCheckInfo,
   CheckRunInfo,
   CheckRunWrite,
   CommentInfo,
@@ -311,6 +312,11 @@ export class FakeGitHub implements GitHubPort {
   async findCheckRun(_r: RepoRef, headSha: string, name: string): Promise<CheckRunInfo | null> {
     const run = this.checkRuns.toReversed().find((c) => c.headSha === headSha && c.name === name);
     return run ? { id: run.id, summary: run.summary, status: run.status, title: run.title } : null;
+  }
+  /** CodeRabbit's (or another App's) check per head commit. */
+  appChecks = new Map<string, AppCheckInfo>();
+  async findAppCheck(_r: RepoRef, headSha: string) {
+    return this.appChecks.get(headSha) ?? null;
   }
   issues = new Map<number, IssueInfo>();
   issueCalls: number[] = [];

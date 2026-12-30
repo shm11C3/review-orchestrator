@@ -262,6 +262,10 @@ read-only tools. When the plan's limit is used up the step is unavailable; it ne
 an API key. GitHub-hosted runners have no such sign-in. See
 [ADR 0030](docs/adr/0030-claude-code-as-a-model-client.md).
 
+With `via: queue` the runs stay on GitHub Actions and only the model calls go to your machine, through
+an SQS queue. Any model adapter can use it, also a local model behind `openai-compatible`. See
+[docs/queue-worker.md](docs/queue-worker.md).
+
 The `self` reviewer posts only findings it has verified (precision over recall). Each finding
 quotes the exact lines it is about, and a deterministic filter drops findings whose quote is not
 in the diff (or in a file the reviewer read), that ask the author to "confirm" or "verify"

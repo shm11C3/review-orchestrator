@@ -283,6 +283,21 @@ export function missingReview(
   return hold?.clearable ? hold.reason : undefined;
 }
 
+/**
+ * The reviews that only wait for the worker (`via: queue`), when nothing else is under way.
+ * Nobody can say when they come, for example with the worker's machine off, so a maintainer's
+ * approval of this commit may take their place (ADR 0032).
+ */
+export function queuedReviews(steps: ReviewStep[]): string[] {
+  const open = steps.filter((s) => s.role !== "audit" && isOpen(s));
+  const queued = open.filter((s) => s.state === "triggered" && s.jobId !== undefined);
+  // A planned cascade or fallback step only starts depending on the others.
+  const other = open.some((s) =>
+    s.state === "triggered" ? s.jobId === undefined : s.role === "primary" || s.role === "sample",
+  );
+  return other ? [] : queued.map((s) => s.reviewer);
+}
+
 export interface GateInput {
   level: Level;
   strategy: StrategyConfig;
@@ -318,7 +333,15 @@ export function evaluateGate(input: GateInput): GateState {
   // Held only by what a maintainer's approval clears; `blocked` covers everything else.
   let awaitingApproval = false;
 
-  if (strategy.type !== "skip") {
+  const queued = input.humanAtMerge ? [] : queuedReviews(steps);
+  if (queued.length > 0) {
+    const reason = `${queued.join(", ")} waits for the worker`;
+    if (input.humanApproved) reasons.push(`${reason}; ${CLEARED_BY_MAINTAINER}`);
+    else {
+      awaitingApproval = true;
+      reasons.push(`${reason}; a maintainer may approve instead`);
+    }
+  } else if (strategy.type !== "skip") {
     const required = steps.filter((s) => s.role === "primary" || s.role === "cascade");
     const fb = steps.find((s) => s.role === "fallback");
     if (required.some(isOpen)) {
@@ -348,6 +371,7 @@ export function evaluateGate(input: GateInput): GateState {
   // A sampled second review is optional: the gate waits for it, but when it ends
   // unavailable or failed it is ignored (no fallback, no maintainer).
   for (const sample of steps.filter((s) => s.role === "sample" && isOpen(s))) {
+    if (queued.length > 0) break;
     pending = true;
     reasons.push(`waiting for the sampled reviewer ${sample.reviewer}`);
   }

@@ -121,7 +121,7 @@ jobs:
   orchestrate:
     if: >-
       github.event_name == 'pull_request_target' || github.event_name == 'pull_request'
-      || github.event_name == 'workflow_dispatch'
+      || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # An empty name means no environment: the same as the widely used form
@@ -132,7 +132,7 @@ jobs:
       # github.run_id keeps the group valid for a manual run without a PR number.
       # A dry run has its own group: it writes nothing, and in a shared one it and the real
       # run would cancel each other (this repository's smoke test runs next to its review).
-      group: review-orchestrator-${{ inputs.dry-run && 'dry-run-' || '' }}${{ github.event.pull_request.number || github.event.inputs.pr-number || github.run_id }}
+      group: review-orchestrator-${{ inputs.dry-run && 'dry-run-' || '' }}${{ github.event.pull_request.number || github.event.inputs.pr-number || (github.event_name == 'schedule' && 'collect') || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request_target' || github.event_name == 'pull_request' }}
     steps:
       - name: Check out review-orchestrator itself (never the pull request)
@@ -152,7 +152,7 @@ jobs:
       # repository-level AWS_ROLE_ARN variable alone does not trigger it. The inputs come
       # from the caller's `vars`, which do not include variables set on the environment;
       # `vars` here do, which is why the environment variable is a fallback.
-      - name: Assume the AWS role for Amazon Bedrock
+      - name: Assume the AWS role (Amazon Bedrock, or the worker's queue)
         if: inputs.aws-role-arn != '' || (inputs.environment != '' && vars.AWS_ROLE_ARN != '')
         uses: aws-actions/configure-aws-credentials@v6.3.1
         with:
@@ -179,6 +179,8 @@ jobs:
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
           REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+          REVIEW_QUEUE_URL: ${{ vars.REVIEW_QUEUE_URL }}
+          REVIEW_QUEUE_TABLE: ${{ vars.REVIEW_QUEUE_TABLE }}
           # Secrets: those the caller passed (or all of them, with `secrets: inherit`).
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -264,3 +266,5 @@ jobs:
           TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
           REVIEW_BASE_URL: ${{ vars.REVIEW_BASE_URL }}
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+          REVIEW_QUEUE_URL: ${{ vars.REVIEW_QUEUE_URL }}
+          REVIEW_QUEUE_TABLE: ${{ vars.REVIEW_QUEUE_TABLE }}

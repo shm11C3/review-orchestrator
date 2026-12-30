@@ -35,3 +35,4 @@
 | [0029](0029-model-outage-waits-for-a-maintainer.md)               | モデルが使えない間は、レビューなしで通さず、メンテナの承認で進めるようにする           |
 | [0030](0030-claude-code-as-a-model-client.md)                     | Claude Codeのプログラムを、モデルの接続の1つにする                                     |
 | [0031](0031-models-only-for-listed-authors.md)                    | モデルを使うPRを、作者で限れるようにする                                               |
+| [0032](0032-reviews-on-a-worker-through-a-queue.md)               | モデルの呼び出しを、キューを通して自分のPCのワーカーに任せられるようにする             |

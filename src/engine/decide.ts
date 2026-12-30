@@ -16,6 +16,20 @@ import type { DecisionModelConfig, LlmConfig, Policy } from "../policy/schema.js
 import { askDecisionModel, triageWithDecisionModel } from "../triage/decision-model.js";
 import { DEFAULT_LEVEL_GUIDE, runTriage, type TriageGuidance } from "../triage/index.js";
 
+/** A triage done elsewhere. Only a successful one proposes a level. */
+export type RemoteTriage = Omit<TriageResult, "proposedLevel"> &
+  Pick<Partial<TriageResult>, "proposedLevel">;
+
+export function triageGuidance(policy: Policy, instructions?: string): TriageGuidance {
+  return {
+    ...(policy.triage?.prompt?.levels ? { levels: policy.triage.prompt.levels } : {}),
+    requireHuman: policy.triage?.require_human === true,
+    instructions: [policy.triage?.prompt?.instructions, instructions].filter((t): t is string =>
+      Boolean(t),
+    ),
+  };
+}
+
 export interface DecideOptions {
   gh: GitHubPort;
   repo: RepoRef;
@@ -26,6 +40,8 @@ export interface DecideOptions {
   triageInstructions?: string;
   /** Skip the triage LLM call (replay without spending tokens). */
   noLlm?: boolean;
+  /** Asks the worker for the triage, with `triage.via: queue`. */
+  remoteTriage?: () => Promise<RemoteTriage>;
   /** `model_use` keeps the models from this pull request: triage is not asked. */
   modelsWithheld?: ModelsWithheld;
   llmFactory?: (c: LlmConfig) => LlmClient;
@@ -75,7 +91,8 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
   const noLlm = opts.noLlm === true || opts.modelsWithheld !== undefined;
   let client: LlmClient | null = null;
   let clientError: string | null = null;
-  if (policy.triage && !noLlm) {
+  const queued = policy.triage?.via === "queue";
+  if (policy.triage && !noLlm && !queued) {
     try {
       client = (opts.llmFactory ?? ((c) => createLlmClient(c, env)))(policy.triage);
     } catch (e) {
@@ -83,18 +100,20 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
     }
   }
   const maxPatchChars = policy.triage?.max_patch_chars ?? 60_000;
-  const guidance: TriageGuidance = {
-    ...(policy.triage?.prompt?.levels ? { levels: policy.triage.prompt.levels } : {}),
-    requireHuman: policy.triage?.require_human === true,
-    instructions: [policy.triage?.prompt?.instructions, opts.triageInstructions].filter(
-      (t): t is string => Boolean(t),
-    ),
-  };
+  const guidance = triageGuidance(policy, opts.triageInstructions);
   const { exclude } = policy.model_input;
+  const askWorker = async (): Promise<TriageResult> => {
+    const r = opts.remoteTriage
+      ? await opts.remoteTriage()
+      : { ok: false, reasons: [], error: "no AWS credentials for the queue" };
+    return { ...r, proposedLevel: r.proposedLevel ?? rule.level };
+  };
   const askLlm = async (): Promise<TriageResult> =>
-    clientError
-      ? { ok: false, proposedLevel: rule.level, reasons: [], error: clientError }
-      : runTriage(client, ctx, rule, maxPatchChars, guidance, exclude);
+    queued && !noLlm
+      ? askWorker()
+      : clientError
+        ? { ok: false, proposedLevel: rule.level, reasons: [], error: clientError }
+        : runTriage(client, ctx, rule, maxPatchChars, guidance, exclude);
   const decisionModel = noLlm ? undefined : policy.triage?.decision_model;
   const connectDecisionModel =
     opts.decisionClientFactory ?? ((c: DecisionModelConfig) => new GeminiDecisionClient(c, env));

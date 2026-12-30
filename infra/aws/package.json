@@ -1,0 +1,21 @@
+{
+  "name": "review-orchestrator-aws",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AWS CDK app: the queue between review-orchestrator and a worker of your own",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test": "tsx --test stack.test.ts",
+    "typecheck": "tsc --noEmit",
+    "cdk": "cdk"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "aws-cdk": "^2.1153.0",
+    "aws-cdk-lib": "^2.280.0",
+    "constructs": "^10.8.1",
+    "tsx": "^4.20.0",
+    "typescript": "^7.0.2"
+  }
+}

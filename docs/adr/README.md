@@ -38,3 +38,4 @@
 | [0032](0032-reviews-on-a-worker-through-a-queue.md)               | モデルの呼び出しを、キューを通して自分のPCのワーカーに任せられるようにする             |
 | [0033](0033-claude-code-requires-proof-of-own-work.md)            | 本人のPRであることの証明がなければ、Claude Codeを呼べないようにする                    |
 | [0034](0034-repository-tools-for-openai-compatible-models.md)     | OpenAI互換のモデルでも、リポジトリを読むツールでレビューできるようにする               |
+| [0035](0035-ask-the-first-reviewer-on-every-push.md)              | `handoff` で、pushのたびに1人目のレビュアーへ頼めるようにする                          |

@@ -86,7 +86,8 @@ export async function progress(
   // Completed results that can still change on this head are read again first.
   for (const [i, s] of steps.entries()) {
     const adapter = adapters.get(s.reviewer);
-    if (s.state !== "completed" || !adapter?.refresh) continue;
+    const rereadable = s.state === "completed" || (s.everyHead && s.state === "unavailable");
+    if (!rereadable || !adapter?.refresh) continue;
     try {
       steps[i] = { ...s, ...(await adapter.refresh(run, s)) };
     } catch (e) {

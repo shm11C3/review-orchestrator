@@ -2,6 +2,7 @@
 
 - ステータス: 採用（使うかはリポジトリごとに決める）
 - 日付: 2026-12-30
+- 追記: pushのたびに1人目へ頼む書き方を [ADR 0035](0035-ask-the-first-reviewer-on-every-push.md) で足した
 - 関連: [ADR 0014](0014-gate-blocks-on-serious-findings.md)、[ADR 0019](0019-coderabbit-requested-once-per-pull-request.md)、[ADR 0021](0021-unreadable-code-is-not-a-review.md)
 
 ## 背景

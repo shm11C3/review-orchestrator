@@ -97,14 +97,18 @@ const strategySchema = v.variant("type", [
    * Two reviewers, one at a time (ADR 0024). The first reviews the pull request once; the
    * second reviews later commits, and stands in when the first is unavailable or gives no
    * review within `wait_minutes`. Either one's review of the head satisfies the gate.
+   * With one reviewer and a `fallback`, the first is asked on every push instead, and the
+   * fallback only stands in (ADR 0035).
    */
   v.strictObject({
     type: v.literal("handoff"),
     reviewers: v.pipe(
       v.array(v.string()),
-      v.length(2, "handoff needs exactly two reviewers: the first one, then who takes over"),
+      v.minLength(1),
+      v.maxLength(2, "handoff takes at most two reviewers: the first one, then who takes over"),
       v.check((r) => r[0] !== r[1], "handoff needs two different reviewers"),
     ),
+    fallback: v.optional(v.string()),
     wait_minutes: v.optional(v.pipe(positiveInt, v.maxValue(60)), 15),
     block_on: blockOn,
     require_human: v.optional(v.boolean(), false),
@@ -453,6 +457,17 @@ function crossFieldIssues(p: PolicyShape): string[] {
       if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
       else if (s.type === "handoff" && p.reviewers[r]?.adapter === "human") {
         issues.push(`strategies.${l}: reviewer "${r}" is a human reviewer`);
+      }
+    }
+    if (s.type === "handoff") {
+      if (s.reviewers.length === 1 && !s.fallback) {
+        issues.push(
+          `strategies.${l}: handoff needs who takes over: a second reviewer (for later pushes) or a fallback (the first reviewer is asked on every push)`,
+        );
+      } else if (s.reviewers.length === 2 && s.fallback) {
+        issues.push(`strategies.${l}: handoff takes a second reviewer or a fallback, not both`);
+      } else if (s.fallback === s.reviewers[0]) {
+        issues.push(`strategies.${l}: handoff needs two different reviewers`);
       }
     }
     // Only CodeRabbit reviews a pull request once and carries that review to later commits

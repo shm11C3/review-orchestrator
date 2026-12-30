@@ -62,7 +62,11 @@ export function planSteps(
       steps.push(step(r, i === 0 ? "primary" : "cascade"));
     });
   }
-  if ("fallback" in s && s.fallback) steps.push(step(s.fallback, "fallback"));
+  if (s.type === "handoff" && s.fallback) {
+    // Its review satisfies the gate at every level, like a second reviewer's (ADR 0035).
+    (steps[0] as ReviewStep).everyHead = true;
+    steps.push(step(s.fallback, "cascade"));
+  } else if ("fallback" in s && s.fallback) steps.push(step(s.fallback, "fallback"));
   // A sample reviewer that is also a cascade or fallback reviewer still gets its own step:
   // the sample means it reviews this pull request whatever the cascade decides.
   const sampled = sampleFor(policy, level, sampleKey);
@@ -448,7 +452,8 @@ export interface BlockingHold {
 /**
  * The holds findings put on the gate (`block_on`); empty when there are none. Only completed
  * primary, cascade, fallback and sample steps count, and audit steps never block; a step
- * that ended unavailable after it had verified findings counts for those. A step blocks
+ * that ended unavailable after it had verified findings, or while its change request on an
+ * earlier commit is unanswered, counts for those. A step blocks
  * when it reported a severity at or above the threshold, or (with `change_requests`) when
  * its review requested changes. A reviewer that cannot report severity (for example
  * CodeRabbit, whose output is not parsed for severity) and did not request changes never
@@ -460,7 +465,8 @@ export function blockingHolds(strategy: StrategyConfig, steps: ReviewStep[]): Bl
   const counted = steps.filter(
     (s) =>
       s.role !== "audit" &&
-      (s.state === "completed" || (s.state === "unavailable" && s.maxSeverity !== undefined)),
+      (s.state === "completed" ||
+        (s.state === "unavailable" && (s.maxSeverity !== undefined || s.changesRequested))),
   );
   const holds: BlockingHold[] = [];
 

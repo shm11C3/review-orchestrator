@@ -241,6 +241,11 @@ export interface ReviewStep {
    * to this one instead of requesting another review (CodeRabbit).
    */
   reviewedHead?: string;
+  /**
+   * Asked on every head (ADR 0035): a review of an earlier commit never completes this step.
+   * `changesRequested` may then be set on a step that did not complete.
+   */
+  everyHead?: boolean;
   /** Completed by a maintainer's `@coderabbitai approve` alone: CodeRabbit never reviewed. */
   approvalOnly?: boolean;
   /**

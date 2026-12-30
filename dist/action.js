@@ -51386,22 +51386,6 @@ function integer(message$1) {
 	};
 }
 /* @__NO_SIDE_EFFECTS__ */
-function length(requirement, message$1) {
-	return {
-		kind: "validation",
-		type: "length",
-		reference: length,
-		async: false,
-		expects: `${requirement}`,
-		requirement,
-		message: message$1,
-		"~run"(dataset, config$1) {
-			if (dataset.typed && dataset.value.length !== this.requirement) _addIssue(this, "length", dataset, config$1, { received: `${dataset.value.length}` });
-			return dataset;
-		}
-	};
-}
-/* @__NO_SIDE_EFFECTS__ */
 function maxLength(requirement, message$1) {
 	return {
 		kind: "validation",
@@ -94879,6 +94863,14 @@ async function evaluateHumanApproval(i) {
 }
 
 // src/adapters/coderabbit.ts
+/**
+* CodeRabbit's own check run. It succeeds only for a commit it reviewed, and is `skipped`
+* when it only looked at whether earlier findings were addressed (observed in 2026-12).
+*/
+const CODERABBIT_CHECK = {
+	app: "coderabbitai",
+	name: "CodeRabbit"
+};
 const CODERABBIT_TRIGGER_MARKER = "review-orchestrator:coderabbit-trigger";
 /**
 * CodeRabbit marks a comment with this when it skipped a review because of plan limits
@@ -94898,7 +94890,9 @@ const APPROVED_NOTE = /^approved by @\S+ with `@coderabbitai approve`; not reque
 * CodeRabbit, started with an `@coderabbitai review` comment or a label, and observed
 * through the reviews it posts. It is requested until it has reviewed the pull request
 * once; from then on its latest review, on whichever head, is the result for every later
-* head, until it posts a newer one or a maintainer approves it. Auto review should be
+* head, until it posts a newer one or a maintainer approves it. A step with `everyHead` is
+* requested for each head instead, and only a review of that head completes it (ADR 0035).
+* Auto review should be
 * disabled in .coderabbit.yaml once the orchestrator runs in enforce mode.
 */
 var CodeRabbitReviewer = class {
@@ -94988,23 +94982,84 @@ var CodeRabbitReviewer = class {
 			...review?.state === "CHANGES_REQUESTED" ? { changesRequested: true } : {}
 		};
 	}
+	/**
+	* For a step asked on every head: the completed step when CodeRabbit reviewed this very
+	* head, else only whether its latest change request is still unanswered. An empty approval
+	* is no proof of a review: CodeRabbit also posts one when a push addressed its findings or
+	* a maintainer told it to approve. Its check run tells them apart.
+	*/
+	async headResult(run) {
+		const { gh, repo, ctx } = run;
+		const reviews = [];
+		const all = (await gh.listReviews(repo, ctx.number)).filter((r) => r.userLogin === this.config.bot_login).toSorted((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""));
+		for (const r of all) if (!await this.isThreadReply(run, r)) reviews.push(r);
+		const latest = reviews[0];
+		const approval = await this.maintainerApproval(run);
+		const changesRequested = latest?.state === "CHANGES_REQUESTED" && (approval?.at ?? "") < (latest.submittedAt ?? "");
+		const onHead = reviews.filter((r) => r.commitId === ctx.headSha);
+		const written = onHead.find((r) => (r.body ?? "").trim() !== "");
+		if (!written && (await this.headCheck(run))?.conclusion !== "success") return { changesRequested };
+		return {
+			state: "completed",
+			completedAt: (written ?? onHead[0])?.submittedAt ?? run.now().toISOString(),
+			severityUnknown: true,
+			changesRequested,
+			findingsCount: written ? await gh.countReviewComments(repo, ctx.number, written.id) : 0
+		};
+	}
+	headCheck(run) {
+		const { app, name } = CODERABBIT_CHECK;
+		return run.gh.findAppCheck(run.repo, run.ctx.headSha, app, name);
+	}
+	/**
+	* Where some strategy asks on every push, CodeRabbit reviews each push of a labelled pull
+	* request by itself. Elsewhere one review is enough, so the label goes once it is there.
+	*/
+	async dropLabel(run, step) {
+		if (this.config.trigger !== "label" || step.everyHead || step.passive || run.dryRun) return;
+		if (!Object.values(run.policy.strategies).some((s) => s?.type === "handoff" && s.fallback !== void 0)) return;
+		try {
+			await run.gh.removeLabel(run.repo, run.ctx.number, this.config.label);
+		} catch (e) {
+			run.log(`coderabbit ${this.id}: could not remove its label: ${e.message}`);
+		}
+	}
 	async result(run, step) {
 		const approval = await this.maintainerApproval(run);
 		return this.resultOf(run, await this.latestReview(run, step), approval);
 	}
 	async trigger(run, step, why) {
-		const { gh, repo, ctx } = run;
 		const now = run.now().toISOString();
 		if (run.dryRun) return {
 			state: "skipped",
 			triggeredAt: now,
 			note: "dry run: not triggered"
 		};
-		const known = await this.result(run, step);
-		if (known) return {
-			...known,
-			triggeredAt: now
+		let held = {};
+		if (step.everyHead) {
+			held = await this.headResult(run);
+			if (held.state === "completed") return {
+				...held,
+				triggeredAt: now
+			};
+		} else {
+			const known = await this.result(run, step);
+			if (known) {
+				if (run.ctx.labels.includes(this.config.label)) await this.dropLabel(run, step);
+				return {
+					...known,
+					triggeredAt: now
+				};
+			}
+		}
+		const update = await this.request(run, step, now, why);
+		return {
+			...held,
+			...update
 		};
+	}
+	async request(run, step, now, why) {
+		const { gh, repo, ctx } = run;
 		if ((await this.markerComments(run)).length >= this.config.budget.max_per_head) return {
 			state: "triggered",
 			triggeredAt: now,
@@ -95017,7 +95072,14 @@ var CodeRabbitReviewer = class {
 				note: "superseded by a newer commit before triggering"
 			};
 			if (state === "wait") return { note: "waiting for more commits before triggering" };
-			const review = await this.latestReview(run, step);
+			if (step.everyHead) {
+				const arrived = await this.headResult(run);
+				if (arrived.state === "completed") return {
+					...arrived,
+					triggeredAt: now
+				};
+			}
+			const review = step.everyHead ? void 0 : await this.latestReview(run, step);
 			if (review) {
 				const arrived = await this.resultOf(run, review, await this.maintainerApproval(run));
 				if (arrived) return {
@@ -95029,6 +95091,14 @@ var CodeRabbitReviewer = class {
 				state: "triggered",
 				triggeredAt: now,
 				note: "already triggered for this commit"
+			};
+		}
+		if (step.everyHead) {
+			const check = await this.headCheck(run);
+			if (check && check.status !== "completed") return {
+				state: "triggered",
+				triggeredAt: now,
+				note: "already reviewing this commit"
 			};
 		}
 		const marker = this.marker(ctx.headSha);
@@ -95072,6 +95142,19 @@ var CodeRabbitReviewer = class {
 	* comment review, or a maintainer's approval, clears it).
 	*/
 	async refresh(run, step) {
+		if (step.everyHead) {
+			const { completedAt, ...update } = await this.headResult(run);
+			if (step.state === "completed" || update.state !== "completed") {
+				const { state: _state, ...rest } = update;
+				return rest;
+			}
+			return {
+				...update,
+				completedAt,
+				note: void 0,
+				timedOut: void 0
+			};
+		}
 		if (step.state !== "completed") return {};
 		const result = await this.result(run, step);
 		if (!result) return {};
@@ -95087,13 +95170,18 @@ var CodeRabbitReviewer = class {
 		const { gh, repo, ctx } = run;
 		if (step.state !== "triggered") return {};
 		const since = step.triggeredAt ?? "1970-01-01T00:00:00Z";
-		const result = await this.result(run, step);
-		if (result) return result;
+		const held = step.everyHead ? await this.headResult(run) : {};
+		const result = step.everyHead ? held : await this.result(run, step);
+		if (result?.state === "completed") {
+			await this.dropLabel(run, step);
+			return result;
+		}
 		if ((await gh.listIssueComments(repo, ctx.number, step.passive ? void 0 : since)).some((c) => c.userLogin === this.config.bot_login && c.body.includes("rate limited by coderabbit.ai"))) return {
+			...held,
 			state: "unavailable",
 			note: "CodeRabbit skipped the review (rate limited)"
 		};
-		return {};
+		return held;
 	}
 };
 
@@ -99916,7 +100004,10 @@ function planSteps(policy, level, auditLevel, sampleKey) {
 	else if (s.type === "cascade" || s.type === "handoff") s.reviewers.forEach((r, i) => {
 		steps.push(step(r, i === 0 ? "primary" : "cascade"));
 	});
-	if ("fallback" in s && s.fallback) steps.push(step(s.fallback, "fallback"));
+	if (s.type === "handoff" && s.fallback) {
+		steps[0].everyHead = true;
+		steps.push(step(s.fallback, "cascade"));
+	} else if ("fallback" in s && s.fallback) steps.push(step(s.fallback, "fallback"));
 	const sampled = sampleFor(policy, level, sampleKey);
 	if (sampled) {
 		const primaries = new Set(steps.filter((x) => x.role === "primary").map((x) => x.reviewer));
@@ -100167,7 +100258,8 @@ const BLOCK_ON_MARKER = "(block_on ";
 /**
 * The holds findings put on the gate (`block_on`); empty when there are none. Only completed
 * primary, cascade, fallback and sample steps count, and audit steps never block; a step
-* that ended unavailable after it had verified findings counts for those. A step blocks
+* that ended unavailable after it had verified findings, or while its change request on an
+* earlier commit is unanswered, counts for those. A step blocks
 * when it reported a severity at or above the threshold, or (with `change_requests`) when
 * its review requested changes. A reviewer that cannot report severity (for example
 * CodeRabbit, whose output is not parsed for severity) and did not request changes never
@@ -100176,7 +100268,7 @@ const BLOCK_ON_MARKER = "(block_on ";
 function blockingHolds(strategy, steps) {
 	if (strategy.type === "skip" || !strategy.block_on) return [];
 	const min = strategy.block_on.min_severity;
-	const counted = steps.filter((s) => s.role !== "audit" && (s.state === "completed" || s.state === "unavailable" && s.maxSeverity !== void 0));
+	const counted = steps.filter((s) => s.role !== "audit" && (s.state === "completed" || s.state === "unavailable" && (s.maxSeverity !== void 0 || s.changesRequested)));
 	const holds = [];
 	const hits = counted.filter((s) => s.maxSeverity !== void 0 && severityAtLeast(s.maxSeverity, min));
 	if (hits.length > 0) {
@@ -100411,7 +100503,8 @@ const strategySchema = variant("type", [
 	}),
 	strictObject({
 		type: literal("handoff"),
-		reviewers: pipe(array(string()), length(2, "handoff needs exactly two reviewers: the first one, then who takes over"), check((r) => r[0] !== r[1], "handoff needs two different reviewers")),
+		reviewers: pipe(array(string()), minLength(1), maxLength(2, "handoff takes at most two reviewers: the first one, then who takes over"), check((r) => r[0] !== r[1], "handoff needs two different reviewers")),
+		fallback: optional(string()),
 		wait_minutes: optional(pipe(positiveInt, maxValue(60)), 15),
 		block_on: blockOn,
 		require_human: optional(boolean(), false)
@@ -100768,6 +100861,11 @@ function crossFieldIssues(p) {
 		if (!s || s.type === "skip") continue;
 		for (const r of [...s.reviewers, ..."fallback" in s && s.fallback ? [s.fallback] : []]) if (!known.has(r)) issues.push(`strategies.${l}: unknown reviewer "${r}"`);
 		else if (s.type === "handoff" && p.reviewers[r]?.adapter === "human") issues.push(`strategies.${l}: reviewer "${r}" is a human reviewer`);
+		if (s.type === "handoff") {
+			if (s.reviewers.length === 1 && !s.fallback) issues.push(`strategies.${l}: handoff needs who takes over: a second reviewer (for later pushes) or a fallback (the first reviewer is asked on every push)`);
+			else if (s.reviewers.length === 2 && s.fallback) issues.push(`strategies.${l}: handoff takes a second reviewer or a fallback, not both`);
+			else if (s.fallback === s.reviewers[0]) issues.push(`strategies.${l}: handoff needs two different reviewers`);
+		}
 		const first = s.type === "handoff" ? p.reviewers[s.reviewers[0] ?? ""] : void 0;
 		if (first && first.adapter !== "coderabbit" && first.adapter !== "human") issues.push(`strategies.${l}: the first reviewer of a handoff must be a coderabbit reviewer`);
 	}
@@ -120473,7 +120571,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	const shadow = run.policy.mode === "shadow";
 	for (const [i, s] of steps.entries()) {
 		const adapter = adapters.get(s.reviewer);
-		if (s.state !== "completed" || !adapter?.refresh) continue;
+		if (!(s.state === "completed" || s.everyHead && s.state === "unavailable") || !adapter?.refresh) continue;
 		try {
 			steps[i] = {
 				...s,
@@ -120804,7 +120902,7 @@ function codeRabbitHint(d, policy) {
 	const strategy = strategyFor(policy, d.strategyLevel);
 	if (strategy.type === "skip" || !strategy.block_on?.change_requests) return null;
 	const isCodeRabbit = (name) => policy.reviewers[name]?.adapter === "coderabbit";
-	if (!d.steps.some((s) => s.role !== "audit" && s.state === "completed" && s.changesRequested && isCodeRabbit(s.reviewer))) return null;
+	if (!d.steps.some((s) => s.role !== "audit" && (s.state === "completed" || s.state === "unavailable") && s.changesRequested && isCodeRabbit(s.reviewer))) return null;
 	if (maintainersOf(policy).length === 0) return null;
 	if (policy.approval.self === "never" && authorIsOnlyMaintainer(policy, d.author.login)) return null;
 	const hint = "Once CodeRabbit's findings are fixed or answered, a maintainer can comment <code>&#64;coderabbitai approve</code>, which clears its change request for this and later commits.";
@@ -121139,7 +121237,8 @@ function carryOver(previous, head, at) {
 		return {
 			reviewer: s.reviewer,
 			role: s.role,
-			state: settled ? "skipped" : "planned"
+			state: settled ? "skipped" : "planned",
+			...s.everyHead ? { everyHead: true } : {}
 		};
 	});
 	const { merge: _merge, policyDrift: _drift, ...rest } = previous;
@@ -124651,6 +124750,20 @@ var OctokitPort = class {
 		} catch (e) {
 			if (!isNotFound(e)) throw e;
 		}
+	}
+	async findAppCheck(r, headSha, appSlug, name) {
+		const { data } = await this.octokit.checks.listForRef({
+			...r,
+			ref: headSha,
+			check_name: name,
+			filter: "latest",
+			per_page: 10
+		});
+		const run = data.check_runs.find((c) => c.app?.slug === appSlug);
+		return run ? {
+			status: run.status,
+			conclusion: run.conclusion
+		} : null;
 	}
 	async findCheckRun(r, headSha, name) {
 		const { data } = await this.octokit.checks.listForRef({

@@ -129,7 +129,12 @@ export function carryOver(
     // Not needed for the same change then, so not needed now.
     const settled =
       s.role === "cascade" && s.state === "skipped" && previous.steps[i - 1]?.state === "completed";
-    return { reviewer: s.reviewer, role: s.role, state: settled ? "skipped" : "planned" };
+    return {
+      reviewer: s.reviewer,
+      role: s.role,
+      state: settled ? "skipped" : "planned",
+      ...(s.everyHead ? { everyHead: true } : {}),
+    };
   });
   const { merge: _merge, policyDrift: _drift, ...rest } = previous;
   return {

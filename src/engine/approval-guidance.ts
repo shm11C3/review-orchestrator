@@ -107,7 +107,7 @@ function codeRabbitHint(d: Decision, policy: Policy): string | null {
   const holds = d.steps.some(
     (s) =>
       s.role !== "audit" &&
-      s.state === "completed" &&
+      (s.state === "completed" || s.state === "unavailable") &&
       s.changesRequested &&
       isCodeRabbit(s.reviewer),
   );

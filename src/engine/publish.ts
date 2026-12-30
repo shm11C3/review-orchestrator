@@ -62,8 +62,14 @@ export function botApprovalExclusion(decision: Decision, policy: Policy): string
   // then only carries that approval to branch protection, as before.
   const needsHuman =
     decision.gate.humanAtMerge === true ||
-    (maintainerRequirement(policy, decision.rule, strategy, decision.triage, decision.size)
-      .required &&
+    (maintainerRequirement(
+      policy,
+      decision.rule,
+      strategy,
+      decision.triage,
+      decision.size,
+      decision.modelsWithheld,
+    ).required &&
       !decision.gate.humanApproved);
   if (needsHuman && !policy.approval.bot_approves_require_human) return "needs a maintainer";
   return null;

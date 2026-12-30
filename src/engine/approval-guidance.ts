@@ -4,7 +4,7 @@ import {
   maintainersOf,
   NO_COMMENT_APPROVAL_RULES,
 } from "../adapters/human.js";
-import { maintainerSources } from "../core/maintainer.js";
+import { maintainerSources, withheldReason } from "../core/maintainer.js";
 import { code } from "../core/markdown.js";
 import {
   blockingFinding,
@@ -72,6 +72,7 @@ function whyNeeded(d: Decision, policy: Policy): string {
       `triage failed, so nobody checked whether this change needs more than ${d.strategyLevel}, which has no reviewer`,
     );
   }
+  if (src.withheld) parts.push(withheldReason(src.withheld));
   if (src.size) parts.push(`the change is large: ${src.size}`);
   const strategy = strategyFor(policy, d.strategyLevel);
   const missing = missingReview(strategy, d.steps, d.strategyLevel);
@@ -121,6 +122,7 @@ function codeRabbitHint(d: Decision, policy: Policy): string | null {
     src.triage ||
     src.levelNotJudged === true ||
     src.size !== undefined ||
+    src.withheld !== undefined ||
     blockingFinding(strategy, others) !== undefined ||
     missingReview(strategy, d.steps, d.strategyLevel) !== undefined ||
     unreviewedHead(strategy, d.steps) !== undefined ||

@@ -316,6 +316,13 @@ const reviewerSchema = v.variant("adapter", [
     maintainers: v.pipe(v.array(nonEmpty), v.minLength(1)),
   }),
 ]);
+/** Reviewers that call a model of the user's own account (CodeRabbit is a service of its own). */
+export const MODEL_ADAPTERS: ReadonlySet<string> = new Set([
+  "anthropic",
+  "openai-compatible",
+  "bedrock",
+  "claude-code",
+]);
 export type ReviewerConfig = v.InferOutput<typeof reviewerSchema>;
 
 const downgradeClass = v.strictObject({
@@ -450,11 +457,12 @@ function crossFieldIssues(p: PolicyShape): string[] {
     p.rules.some((r) => r.require_human) ||
     Object.values(p.strategies).some((s) => s?.require_human) ||
     p.triage?.require_human === true ||
-    p.require_human_above !== undefined;
+    p.require_human_above !== undefined ||
+    p.model_use !== undefined;
   // With `merge` the human is whoever merges, so no maintainer list is needed.
   if (needsHuman && !hasHuman && !p.approval.human.includes("merge")) {
     issues.push(
-      "reviewers: require_human (or require_human_above) is used but no reviewer with adapter: human is configured",
+      "reviewers: require_human (or require_human_above, model_use) is used but no reviewer with adapter: human is configured",
     );
   }
   if (p.approval.bot_approves_policy_changes && p.approval.bot !== "when_gate_passes") {
@@ -503,6 +511,18 @@ const requireHumanAboveSchema = v.pipe(
   ),
 );
 
+/**
+ * Whose pull requests triage and the model reviewers work on (ADR 0031). Any other pull
+ * request keeps the level of the path rules and always waits for a maintainer. Off by
+ * default: the models are used for everyone.
+ */
+const modelUseSchema = v.strictObject({
+  /** Logins of pull request authors, bots with their `[bot]` suffix. */
+  authors: v.pipe(v.array(nonEmpty), v.minLength(1)),
+  /** Further logins whose commits those pull requests may contain, such as a coding agent's. */
+  commit_authors: v.optional(v.array(nonEmpty), () => []),
+});
+
 const policyObject = v.strictObject({
   version: v.literal(1),
   mode: v.optional(v.picklist(["shadow", "enforce"]), "shadow"),
@@ -515,6 +535,7 @@ const policyObject = v.strictObject({
   rules: v.optional(v.array(ruleSchema), () => []),
   strategies: v.record(level, strategySchema),
   require_human_above: v.optional(requireHumanAboveSchema),
+  model_use: v.optional(modelUseSchema),
   triage: v.optional(triageConfig),
   model_input: v.optional(modelInputSchema, () => ({ exclude: [] })),
   reviewers: v.optional(v.record(v.string(), reviewerSchema), () => ({})),

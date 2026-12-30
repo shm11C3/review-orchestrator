@@ -34,3 +34,4 @@
 | [0028](0028-send-changed-files-only-on-rereview.md)               | 2回目以降のレビューには、変わったファイルの差分だけを渡す                              |
 | [0029](0029-model-outage-waits-for-a-maintainer.md)               | モデルが使えない間は、レビューなしで通さず、メンテナの承認で進めるようにする           |
 | [0030](0030-claude-code-as-a-model-client.md)                     | Claude Codeのプログラムを、モデルの接続の1つにする                                     |
+| [0031](0031-models-only-for-listed-authors.md)                    | モデルを使うPRを、作者で限れるようにする                                               |

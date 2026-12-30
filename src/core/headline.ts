@@ -48,6 +48,7 @@ function maintainerWhy(i: HeadlineInput): string[] {
   if (i.sources.strategy) parts.push(`${i.sources.strategy} strategy`);
   if (i.sources.triage) parts.push("triage");
   if (i.sources.levelNotJudged) parts.push("review level not judged");
+  if (i.sources.withheld) parts.push("not reviewed by a model");
   if (i.sources.size) parts.push(`large change: ${i.sources.size}`);
   return parts;
 }

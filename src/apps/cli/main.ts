@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { buildAdapters } from "../../adapters/index.js";
 import { SelfReviewer } from "../../adapters/self.js";
@@ -17,6 +18,9 @@ import { OctokitPort } from "../../github/octokit.js";
 import type { RepoRef } from "../../github/port.js";
 import { createLlmClient } from "../../llm/index.js";
 import { loadPolicy, referencedEnv } from "../../policy/load.js";
+import { AwsQueue } from "../../queue/aws.js";
+import { work } from "../../queue/work.js";
+import { runWorker } from "../../queue/worker.js";
 import { applySetup, buildRuleSpec, renderPlan, type SetupInput } from "../../setup/claude-oidc.js";
 import { provideAnthropicIdentityToken } from "../action/anthropic-oidc.js";
 import {
@@ -89,6 +93,11 @@ Commands:
       cases' repository (fetching those it lacks), never through the GitHub API. Calls the
       model: cases x reviewers x runs (default 1) reviews, plus the judge (default: the first
       reviewer's model). --report appends the result to a file. See eval/README.md.
+  worker --repo <owner/name>[,<owner/name>...]
+      Do the jobs that \`via: queue\` puts in SQS, on this machine, until stopped (Ctrl+C lets
+      the job in progress finish). Needs REVIEW_QUEUE_URL, REVIEW_QUEUE_TABLE, AWS_REGION and
+      AWS credentials, a GitHub token that can only read, and what the policy's models need
+      (for claude-code: Claude Code, signed in). See docs/queue-worker.md.
 
 Without --policy, the policy is read from each PR's base commit.
 The GitHub token is taken from GITHUB_TOKEN, or from \`gh auth token\`.`;
@@ -100,6 +109,12 @@ function token(): string {
   } catch {
     throw new Error("set GITHUB_TOKEN or sign in with `gh auth login`");
   }
+}
+
+function requiredEnvVar(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set`);
+  return value;
 }
 
 function repoArg(v: string | undefined): RepoRef {
@@ -554,6 +569,43 @@ async function main(argv: string[]): Promise<void> {
         : undefined;
       const external = (values.external ?? "coderabbit").split(",").filter(Boolean);
       console.log(renderReport(buildReport(records, policy), external));
+      return;
+    }
+    case "worker": {
+      const repos = (values.repo ?? "").split(",").map((r) => r.trim());
+      for (const r of repos) repoArg(r);
+      const queue = new AwsQueue({
+        adapter: "sqs",
+        region: requiredEnvVar("AWS_REGION"),
+        queue_url: requiredEnvVar("REVIEW_QUEUE_URL"),
+        table: requiredEnvVar("REVIEW_QUEUE_TABLE"),
+        wait_minutes: 20,
+      });
+      // Not `gh auth token`: that one can usually write, and the worker must not.
+      const gh = new OctokitPort(requiredEnvVar("GITHUB_TOKEN"));
+      const stop = new AbortController();
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        process.once(signal, () => {
+          log("stopping; a job in progress is finished first (press Ctrl+C again to drop it)");
+          stop.abort();
+        });
+      }
+      const timestamped = (m: string) => log(`${new Date().toISOString()} ${m}`);
+      timestamped(`worker started for ${repos.join(", ")}`);
+      await runWorker({
+        queue,
+        work: (job) =>
+          work(job, {
+            gh,
+            env: process.env,
+            repos,
+            llm: (c) => createLlmClient(c, process.env),
+            log: timestamped,
+          }),
+        signal: stop.signal,
+        log: timestamped,
+        sleep: (ms) => setTimeout(ms, undefined, { signal: stop.signal }).catch(() => undefined),
+      });
       return;
     }
     case "eval-review": {

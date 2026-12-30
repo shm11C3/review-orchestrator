@@ -11,6 +11,7 @@ import {
   type ReviewVerdict,
   SEVERITIES,
   type Severity,
+  type TokenUsage,
   type UnreadDiff,
 } from "../core/types.js";
 import type { JsonRequest, LlmClient } from "../llm/client.js";
@@ -21,6 +22,7 @@ import {
   type GuardedFinding,
   inlineMarker,
   type PreviousFinding,
+  type PreviousThread,
   parseReviewBodyFindings,
   previousFromThread,
   renderPreviousForPrompt,
@@ -681,46 +683,7 @@ export class SelfReviewer implements ReviewerAdapter {
     };
     try {
       const a = await this.analyze(run, usage);
-      const sev = maxSeverity(a.findings);
-      if (a.verdict === null) {
-        // Unavailable hands the change to the next reviewer; findings it did verify are
-        // still posted.
-        run.log(`self review ${this.id}: ${a.reason}; its approval does not count`);
-        if (a.findings.length > 0) {
-          const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
-            verdict: null,
-            reason: a.reason,
-          });
-          await this.supersedeEarlier(run, continued);
-        }
-        return {
-          state: "unavailable",
-          triggeredAt: startedAt,
-          note: [a.reason, ...a.notes].join("; "),
-          ...(a.findings.length > 0 ? { findingsCount: a.findings.length } : {}),
-          ...(sev ? { maxSeverity: sev } : {}),
-          ...usageInfo(),
-        };
-      }
-      const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
-        verdict: a.verdict,
-        ...(a.reason ? { reason: a.reason } : {}),
-        ...(a.unread ? { unread: a.unread } : {}),
-        ...(a.readFiles ? { readFiles: a.readFiles } : {}),
-      });
-      await this.supersedeEarlier(run, continued);
-      return {
-        state: "completed",
-        triggeredAt: startedAt,
-        completedAt: run.now().toISOString(),
-        findingsCount: a.findings.length,
-        verdict: a.verdict,
-        ...(a.reason ? { verdictReason: a.reason } : {}),
-        ...(a.unread ? { unread: a.unread } : {}),
-        ...(sev ? { maxSeverity: sev } : {}),
-        ...(a.notes.length > 0 ? { note: a.notes.join("; ") } : {}),
-        ...usageInfo(),
-      };
+      return await this.conclude(run, a, startedAt, usage.total());
     } catch (e) {
       run.log(`self review ${this.id} failed: ${(e as Error).message}`);
       return {
@@ -732,7 +695,58 @@ export class SelfReviewer implements ReviewerAdapter {
     }
   }
 
-  private withheldPaths(run: RunContext): string[] {
+  /** Posts what a review found and says how the step ended. Throws when it cannot be posted. */
+  async conclude(
+    run: RunContext,
+    a: SelfReviewAnalysis,
+    startedAt: string,
+    usage: TokenUsage | undefined,
+  ): Promise<StepUpdate> {
+    const usageInfo = () => (usage ? { usage } : {});
+    const sev = maxSeverity(a.findings);
+    if (a.verdict === null) {
+      // Unavailable hands the change to the next reviewer; findings it did verify are
+      // still posted.
+      run.log(`self review ${this.id}: ${a.reason}; its approval does not count`);
+      if (a.findings.length > 0) {
+        const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
+          verdict: null,
+          reason: a.reason,
+        });
+        await this.supersedeEarlier(run, continued);
+      }
+      return {
+        state: "unavailable",
+        triggeredAt: startedAt,
+        note: [a.reason, ...a.notes].join("; "),
+        ...(a.findings.length > 0 ? { findingsCount: a.findings.length } : {}),
+        ...(sev ? { maxSeverity: sev } : {}),
+        ...usageInfo(),
+      };
+    }
+    const continued = await this.publish(run, a.summary, a.guarded, a.withheldPaths, {
+      verdict: a.verdict,
+      ...(a.reason ? { reason: a.reason } : {}),
+      ...(a.unread ? { unread: a.unread } : {}),
+      ...(a.readFiles ? { readFiles: a.readFiles } : {}),
+    });
+    await this.supersedeEarlier(run, continued);
+    return {
+      state: "completed",
+      triggeredAt: startedAt,
+      completedAt: run.now().toISOString(),
+      findingsCount: a.findings.length,
+      verdict: a.verdict,
+      ...(a.reason ? { verdictReason: a.reason } : {}),
+      ...(a.unread ? { unread: a.unread } : {}),
+      ...(sev ? { maxSeverity: sev } : {}),
+      ...(a.notes.length > 0 ? { note: a.notes.join("; ") } : {}),
+      ...usageInfo(),
+    };
+  }
+
+  /** Changed files the model must not see (`model_input.exclude`). */
+  withheldPaths(run: RunContext): string[] {
     return run.ctx.files
       .filter((f) => pathsOf(f).some((p) => matchesAny(p, this.exclude)))
       .map((f) => f.path);
@@ -1137,6 +1151,12 @@ export class SelfReviewer implements ReviewerAdapter {
       renderSelfReview(this.id, run.ctx.headSha, summary, findings, withheldPaths, 0, verdict),
     );
     return continued;
+  }
+
+  /** The open threads of this reviewer, by the id of their first comment. */
+  async openThreads(run: RunContext): Promise<Map<number, PreviousThread>> {
+    const previous = await this.previousFindings(run, await this.earlierReviews(run));
+    return new Map(previous.flatMap((p) => (p.thread ? [[p.thread.rootCommentId, p.thread]] : [])));
   }
 
   /**

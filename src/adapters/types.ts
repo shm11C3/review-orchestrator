@@ -34,6 +34,9 @@ export interface RunContext {
    */
   awaitReviewer?: (deadline: Date) => Promise<"ready" | "superseded" | "wait">;
   log: (message: string) => void;
+  /** Path and hash of the policy, for a reviewer that works from a copy of its own. */
+  policyPath?: string;
+  policyHash?: string;
   /** Approve-button clicks received by the GitHub App since the last run. */
   clicks?: ButtonClick[];
   /** Login the orchestrator posts as, when known; used to recognise its own earlier output. */
@@ -59,4 +62,6 @@ export interface ReviewerAdapter {
    * example CodeRabbit requesting changes after an earlier comment-only review).
    */
   refresh?(run: RunContext, step: ReviewStep): Promise<StepUpdate>;
+  /** Until when the run should wait for a triggered step, or null when waiting is no use. */
+  waitUntil?(run: RunContext, step: ReviewStep): Promise<Date | null>;
 }

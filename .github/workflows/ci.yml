@@ -26,6 +26,25 @@ jobs:
       - name: Committed bundles are up to date
         run: git diff --exit-code -- dist/
 
+  infra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: infra/aws
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: infra/aws/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   # Workflows reference actions by semver tag; the commits that actually run are
   # recorded in .github/workflows/actions.lock. Fail when a `uses:` change was not
   # relocked or a locked commit no longer verifies upstream.

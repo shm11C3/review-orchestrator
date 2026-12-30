@@ -6,9 +6,19 @@
     "suspicious": "warn"
   },
   "rules": {},
+  "overrides": [
+    // A CDK construct registers itself with its scope when it is made.
+    { "files": ["infra/aws/**"], "rules": { "no-new": "off" } }
+  ],
   "env": {
     "builtin": true,
     "node": true
   },
-  "ignorePatterns": ["dist/**", "coverage/**", "node_modules/**", ".wrangler/**"]
+  "ignorePatterns": [
+    "dist/**",
+    "coverage/**",
+    "node_modules/**",
+    ".wrangler/**",
+    "infra/aws/cdk.out/**"
+  ]
 }

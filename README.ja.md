@@ -165,11 +165,20 @@ reviewers:
 減らし、差分の残りをツールに任せます（既定は `max_patch_chars` と同じ）。詳しくは [ADR 0025](docs/adr/0025-read-the-diff-with-tools.md) を
 参照してください。
 
+自分のマシンでは、`adapter: claude-code` で、ログイン済みのClaude Codeにレビューやトリアージをさせられます。
+APIの課金ではなく、そのClaudeのプランの利用枠を使います。標準のツール、設定、認証情報は渡さず、レビュー用の
+読み取りツールだけを使わせます。利用枠を使い切るとステップは unavailable になり、APIキーには切り替えません
+（[ADR 0030](docs/adr/0030-claude-code-as-a-model-client.md)）。
+
+`via: queue` を付けると、処理はGitHub Actionsに残したまま、モデルの呼び出しだけをSQSのキューを通して自分のマシンに
+任せられます。`openai-compatible` で動かすローカルのモデルにも使えます。手順は [docs/queue-worker.md](docs/queue-worker.md) に
+あります。
+
 `self` レビュアーは、確かめた指摘だけを出します（再現率より精度を優先します）。各指摘は、根拠にした行を
 そのまま引用し、決まった手順のフィルターが、引用が差分（またはレビュアーが読んだファイル）にない指摘、
 作者に「確認して」「検証して」と頼む指摘、info の指摘を落とします。落とした数はステップの `note` に残ります。
 判定（verdict）はモデルの答えのままで、残った指摘から計算し直しません。Claudeのレビュアー（`anthropic`、
-`bedrock`）は、差分の外に「ない」と主張する前に、PRのheadをリポジトリから読み取り専用で調べられます
+`bedrock`、`claude-code`）は、差分の外に「ない」と主張する前に、PRのheadをリポジトリから読み取り専用で調べられます
 （`list_files`、`read_file`、`search`。1回のレビューで呼び出し20回、200 KBまで）。`tools: { repository: false }`
 で止め、`tools: { max_calls: N }` で予算を変えます（`openai-compatible` にはツールのループがないので、`tools`
 は無視されます）。`model_input.exclude` に一致するパスは、ツールからは見えません。
@@ -235,6 +244,22 @@ require_human_above:
 ```
 
 `paths.lockfiles` は数えません。レベルとレビュアーは変わりません。承認はコミットごとなので、pushするとまた必要です。
+
+### 自分のPRだけにモデルを使う
+
+個人のClaudeのプランで動くレビュアー（`claude-code`）に、他の人のコントリビューションを読ませるべきではありません。
+`model_use` を書くと、トリアージとモデルのレビュアーを、書いた作者のPRだけに使います
+（[ADR 0031](docs/adr/0031-models-only-for-listed-authors.md)）。書かなければ、すべてのPRに使います。
+
+```yaml
+model_use:
+  authors: [your-login] # PRの作者。botは [bot] を付けて書く
+  commit_authors: [claude] # そのPRに入っていてよい、ほかのコミットの作者
+```
+
+それ以外のPRと、自分のPRでも他の人のコミットが入ったものは、パスのルールのレベルのまま、レベルにかかわらず
+メンテナを待ちます。CodeRabbitには今までどおり頼みますが、その結果だけではゲートを通しません。Dependabotなどの
+botも、書かなければ対象外です。
 
 ### 重大な指摘でゲートを止める
 

@@ -223,6 +223,11 @@ export interface ReviewStep {
   reviewer: string;
   role: StepRole;
   state: StepState;
+  /**
+   * The worker's job for this step (`via: queue`). While it is open nobody can say when the
+   * review comes, so a maintainer may approve instead of waiting (ADR 0032).
+   */
+  jobId?: string;
   triggeredAt?: string;
   completedAt?: string;
   findingsCount?: number;

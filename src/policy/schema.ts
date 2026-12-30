@@ -285,19 +285,25 @@ const triageExtras = {
   require_human: v.optional(v.boolean(), false),
 };
 
+/**
+ * `queue`: a worker on a machine of your own makes the call, and the run that needs it only
+ * asks and collects the answer (ADR 0032). Needs `queue`. Default: the run calls the model.
+ */
+const viaQueue = { via: v.optional(v.literal("queue")) };
+
 const triageConfig = v.variant("adapter", [
-  v.strictObject({ ...openAiCompatibleConfig.entries, ...triageExtras }),
-  v.strictObject({ ...anthropicConfig.entries, ...triageExtras }),
-  v.strictObject({ ...bedrockConfig.entries, ...triageExtras }),
-  v.strictObject({ ...claudeCodeConfig.entries, ...triageExtras }),
+  v.strictObject({ ...openAiCompatibleConfig.entries, ...viaQueue, ...triageExtras }),
+  v.strictObject({ ...anthropicConfig.entries, ...viaQueue, ...triageExtras }),
+  v.strictObject({ ...bedrockConfig.entries, ...viaQueue, ...triageExtras }),
+  v.strictObject({ ...claudeCodeConfig.entries, ...viaQueue, ...triageExtras }),
 ]);
 export type TriageConfig = v.InferOutput<typeof triageConfig>;
 
 const reviewerSchema = v.variant("adapter", [
-  v.strictObject({ ...openAiCompatibleConfig.entries, ...reviewerExtras }),
-  v.strictObject({ ...anthropicConfig.entries, ...reviewerExtras }),
-  v.strictObject({ ...bedrockConfig.entries, ...reviewerExtras }),
-  v.strictObject({ ...claudeCodeConfig.entries, ...reviewerExtras }),
+  v.strictObject({ ...openAiCompatibleConfig.entries, ...viaQueue, ...reviewerExtras }),
+  v.strictObject({ ...anthropicConfig.entries, ...viaQueue, ...reviewerExtras }),
+  v.strictObject({ ...bedrockConfig.entries, ...viaQueue, ...reviewerExtras }),
+  v.strictObject({ ...claudeCodeConfig.entries, ...viaQueue, ...reviewerExtras }),
   v.strictObject({
     adapter: v.literal("coderabbit"),
     trigger: v.optional(v.picklist(["comment", "label"]), "comment"),
@@ -475,6 +481,14 @@ function crossFieldIssues(p: PolicyShape): string[] {
       issues.push(`rules.${r.name}: waive_human needs require_human: true`);
     }
   }
+  const queued = [p.triage, ...Object.values(p.reviewers)].filter(
+    (c) => c !== undefined && "via" in c && c.via === "queue",
+  );
+  if (queued.length > 0 && !p.queue) issues.push("queue: missing, but `via: queue` is used");
+  // A personal plan must not work on other people's pull requests.
+  if (queued.some((c) => c?.adapter === "claude-code") && !p.model_use) {
+    issues.push("model_use: required when a claude-code model is used `via: queue`");
+  }
   const names = new Set<string>();
   for (const c of p.downgrade?.classes ?? []) {
     if (names.has(c.name)) issues.push(`downgrade.classes: duplicate class "${c.name}"`);
@@ -511,6 +525,20 @@ const requireHumanAboveSchema = v.pipe(
   ),
 );
 
+/** Where jobs for the worker go: an SQS queue and the DynamoDB table with their state. */
+const queueSchema = v.strictObject({
+  adapter: v.literal("sqs"),
+  region: nonEmpty,
+  queue_url: nonEmpty,
+  table: nonEmpty,
+  /**
+   * How long a run waits for a job while the worker is running. After that the run ends, and
+   * a scheduled run collects the result. Keep it below the timeout of the workflow's job.
+   */
+  wait_minutes: v.optional(positiveInt, 20),
+});
+export type QueueConfig = v.InferOutput<typeof queueSchema>;
+
 /**
  * Whose pull requests triage and the model reviewers work on (ADR 0031). Any other pull
  * request keeps the level of the path rules and always waits for a maintainer. Off by
@@ -536,6 +564,7 @@ const policyObject = v.strictObject({
   strategies: v.record(level, strategySchema),
   require_human_above: v.optional(requireHumanAboveSchema),
   model_use: v.optional(modelUseSchema),
+  queue: v.optional(queueSchema),
   triage: v.optional(triageConfig),
   model_input: v.optional(modelInputSchema, () => ({ exclude: [] })),
   reviewers: v.optional(v.record(v.string(), reviewerSchema), () => ({})),

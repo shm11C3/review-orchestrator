@@ -16,6 +16,7 @@ import {
   evaluateGate,
   isMissCandidate,
   partlyReadHead,
+  queuedReviews,
   strategyFor,
   missingReview,
   unreviewedHead,
@@ -40,6 +41,28 @@ function awaited(
   if (!s?.triggeredAt || s.passive) return null;
   const minutes = strategy.wait_minutes;
   return { index, deadline: new Date(Date.parse(s.triggeredAt) + minutes * 60_000), minutes };
+}
+
+/** Bounds the wait for the worker even if the clock does not move. */
+const MAX_QUEUE_LOOKS = 120;
+
+/** Until when to wait for the reviews that a worker is doing, or null when waiting is no use. */
+async function queueDeadline(
+  run: RunContext,
+  steps: ReviewStep[],
+  adapters: Map<string, ReviewerAdapter>,
+): Promise<Date | null> {
+  let last: Date | null = null;
+  for (const s of steps) {
+    if (s.state !== "triggered") continue;
+    try {
+      const until = (await adapters.get(s.reviewer)?.waitUntil?.(run, s)) ?? null;
+      if (until && (!last || until > last)) last = until;
+    } catch (e) {
+      run.log(`could not look for the worker of ${s.reviewer}: ${(e as Error).message}`);
+    }
+  }
+  return last;
 }
 
 /**
@@ -175,6 +198,13 @@ export async function progress(
       }
       await runRounds();
     }
+    // A worker that is running answers within minutes: the run waits and posts the result.
+    for (let looks = 0; run.awaitReviewer && looks < MAX_QUEUE_LOOKS; looks++) {
+      const deadline = await queueDeadline(run, steps, adapters);
+      if (!deadline || run.now() >= deadline) break;
+      if ((await run.awaitReviewer(deadline)) !== "ready") break;
+      await runRounds();
+    }
   }
 
   // A serious finding (`block_on`) is cleared the same way as `require_human`: a maintainer
@@ -205,7 +235,12 @@ export async function progress(
     decision.size,
     decision.modelsWithheld,
   );
-  const humanRequired = requirement.required || blockReason !== undefined || missing !== undefined;
+  const humanRequired =
+    requirement.required ||
+    blockReason !== undefined ||
+    missing !== undefined ||
+    // With `merge` alone nobody is asked, and the gate stays pending until the review comes.
+    (!atMerge && queuedReviews(steps).length > 0);
   // `merge` alone has nothing to look up; combined with other methods an explicit approval
   // still counts (and then no longer waits for the merge).
   const lookUp = humanRequired && methods.some((m) => m !== "merge");

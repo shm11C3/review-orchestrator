@@ -10,6 +10,7 @@ import {
   blockingFinding,
   blockingHolds,
   missingReview,
+  queuedReviews,
   partialReviews,
   strategyFor,
   unreviewedHead,
@@ -75,6 +76,12 @@ function whyNeeded(d: Decision, policy: Policy): string {
   if (src.withheld) parts.push(withheldReason(src.withheld));
   if (src.size) parts.push(`the change is large: ${src.size}`);
   const strategy = strategyFor(policy, d.strategyLevel);
+  const queued = queuedReviews(d.steps);
+  if (queued.length > 0) {
+    parts.push(
+      `${queued.map(code).join(", ")} waits for the worker, which is off or busy; the review comes when it is back, and an approval lets the change through without it`,
+    );
+  }
   const missing = missingReview(strategy, d.steps, d.strategyLevel);
   if (missing) parts.push(missing);
   else if (unreviewedHead(strategy, d.steps)) {

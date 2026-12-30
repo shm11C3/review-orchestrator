@@ -10,18 +10,17 @@ import { collectContext } from "../github/context.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { DecisionClientFactory } from "../llm/decision.js";
 import type { LlmClient } from "../llm/client.js";
-import {
-  instructionFiles,
-  type LoadedPolicy,
-  loadPolicy,
-  PolicyError,
-  policyHash,
-} from "../policy/load.js";
+import type { LoadedPolicy } from "../policy/load.js";
 import { type LlmConfig, MODEL_ADAPTERS } from "../policy/schema.js";
+import { AwsQueue } from "../queue/aws.js";
+import { makeJob } from "../queue/job.js";
+import type { JobBoard } from "../queue/port.js";
+import { triageOnWorker } from "../queue/triage.js";
 import { BUILTIN_POLICY } from "../setup/starter.js";
 import { decide } from "./decide.js";
 import { modelsWithheld } from "./model-access.js";
 import { newerDefaultBranchPolicy } from "./policy-drift.js";
+import { withInstructionFiles } from "./pull-policy.js";
 import { progress } from "./progress.js";
 import { CHECK_NAME, FAILED_STATUS, REVIEWING_STATUS, writeGate } from "./gate-write.js";
 import { publish } from "./publish.js";
@@ -62,6 +61,8 @@ export interface HandleOptions {
   llmFactory?: (c: LlmConfig) => LlmClient;
   decisionClientFactory?: DecisionClientFactory;
   adapters?: Map<string, ReviewerAdapter>;
+  /** The worker's queue. Default: the policy's, when the run has AWS credentials. */
+  board?: JobBoard;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   /** Replaces the default sleep-based debounce (the App server schedules instead). */
@@ -278,30 +279,14 @@ export async function handlePullRequest(
   }
   // Without a policy file, a built-in shadow policy labels the review level and gates nothing.
   const policySource = fileText === null ? "builtin" : "file";
-  let loaded: LoadedPolicy = loadPolicy(fileText ?? BUILTIN_POLICY, opts.env);
-
-  // Instruction files (triage and LLM reviewers) are part of the policy: read from the same
-  // base commit, and folded into the policy hash so changing one recomputes decisions.
-  const files: { path: string; text: string }[] = [];
-  for (const { path, label } of instructionFiles(loaded.policy)) {
-    const text = opts.readLocalFile
-      ? opts.readLocalFile(path)
-      : await gh.getFileText(repo, path, ctx.baseSha);
-    if (text === null) {
-      throw new PolicyError("policy failed validation", [
-        `${label}: ${path} does not exist${opts.readLocalFile ? "" : ` on the base branch (${ctx.baseSha.slice(0, 7)})`}`,
-      ]);
-    }
-    files.push({ path, text });
-  }
-  const textOf = (path: string | undefined) => files.find((f) => f.path === path)?.text;
-  const triageInstructions = textOf(loaded.policy.triage?.prompt?.instructions_path);
-  const reviewerInstructions: Record<string, string> = {};
-  for (const [name, cfg] of Object.entries(loaded.policy.reviewers)) {
-    const text = textOf("prompt" in cfg ? cfg.prompt?.instructions_path : undefined);
-    if (text !== undefined) reviewerInstructions[name] = text;
-  }
-  if (files.length > 0) loaded = { ...loaded, hash: policyHash(fileText ?? BUILTIN_POLICY, files) };
+  const { loaded, triageInstructions, reviewerInstructions } = await withInstructionFiles({
+    gh,
+    repo,
+    baseSha: ctx.baseSha,
+    text: fileText ?? BUILTIN_POLICY,
+    env: opts.env,
+    ...(opts.readLocalFile ? { readLocalFile: opts.readLocalFile } : {}),
+  });
 
   const existing = opts.dryRun ? null : await gh.findCheckRun(repo, ctx.headSha, CHECK_NAME);
   const previous = extractDecision(existing?.summary);
@@ -357,6 +342,10 @@ export async function handlePullRequest(
   }
 
   async function decideAndPublish(): Promise<HandleResult> {
+    const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const queue = loaded.policy.queue;
+    const board =
+      opts.board ?? (queue && opts.env.AWS_ACCESS_KEY_ID ? new AwsQueue(queue) : undefined);
     const key = patchKey(ctx.files, ctx.filesTruncated);
     // Depends on this head's commits, so it is never carried over from an earlier one.
     const withheld = reuse ? undefined : await modelsWithheld(gh, repo, ctx, loaded.policy, log);
@@ -377,6 +366,25 @@ export async function handlePullRequest(
           env: opts.env,
           noLlm: opts.noLlm ?? false,
           ...(withheld ? { modelsWithheld: withheld } : {}),
+          ...(board
+            ? {
+                remoteTriage: () =>
+                  triageOnWorker({
+                    board,
+                    job: makeJob({
+                      kind: "triage",
+                      repo,
+                      pr: ctx.number,
+                      headSha: ctx.headSha,
+                      policyPath,
+                      policyHash: loaded.hash,
+                    }),
+                    waitMinutes: queue?.wait_minutes ?? 20,
+                    now,
+                    sleep,
+                  }),
+              }
+            : {}),
           ...(triageInstructions !== undefined ? { triageInstructions } : {}),
           ...(opts.llmFactory ? { llmFactory: opts.llmFactory } : {}),
           ...(opts.decisionClientFactory
@@ -386,7 +394,6 @@ export async function handlePullRequest(
           log,
         })));
 
-    const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const stillLatest = async () =>
       (await gh.getPull(repo, ctx.number)).headSha === ctx.headSha
         ? ("ready" as const)
@@ -404,6 +411,8 @@ export async function handlePullRequest(
       repo,
       ctx,
       policy: loaded.policy,
+      policyPath,
+      policyHash: loaded.hash,
       env: opts.env,
       dryRun: opts.dryRun ?? false,
       now,
@@ -429,6 +438,7 @@ export async function handlePullRequest(
         opts.llmFactory ?? undefined,
         log,
         reviewerInstructions,
+        board,
       );
     // A run without the credentials an LLM reviewer needs does not start it, and does not
     // call it unavailable either: the run with credentials starts it.

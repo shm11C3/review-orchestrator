@@ -3,6 +3,10 @@ import * as core from "@actions/core";
 import { handlePullRequest } from "../../engine/handle.js";
 import { mergeFromEvent, recordMerge } from "../../engine/merge.js";
 import { isPolicyProblem, reportPolicyError } from "../../engine/report-error.js";
+import { loadPolicy } from "../../policy/load.js";
+import { AwsQueue } from "../../queue/aws.js";
+import { collectResults } from "../../queue/collect.js";
+import type { JobBoard } from "../../queue/port.js";
 import { OctokitPort } from "../../github/octokit.js";
 import { runClaudeAuthCheck } from "./anthropic-check.js";
 import { provideAnthropicIdentityToken } from "./anthropic-oidc.js";
@@ -13,6 +17,7 @@ const SUPPORTED = new Set([
   "pull_request",
   "pull_request_target",
   "pull_request_review",
+  "schedule",
   "workflow_dispatch",
 ]);
 
@@ -50,8 +55,10 @@ async function main(): Promise<void> {
     string,
     unknown
   >;
+  // A schedule collects what the worker finished after the run that asked had ended.
+  const collect = eventName === "schedule";
   const number = prNumberFromEvent(eventName, payload);
-  if (!number) {
+  if (!number && !collect) {
     core.info("no pull request number in the event; nothing to do");
     return;
   }
@@ -82,6 +89,40 @@ async function main(): Promise<void> {
   const gh = new OctokitPort(identity.token, process.env.GITHUB_API_URL, identity.app);
   core.info(`acting as ${identity.botLogin}`);
   try {
+    if (collect) {
+      const repo = { owner, repo: repoName };
+      const board = await scheduledBoard(gh, repo, policyPath);
+      if (!board || dryRun) {
+        core.info(dryRun ? "dry run: nothing collected" : "no queue to collect results from");
+        return;
+      }
+      const { handled, failed } = await collectResults({
+        board,
+        gh,
+        repo,
+        log: (m) => core.warning(m),
+        handle: (n) =>
+          handle(
+            gh,
+            identity.botLogin,
+            policyPath,
+            false,
+            builtinPolicyWhenMissing,
+            owner,
+            repoName,
+            n,
+            { existingOnly: false },
+          ),
+      });
+      core.info(
+        handled.length > 0
+          ? `collected results for ${handled.map((n) => `#${n}`).join(", ")}`
+          : "no new results",
+      );
+      if (failed.length > 0) throw new Error(`failed for ${failed.map((n) => `#${n}`).join(", ")}`);
+      return;
+    }
+    if (!number) return;
     if (merged) {
       const recorded = await recordMerge({
         gh,
@@ -128,6 +169,19 @@ async function main(): Promise<void> {
       core.info(`could not revoke the App token: ${(e as Error).message}`);
     });
   }
+}
+
+/** The queue named by the default branch's policy, when this run has credentials for it. */
+async function scheduledBoard(
+  gh: OctokitPort,
+  repo: { owner: string; repo: string },
+  policyPath: string,
+): Promise<JobBoard | null> {
+  if (!process.env.AWS_ACCESS_KEY_ID) return null;
+  const { sha } = await gh.getDefaultBranchHead(repo);
+  const text = await gh.getFileText(repo, policyPath, sha);
+  const queue = text === null ? undefined : loadPolicy(text, process.env).policy.queue;
+  return queue ? new AwsQueue(queue) : null;
 }
 
 async function handle(

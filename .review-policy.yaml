@@ -1,13 +1,15 @@
-# review-orchestrator reviewing itself. Read from the base branch of every pull request.
+# review-orchestrator on its own pull requests. Read from the base branch of every pull request.
 #
-# Goal: a coding agent opens a pull request, gets a review of every commit, fixes or answers,
-# and gets the next review, with no person in that loop.
-# Levels: L0 CI only · L1-L2 fast reviewer · L3-L4 deep reviewer.
+# CodeRabbit reviews them by itself (.coderabbit.yaml), and no Claude API call is made. A
+# maintainer can ask Claude for one pull request: run the workflow by hand with `with-claude`,
+# which uses .review-policy.claude.yaml instead of this file.
 version: 1
 
-# enforce, so review-gate really turns red or green and an agent can act on it. It blocks a
-# merge only if a ruleset requires the `review-gate` check, and none does.
-mode: enforce
+# shadow, so review-gate only observes: it is neutral and says "Not enforced", never "Passed".
+# In enforce, CodeRabbit's first review would count for every later commit (ADR 0019), so a
+# commit nobody reviewed would show as passed. Whether CodeRabbit reviewed the head commit is
+# what its own `CodeRabbit` check says.
+mode: shadow
 default_level: L2
 
 paths:
@@ -55,43 +57,22 @@ rules:
     level: L4
     floor: L4
   - name: policy-self
-    paths: [".review-policy.yaml"]
+    paths: [".review-policy.yaml", ".review-policy.claude.yaml", ".coderabbit.yaml"]
     level: L4
     floor: L4
 
+# CodeRabbit reviews every level by its own auto review; the levels are kept as labels and data.
 strategies:
   L0: { type: skip }
-  L1:
-    {
-      type: review,
-      reviewers: [claude-fast],
-      fallback: claude-deep,
-      block_on: { min_severity: high },
-    }
-  L2:
-    {
-      type: review,
-      reviewers: [claude-fast],
-      fallback: claude-deep,
-      block_on: { min_severity: high },
-    }
-  L3: { type: review, reviewers: [claude-deep], block_on: { min_severity: high } }
-  L4: { type: review, reviewers: [claude-deep], block_on: { min_severity: high } }
+  L1: { type: review, reviewers: [coderabbit] }
+  L2: { type: review, reviewers: [coderabbit] }
+  L3: { type: review, reviewers: [coderabbit] }
+  L4: { type: review, reviewers: [coderabbit] }
 
-# No LLM triage: the path rules already separate the levels, and it would add a call to every
-# commit before the review starts.
-
+# No model here or in a triage section: these pull requests do not call the Claude API.
 reviewers:
-  claude-fast:
-    adapter: anthropic
-    model: claude-sonnet-5-6
-  claude-deep:
-    adapter: anthropic
-    model: claude-opus-5-6
-
-# Generated and too large to review; a truncated diff can never be approved.
-model_input:
-  exclude: ["dist/**"]
+  coderabbit:
+    adapter: coderabbit
 
 approval:
   bot: off

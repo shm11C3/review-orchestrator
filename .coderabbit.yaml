@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit is the default reviewer of this repository's own pull requests
+# (.review-policy.yaml calls no model).
+reviews:
+  auto_review:
+    enabled: true
+    # Later pushes too: nothing else reviews them. CodeRabbit pauses after five reviewed pushes
+    # (its default) to protect the review allowance, which is shared with other repositories;
+    # comment `@coderabbitai resume` to go on.
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
+    drafts: false
+  # Findings become a change request, and a clean review an approval, so the result is visible.
+  request_changes_workflow: true
+  # Generated from src/; CI fails when they do not match.
+  path_filters:
+    - "!dist/**"

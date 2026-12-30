@@ -1,21 +1,22 @@
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import * as crypto$1 from "node:crypto";
-import { createHash, createHmac, createPrivateKey, getRandomValues, subtle as subtle$1 } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, getRandomValues, randomBytes, subtle as subtle$1, timingSafeEqual } from "node:crypto";
 import * as fs$3 from "node:fs";
 import { ReadStream, createReadStream, fstatSync, lstatSync } from "node:fs";
 import * as os from "node:os";
-import { homedir, platform, release } from "node:os";
+import { homedir, platform, release, tmpdir } from "node:os";
 import * as path$1 from "node:path";
 import { join, sep as sep$1 } from "node:path";
-import * as child_process from "node:child_process";
-import * as readline from "node:readline";
 import * as fs from "node:fs/promises";
-import { readFile as readFile$1 } from "node:fs/promises";
+import { mkdtemp, readFile as readFile$1, rm, writeFile } from "node:fs/promises";
+import * as readline from "node:readline";
 import * as stream from "node:stream";
 import { PassThrough, Readable, Writable } from "node:stream";
 import assert from "assert";
 import { env, versions } from "node:process";
+import * as child_process from "node:child_process";
+import { spawn } from "node:child_process";
 import * as util from "node:util";
 import * as zlib from "node:zlib";
 import { once } from "node:events";
@@ -9725,14 +9726,14 @@ function setUsageSumAttributes(span, usage, complete) {
 	const compactions = (Array.isArray(usage["iterations"]) ? usage["iterations"] : []).filter((each) => isObj$1(each) && each["type"] === "compaction");
 	if (compactions.length > 0) {
 		span.setAttribute(ATTR_ANTHROPIC_USAGE_COMPACTION_INPUT_TOKENS, compactions.reduce((sum, each) => sum + inputTokens(each), 0));
-		span.setAttribute(ATTR_ANTHROPIC_USAGE_COMPACTION_OUTPUT_TOKENS, compactions.reduce((sum, each) => sum + count(each, "output_tokens"), 0));
+		span.setAttribute(ATTR_ANTHROPIC_USAGE_COMPACTION_OUTPUT_TOKENS, compactions.reduce((sum, each) => sum + count$1(each, "output_tokens"), 0));
 	}
 }
 function inputTokens(usage) {
-	return INPUT_TOKEN_COUNTS.reduce((sum, name) => sum + count(usage, name), 0);
+	return INPUT_TOKEN_COUNTS.reduce((sum, name) => sum + count$1(usage, name), 0);
 }
 /** The token count `name` of `usage`, or 0 when it has none. */
-function count(usage, name) {
+function count$1(usage, name) {
 	const value = usage[name];
 	return typeof value === "number" ? value : 0;
 }
@@ -40000,6 +40001,25 @@ function string(message$1) {
 		"~run"(dataset, config$1) {
 			if (typeof dataset.value === "string") dataset.typed = true;
 			else _addIssue(this, "type", dataset, config$1);
+			return dataset;
+		}
+	});
+}
+/**
+* Creates a unknown schema.
+*
+* @returns A unknown schema.
+*/
+/* @__NO_SIDE_EFFECTS__ */
+function unknown() {
+	return _standardSchema({
+		kind: "schema",
+		type: "unknown",
+		reference: unknown,
+		expects: "unknown",
+		async: false,
+		"~run"(dataset) {
+			dataset.typed = true;
 			return dataset;
 		}
 	});
@@ -79281,6 +79301,352 @@ var BedrockClient = class {
 	}
 };
 
+// src/llm/tool-server.ts
+/** Largest request accepted; a tool call's arguments are a few hundred bytes. */
+const MAX_BODY$1 = 1048576;
+const PROTOCOL_VERSION = "2025-06-18";
+/** Claude Code moves a larger tool result to a file, which the review has no tool to read. */
+const MAX_RESULT_CHARS = 5e5;
+async function readBody(req) {
+	const chunks = [];
+	let size = 0;
+	for await (const chunk of req) {
+		size += chunk.length;
+		if (size > MAX_BODY$1) throw new Error("request body too large");
+		chunks.push(chunk);
+	}
+	return Buffer.concat(chunks).toString("utf8");
+}
+function sameSecret(given, expected) {
+	const a = Buffer.from(given ?? "");
+	const b = Buffer.from(expected);
+	return a.length === b.length && timingSafeEqual(a, b);
+}
+/**
+* Serves a review's tools over MCP (streamable HTTP, JSON responses only) to a program on
+* this machine, so that a model run by that program uses the same handlers, budgets and
+* evidence record as the tool loop of the API clients. It listens on 127.0.0.1 only and
+* answers only requests with the random token. Calls run one at a time, in order.
+*/
+async function serveTools(tools, handlers) {
+	const authorization = `Bearer ${randomBytes(32).toString("base64url")}`;
+	let queue = Promise.resolve();
+	const call = async (name, input) => {
+		const handler = typeof name === "string" && Object.hasOwn(handlers, name) ? handlers[name] : void 0;
+		if (!handler) return {
+			text: `Unknown tool "${String(name)}".`,
+			isError: true
+		};
+		try {
+			return await handler(input);
+		} catch (e) {
+			return {
+				text: `Tool failed: ${e.message}`,
+				isError: true
+			};
+		}
+	};
+	const answer = async (rpc) => {
+		switch (rpc.method) {
+			case "initialize": return { result: {
+				protocolVersion: rpc.params?.protocolVersion ?? PROTOCOL_VERSION,
+				capabilities: { tools: {} },
+				serverInfo: {
+					name: "review-orchestrator",
+					version: "1"
+				}
+			} };
+			case "ping": return { result: {} };
+			case "tools/list": return { result: { tools: tools.map((t) => ({
+				name: t.name,
+				description: t.description,
+				inputSchema: t.inputSchema,
+				annotations: { readOnlyHint: true },
+				_meta: { "anthropic/maxResultSizeChars": MAX_RESULT_CHARS }
+			})) } };
+			case "tools/call": {
+				const run = queue.then(() => call(rpc.params?.name, rpc.params?.arguments ?? {}));
+				queue = run;
+				const { text, isError } = await run;
+				return { result: {
+					content: [{
+						type: "text",
+						text
+					}],
+					isError: isError ?? false
+				} };
+			}
+			default: return { error: {
+				code: -32601,
+				message: "method not found"
+			} };
+		}
+	};
+	const handle = async (req, res) => {
+		const send = (status, body) => {
+			res.writeHead(status, body === void 0 ? {} : { "content-type": "application/json" });
+			res.end(body === void 0 ? void 0 : JSON.stringify(body));
+		};
+		if (!sameSecret(req.headers.authorization, authorization)) return send(401);
+		if (req.method !== "POST") return send(405);
+		let rpc;
+		try {
+			rpc = JSON.parse(await readBody(req));
+		} catch {
+			return send(400, {
+				jsonrpc: "2.0",
+				id: null,
+				error: {
+					code: -32700,
+					message: "bad JSON"
+				}
+			});
+		}
+		if (rpc.id === void 0 || rpc.id === null) return send(202);
+		send(200, {
+			jsonrpc: "2.0",
+			id: rpc.id,
+			...await answer(rpc)
+		});
+	};
+	const server = createServer((req, res) => {
+		handle(req, res).catch(() => {
+			if (!res.headersSent) res.writeHead(500);
+			res.end();
+		});
+	});
+	await new Promise((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", resolve);
+	});
+	const { port } = server.address();
+	return {
+		url: `http://127.0.0.1:${port}/mcp`,
+		authorization,
+		close: () => new Promise((resolve) => {
+			server.close(() => resolve());
+			server.closeAllConnections();
+		})
+	};
+}
+
+// src/llm/claude-code.ts
+const SERVER = "review";
+/** A review that takes longer than this is stuck. */
+const RUN_TIMEOUT_MS = 18e5;
+/** Claude Code hands in the structured answer with a tool call of its own. */
+const TURNS_FOR_ANSWER = 3;
+/**
+* Credentials that would win over the login of the Claude plan and bill something else, or
+* send the request to another provider. `claude -p` uses an API key whenever it sees one.
+*/
+const OTHER_CREDENTIALS = [
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_PROFILE",
+	"ANTHROPIC_FEDERATION_RULE_ID",
+	"ANTHROPIC_ORGANIZATION_ID",
+	"ANTHROPIC_IDENTITY_TOKEN",
+	"ANTHROPIC_IDENTITY_TOKEN_FILE",
+	"CLAUDE_CODE_USE_BEDROCK",
+	"CLAUDE_CODE_USE_VERTEX",
+	"CLAUDE_CODE_USE_FOUNDRY"
+];
+/** Secrets of the orchestrator itself. The model's process has no use for them. */
+const ORCHESTRATOR_SECRET = /^(GITHUB_|GH_|INPUT_|AWS_|ACTIONS_|REVIEW_APP_)/i;
+function claudeCodeEnv(env) {
+	const kept = Object.entries(env).filter(([k]) => !OTHER_CREDENTIALS.includes(k.toUpperCase()) && !ORCHESTRATOR_SECRET.test(k));
+	return {
+		...Object.fromEntries(kept),
+		CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+		ENABLE_TOOL_SEARCH: "false",
+		MAX_MCP_OUTPUT_TOKENS: "200000"
+	};
+}
+const runWith = (command) => (args, { cwd, env, stdin }) => new Promise((resolve, reject) => {
+	const child = spawn(command, args, {
+		cwd,
+		env,
+		stdio: [
+			"pipe",
+			"pipe",
+			"pipe"
+		],
+		timeout: RUN_TIMEOUT_MS,
+		windowsHide: true
+	});
+	const out = [];
+	const err = [];
+	child.stdout.on("data", (d) => out.push(d));
+	child.stderr.on("data", (d) => err.push(d));
+	child.on("error", reject);
+	child.on("close", (code) => resolve({
+		code,
+		stdout: Buffer.concat(out).toString("utf8"),
+		stderr: Buffer.concat(err).toString("utf8")
+	}));
+	child.stdin.on("error", () => {});
+	child.stdin.end(stdin);
+});
+const count = optional(nullable(number()));
+const resultSchema = object({
+	type: literal("result"),
+	subtype: optional(string()),
+	is_error: optional(boolean(), false),
+	result: optional(nullable(string())),
+	session_id: optional(string()),
+	num_turns: optional(number()),
+	structured_output: optional(unknown()),
+	usage: optional(object({
+		input_tokens: count,
+		output_tokens: count,
+		cache_read_input_tokens: count,
+		cache_creation_input_tokens: count
+	}))
+});
+function parseResult(run) {
+	let json;
+	try {
+		json = JSON.parse(run.stdout);
+	} catch {
+		const said = (run.stderr.trim() || run.stdout.trim()).slice(0, 300);
+		throw new LlmError(`Claude Code exited with ${run.code}: ${said}`, "unavailable");
+	}
+	const last = Array.isArray(json) ? json.findLast((m) => m?.type === "result") : json;
+	const parsed = safeParse(resultSchema, last);
+	if (!parsed.success) throw new LlmError("unexpected output of Claude Code", "invalid_output");
+	return parsed.output;
+}
+/**
+* Claude through the Claude Code program on this machine (`claude -p`), signed in with its
+* user's own Claude plan. The program gets none of its own tools, settings, hooks or MCP
+* servers and an empty working directory: the text of a pull request is untrusted, and all
+* the model can do with it is call the review's read-only tools and answer.
+*/
+var ClaudeCodeClient = class {
+	id = "claude-code";
+	model;
+	effort;
+	env;
+	run;
+	constructor(config, env, run = runWith(env.CLAUDE_CODE_COMMAND || "claude")) {
+		this.model = config.model;
+		this.effort = config.effort;
+		this.env = claudeCodeEnv(env);
+		this.run = run;
+	}
+	generateJson(req) {
+		return this.inDirectory((dir) => this.ask(req, dir, []));
+	}
+	generateJsonWithTools(req, tools, handlers, budget) {
+		return this.inDirectory(async (dir) => {
+			const server = await serveTools(tools, handlers);
+			try {
+				const config = join(dir, "mcp.json");
+				await writeFile(config, JSON.stringify({ mcpServers: { [SERVER]: {
+					type: "http",
+					url: server.url,
+					headers: { Authorization: server.authorization }
+				} } }), { mode: 384 });
+				const args = [
+					"--mcp-config",
+					config,
+					"--allowedTools",
+					tools.map((t) => `mcp__${SERVER}__${t.name}`).join(",")
+				];
+				return await this.ask(req, dir, args, budget);
+			} finally {
+				await server.close();
+			}
+		});
+	}
+	async inDirectory(fn) {
+		const dir = await mkdtemp(join(tmpdir(), "review-orchestrator-"));
+		try {
+			return await fn(dir);
+		} finally {
+			await rm(dir, {
+				recursive: true,
+				force: true
+			});
+		}
+	}
+	async ask(req, dir, toolArgs, budget) {
+		const systemFile = join(dir, "system.txt");
+		await writeFile(systemFile, req.system);
+		const args = [
+			"-p",
+			"--output-format",
+			"json",
+			"--model",
+			this.model,
+			...this.effort ? ["--effort", this.effort] : [],
+			"--system-prompt-file",
+			systemFile,
+			"--json-schema",
+			JSON.stringify(outputJsonSchema(req.schema)),
+			"--tools",
+			"",
+			"--strict-mcp-config",
+			"--setting-sources",
+			"",
+			"--disable-slash-commands",
+			"--permission-mode",
+			"dontAsk",
+			...toolArgs
+		];
+		let turnsLeft = budget ? budget.maxTurns : void 0;
+		const turns = () => turnsLeft === void 0 ? [] : ["--max-turns", String(turnsLeft + TURNS_FOR_ANSWER)];
+		const keep = budget?.onAnswer !== void 0;
+		let answer = await this.once(req, dir, [
+			...args,
+			...turns(),
+			...keep ? [] : ["--no-session-persistence"]
+		], req.user);
+		while (turnsLeft !== void 0 && answer.session_id) {
+			turnsLeft -= Math.max(answer.num_turns ?? 1, 1);
+			const followUp = turnsLeft > 0 ? budget?.onAnswer?.() : void 0;
+			if (followUp === void 0) break;
+			answer = await this.once(req, dir, [
+				...args,
+				...turns(),
+				"--resume",
+				answer.session_id
+			], followUp);
+		}
+		const parsed = safeParse(req.schema, answer.structured_output);
+		if (!parsed.success) throw new LlmError(`model output failed schema validation: ${summarize(parsed.issues)}`, "invalid_output");
+		return parsed.output;
+	}
+	async once(req, dir, args, stdin) {
+		let done;
+		try {
+			done = await this.run(args, {
+				cwd: dir,
+				env: this.env,
+				stdin
+			});
+		} catch (e) {
+			throw new LlmError(`could not start Claude Code: ${e.message}`, "config");
+		}
+		const result = parseResult(done);
+		const u = result.usage;
+		if (u && req.onUsage) req.onUsage({
+			inputTokens: u.input_tokens ?? 0,
+			outputTokens: u.output_tokens ?? 0,
+			cacheReadTokens: u.cache_read_input_tokens ?? 0,
+			cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
+			calls: Math.max(result.num_turns ?? 1, 1)
+		});
+		if (result.subtype === "error_max_turns") throw new LlmError("the model did not finish within its turns of tool use", "invalid_output");
+		if (result.is_error) {
+			const said = (result.result || result.subtype || "no reason given").slice(0, 300);
+			throw new LlmError(`Claude Code failed: ${said}`, "unavailable");
+		}
+		return result;
+	}
+};
+
 // src/llm/openai-compatible.ts
 const responseSchema$1 = object({
 	choices: pipe(array(object({
@@ -79369,6 +79735,7 @@ function createLlmClient(config, env = process.env) {
 		case "anthropic": return new AnthropicClient(config, env);
 		case "openai-compatible": return new OpenAiCompatibleClient(config, env);
 		case "bedrock": return new BedrockClient(config, env);
+		case "claude-code": return new ClaudeCodeClient(config, env);
 	}
 }
 
@@ -83638,7 +84005,8 @@ function buildAdapters(policy, env, llmFactory = (c) => createLlmClient(c, env),
 		case "human": break;
 		case "anthropic":
 		case "openai-compatible":
-		case "bedrock": try {
+		case "bedrock":
+		case "claude-code": try {
 			out.set(name, new SelfReviewer(name, llmFactory(cfg), cfg.max_patch_chars, policy.model_input.exclude, {
 				instructions: [cfg.prompt?.instructions, instructionFiles[name]].filter((t) => Boolean(t)),
 				fullFiles: cfg.context?.full_files ?? false,
@@ -90500,6 +90868,23 @@ const bedrockConfig = strictObject({
 	max_patch_chars: optional(positiveInt, 2e5)
 });
 /**
+* Claude through the Claude Code program (`claude -p`) on the machine that runs the review,
+* signed in with its user's own Claude plan. For a review run on one's own machine; a
+* GitHub-hosted runner has no such login.
+*/
+const claudeCodeConfig = strictObject({
+	adapter: literal("claude-code"),
+	model: nonEmpty$1,
+	effort: optional(picklist([
+		"low",
+		"medium",
+		"high",
+		"xhigh",
+		"max"
+	])),
+	max_patch_chars: optional(positiveInt, 2e5)
+});
+/**
 * Repository-specific guidance for triage. It shapes the model's judgment only: the
 * safety rules (raising always wins, lowering needs evidence or a stage) do not change.
 */
@@ -90613,6 +90998,10 @@ const triageConfig = variant("adapter", [
 	strictObject({
 		...bedrockConfig.entries,
 		...triageExtras
+	}),
+	strictObject({
+		...claudeCodeConfig.entries,
+		...triageExtras
 	})
 ]);
 const reviewerSchema = variant("adapter", [
@@ -90626,6 +91015,10 @@ const reviewerSchema = variant("adapter", [
 	}),
 	strictObject({
 		...bedrockConfig.entries,
+		...reviewerExtras
+	}),
+	strictObject({
+		...claudeCodeConfig.entries,
 		...reviewerExtras
 	}),
 	strictObject({
@@ -92198,7 +92591,8 @@ var NoPolicyError = class extends Error {
 const LLM_ADAPTERS = /* @__PURE__ */ new Set([
 	"anthropic",
 	"openai-compatible",
-	"bedrock"
+	"bedrock",
+	"claude-code"
 ]);
 /**
 * A decision recorded before LLM reviews returned a verdict (ADR 0016) has completed LLM

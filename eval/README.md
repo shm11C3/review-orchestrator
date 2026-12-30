@@ -12,7 +12,7 @@ reports, and what else it reports. It never writes to GitHub.
   itself reported there and the author fixed (cause `found-by-claude`). On the other 7, no reviewer
   reported anything.
 - `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `intent`,
-  `changed-files`, `two-stage` and `both`.
+  `changed-files`, `two-stage`, `both`, and `claude-code` (`baseline` through Claude Code).
 
 ```bash
 export ANTHROPIC_API_KEY=...
@@ -30,6 +30,19 @@ GitHub API limit that `GITHUB_TOKEN` shares with the reviews of the same reposit
 Actions the Claude OIDC variables work too, as they do for the Action (docs/anthropic-oidc.md).
 There, write the result with `--report`: standard output also carries the command that masks the
 OIDC token, so it must not be saved.
+
+### With a Claude plan instead of an API key
+
+`claude-code` runs the Claude Code program of this machine with its own sign-in, so the reviews
+count toward that Claude plan's usage limits. Sign in once with `claude`, then:
+
+```bash
+npm run cli -- eval-review --cases eval/hardware-visualizer-later-pushes.jsonl --clone /tmp/hwv \
+  --policy eval/policy.yaml --reviewer claude-code --limit 3 --concurrency 1 --out eval-results.jsonl
+```
+
+The judge runs through Claude Code too. API keys in the environment are not used. Set
+`CLAUDE_CODE_COMMAND` to the program's path when `claude` is not found.
 
 ## Reading the result
 

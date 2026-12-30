@@ -255,11 +255,18 @@ If files are still unread, the gate waits for a maintainer and names them.
 `context: { inline_patch_chars: 100000 }` puts less of the diff (and of `full_files`) in the
 message and leaves the rest of the diff to that tool; the default is `max_patch_chars`. See [ADR 0025](docs/adr/0025-read-the-diff-with-tools.md).
 
+On a machine of your own, `adapter: claude-code` runs the reviewer or the triage through the
+Claude Code program signed in there, so it counts toward that Claude plan's usage limits instead
+of API billing. It gets no built-in tools, settings or credentials, only the review's own
+read-only tools. When the plan's limit is used up the step is unavailable; it never falls back to
+an API key. GitHub-hosted runners have no such sign-in. See
+[ADR 0030](docs/adr/0030-claude-code-as-a-model-client.md).
+
 The `self` reviewer posts only findings it has verified (precision over recall). Each finding
 quotes the exact lines it is about, and a deterministic filter drops findings whose quote is not
 in the diff (or in a file the reviewer read), that ask the author to "confirm" or "verify"
 something, or that are info-level; the dropped counts go in the step note. The verdict is the
-model's and is not recomputed from what survives. Claude reviewers (`anthropic`, `bedrock`) can
+model's and is not recomputed from what survives. Claude reviewers (`anthropic`, `bedrock`, `claude-code`) can
 also read the repository read-only at the PR head (`list_files`, `read_file`, `search`) before
 claiming something is missing outside the diff, within 20 tool calls and 200 KB per review
 (`tools: { repository: false }` turns it off, `tools: { max_calls: N }` changes the budget; an

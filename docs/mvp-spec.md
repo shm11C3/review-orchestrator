@@ -172,7 +172,7 @@ triage:
 
 #### `self` レビュアーの指針と文脈
 
-LLMのレビュアー（`anthropic` / `openai-compatible` / `bedrock`）には、`triage.prompt` と同じ形の `prompt`（`instructions`、`instructions_path`。`levels` はなし）と、`context.full_files`（既定 `false`）を指定できる。
+LLMのレビュアー（`anthropic` / `openai-compatible` / `bedrock` / `claude-code`）には、`triage.prompt` と同じ形の `prompt`（`instructions`、`instructions_path`。`levels` はなし）と、`context.full_files`（既定 `false`）を指定できる。
 
 ```yaml
 reviewers:
@@ -190,7 +190,8 @@ reviewers:
 - `context.inline_patch_chars`（ADR 0025、既定は `max_patch_chars` と同じ）: メッセージに入れる差分の上限。残りは `read_diff` で読ませる。ツールを使えないレビュアーには効かない。
 - `context.intent`（ADR 0027、既定 `false`）: コミットの説明と、説明がキーワードでリンクした同じリポジトリのIssue（3件まで）を渡し、変更後に成り立つべきことをコードと照らし合わせさせる。結果の件数を `note` に残す。
 - `context.rereview`（ADR 0028、`full`（既定）か `changed_files`）: `changed_files` では、2回目以降のレビューに、前に最後まで読んでから変わったファイルの差分だけを渡す。読んだファイルはレビュー本文の2行目の隠しコメントに記録し、自分のログインの投稿からだけ読む。
-- `tools`（ADR 0017）: `repository`（既定 `true`）と `max_calls`（既定 20）。`anthropic` / `bedrock` のレビュアーは、レビュー中にリポジトリを読み取り専用で調べられる。`openai-compatible` にはツールのループがないので、`tools` は無視される。詳細は下の「検証済みの指摘とリポジトリツール」。
+- `adapter: claude-code`（ADR 0030）: 自分のPCなどでログイン済みのClaude Codeを `claude -p` で呼ぶ。Claudeのプランの利用枠を使い、APIキーは使わない。GitHubのホストするランナーでは使えない。トリアージにも指定できる。
+- `tools`（ADR 0017）: `repository`（既定 `true`）と `max_calls`（既定 20）。`anthropic` / `bedrock` / `claude-code` のレビュアーは、レビュー中にリポジトリを読み取り専用で調べられる。`openai-compatible` にはツールのループがないので、`tools` は無視される。詳細は下の「検証済みの指摘とリポジトリツール」。
 
 - `passes`（ADR 0020）: `single`（既定）か `two_stage`。`two_stage` は、疑わしい点を広く挙げる呼び出しと、それを確かめる完全なレビューの2回に分ける。投稿するのは2回目の指摘だけ。1回目が失敗したら1回のレビューとして続け、`note` に残す。
 - `context.guidelines`（ADR 0020、既定は無効）: 変更したファイルに関係する `AGENTS.md`（`agents_md`、既定 `true`）と、`files`（`path` と、対象の `paths`）を、ベースコミットから読んで `<repository-rules>` で区切って渡す。合計60,000文字まで。`model_input.exclude` に一致するものとシンボリックリンクは読まない。ポリシーのハッシュには含めない。

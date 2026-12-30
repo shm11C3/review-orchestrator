@@ -139,7 +139,24 @@ const bedrockConfig = v.strictObject({
   max_patch_chars: v.optional(positiveInt, 200_000),
 });
 
-const llmConfig = v.variant("adapter", [openAiCompatibleConfig, anthropicConfig, bedrockConfig]);
+/**
+ * Claude through the Claude Code program (`claude -p`) on the machine that runs the review,
+ * signed in with its user's own Claude plan. For a review run on one's own machine; a
+ * GitHub-hosted runner has no such login.
+ */
+const claudeCodeConfig = v.strictObject({
+  adapter: v.literal("claude-code"),
+  model: nonEmpty,
+  effort: v.optional(v.picklist(["low", "medium", "high", "xhigh", "max"])),
+  max_patch_chars: v.optional(positiveInt, 200_000),
+});
+
+const llmConfig = v.variant("adapter", [
+  openAiCompatibleConfig,
+  anthropicConfig,
+  bedrockConfig,
+  claudeCodeConfig,
+]);
 export type LlmConfig = v.InferOutput<typeof llmConfig>;
 
 /**
@@ -272,6 +289,7 @@ const triageConfig = v.variant("adapter", [
   v.strictObject({ ...openAiCompatibleConfig.entries, ...triageExtras }),
   v.strictObject({ ...anthropicConfig.entries, ...triageExtras }),
   v.strictObject({ ...bedrockConfig.entries, ...triageExtras }),
+  v.strictObject({ ...claudeCodeConfig.entries, ...triageExtras }),
 ]);
 export type TriageConfig = v.InferOutput<typeof triageConfig>;
 
@@ -279,6 +297,7 @@ const reviewerSchema = v.variant("adapter", [
   v.strictObject({ ...openAiCompatibleConfig.entries, ...reviewerExtras }),
   v.strictObject({ ...anthropicConfig.entries, ...reviewerExtras }),
   v.strictObject({ ...bedrockConfig.entries, ...reviewerExtras }),
+  v.strictObject({ ...claudeCodeConfig.entries, ...reviewerExtras }),
   v.strictObject({
     adapter: v.literal("coderabbit"),
     trigger: v.optional(v.picklist(["comment", "label"]), "comment"),

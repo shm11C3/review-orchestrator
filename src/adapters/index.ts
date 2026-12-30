@@ -30,6 +30,7 @@ export function buildAdapters(
       case "anthropic":
       case "openai-compatible":
       case "bedrock":
+      case "claude-code":
         try {
           out.set(
             name,

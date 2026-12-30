@@ -78419,6 +78419,17 @@ const TRIAGE_MAINTAINER_REASON = "maintainer required by triage";
 const TRIAGE_MAINTAINER_NOTE = "Maintainer required by triage.";
 /** `triage.error` of a run that left triage out on purpose (`--no-llm`). */
 const TRIAGE_SKIPPED_ERROR = "triage skipped (--no-llm)";
+/** `triage.error` when `model_use` keeps the models from the pull request. */
+const MODELS_WITHHELD_ERROR = "triage not run (model_use)";
+const WITHHELD_BECAUSE = {
+	author: "its author is not listed in model_use",
+	commits: "it has commits by someone not listed in model_use",
+	unknown: "the authors of its commits could not be checked for model_use"
+};
+/** Why no model judged or reviewed the pull request. Holds no author text. */
+function withheldReason(w) {
+	return `no model judged or reviewed this pull request: ${WITHHELD_BECAUSE[w.reason]}`;
+}
 /** Gate reason when triage failed at a level without a reviewer. */
 const LEVEL_NOT_JUDGED_REASON = "triage failed, so nobody checked whether this change needs a review";
 /**
@@ -78427,7 +78438,7 @@ const LEVEL_NOT_JUDGED_REASON = "triage failed, so nobody checked whether this c
 * (ADR 0029). At a level with reviewers the change is still reviewed.
 */
 function levelNotJudged(policy, strategy, triage) {
-	return policy.triage !== void 0 && strategy.type === "skip" && !triage.ok && triage.error !== "triage skipped (--no-llm)";
+	return policy.triage !== void 0 && strategy.type === "skip" && !triage.ok && triage.error !== "triage skipped (--no-llm)" && triage.error !== "triage not run (model_use)";
 }
 /**
 * Whether triage asked for a maintainer and the policy lets it. A failed triage never does
@@ -78439,11 +78450,11 @@ function triageAsksForMaintainer(policy, triage) {
 /**
 * The one place that decides whether a maintainer must approve: a rule's `require_human`,
 * the strategy's `require_human`, triage with `triage.require_human` on, a failed triage at a
-* level without a reviewer, or the size of the change (`require_human_above`). Each source
-* can only add the requirement.
+* level without a reviewer, the size of the change (`require_human_above`), or an author the
+* models are not used for (`model_use`). Each source can only add the requirement.
 */
-function maintainerRequirement(policy, rule, strategy, triage, size) {
-	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human || levelNotJudged(policy, strategy, triage) || size?.above !== void 0;
+function maintainerRequirement(policy, rule, strategy, triage, size, withheld) {
+	const fromConfig = rule.requireHuman || "require_human" in strategy && strategy.require_human || levelNotJudged(policy, strategy, triage) || size?.above !== void 0 || withheld !== void 0;
 	const fromTriage = triageAsksForMaintainer(policy, triage);
 	return {
 		required: fromConfig || fromTriage,
@@ -78460,7 +78471,8 @@ function maintainerSources(policy, d) {
 		...byStrategy ? { strategy: d.strategyLevel } : {},
 		triage: triageAsksForMaintainer(policy, d.triage),
 		...strategy && levelNotJudged(policy, strategy, d.triage) ? { levelNotJudged: true } : {},
-		...d.size?.above ? { size: d.size.above } : {}
+		...d.size?.above ? { size: d.size.above } : {},
+		...d.modelsWithheld ? { withheld: d.modelsWithheld } : {}
 	};
 }
 
@@ -79652,6 +79664,7 @@ function whyNeeded(d, policy) {
 	if (src.strategy) parts.push(`the ${src.strategy} strategy requires a maintainer`);
 	if (src.triage) parts.push("triage asked for a maintainer");
 	if (src.levelNotJudged) parts.push(`triage failed, so nobody checked whether this change needs more than ${d.strategyLevel}, which has no reviewer`);
+	if (src.withheld) parts.push(withheldReason(src.withheld));
 	if (src.size) parts.push(`the change is large: ${src.size}`);
 	const strategy = strategyFor(policy, d.strategyLevel);
 	const missing = missingReview(strategy, d.steps, d.strategyLevel);
@@ -79680,7 +79693,7 @@ function codeRabbitHint(d, policy) {
 		...s,
 		changesRequested: false
 	} : s);
-	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.levelNotJudged === true || src.size !== void 0 || blockingFinding(strategy, others) !== void 0 || missingReview(strategy, d.steps, d.strategyLevel) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps, d.strategyLevel).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
+	return src.rules.length > 0 || src.strategy !== void 0 || src.triage || src.levelNotJudged === true || src.size !== void 0 || src.withheld !== void 0 || blockingFinding(strategy, others) !== void 0 || missingReview(strategy, d.steps, d.strategyLevel) !== void 0 || unreviewedHead(strategy, d.steps) !== void 0 || partialReviews(strategy, d.steps, d.strategyLevel).length > 0 ? `${hint} The approval above is still needed for the rest.` : hint;
 }
 /**
 * The comment saying how to approve while the gate waits for a maintainer, or a short note
@@ -79832,7 +79845,7 @@ function botApprovalExclusion(decision, policy) {
 		return null;
 	}
 	const strategy = strategyFor(policy, decision.strategyLevel);
-	if ((decision.gate.humanAtMerge === true || maintainerRequirement(policy, decision.rule, strategy, decision.triage, decision.size).required && !decision.gate.humanApproved) && !policy.approval.bot_approves_require_human) return "needs a maintainer";
+	if ((decision.gate.humanAtMerge === true || maintainerRequirement(policy, decision.rule, strategy, decision.triage, decision.size, decision.modelsWithheld).required && !decision.gate.humanApproved) && !policy.approval.bot_approves_require_human) return "needs a maintainer";
 	return null;
 }
 /**
@@ -87056,6 +87069,13 @@ const reviewerSchema = variant("adapter", [
 		maintainers: pipe(array(nonEmpty$2), minLength(1))
 	})
 ]);
+/** Reviewers that call a model of the user's own account (CodeRabbit is a service of its own). */
+const MODEL_ADAPTERS = /* @__PURE__ */ new Set([
+	"anthropic",
+	"openai-compatible",
+	"bedrock",
+	"claude-code"
+]);
 const downgradeClass = strictObject({
 	name: pipe(string(), regex(/^[a-z0-9][a-z0-9-]*$/)),
 	requires: array(picklist(CHECKER_IDS)),
@@ -87177,7 +87197,7 @@ function crossFieldIssues(p) {
 		}
 	}
 	const hasHuman = Object.values(p.reviewers).some((r) => r.adapter === "human");
-	if ((p.rules.some((r) => r.require_human) || Object.values(p.strategies).some((s) => s?.require_human) || p.triage?.require_human === true || p.require_human_above !== void 0) && !hasHuman && !p.approval.human.includes("merge")) issues.push("reviewers: require_human (or require_human_above) is used but no reviewer with adapter: human is configured");
+	if ((p.rules.some((r) => r.require_human) || Object.values(p.strategies).some((s) => s?.require_human) || p.triage?.require_human === true || p.require_human_above !== void 0 || p.model_use !== void 0) && !hasHuman && !p.approval.human.includes("merge")) issues.push("reviewers: require_human (or require_human_above, model_use) is used but no reviewer with adapter: human is configured");
 	if (p.approval.bot_approves_policy_changes && p.approval.bot !== "when_gate_passes") issues.push("approval.bot_approves_policy_changes: has no effect unless approval.bot is when_gate_passes");
 	for (const r of p.rules) if (r.waive_human && !r.require_human) issues.push(`rules.${r.name}: waive_human needs require_human: true`);
 	const names = /* @__PURE__ */ new Set();
@@ -87204,6 +87224,17 @@ const requireHumanAboveSchema = pipe(strictObject({
 	/** Paths that do not count, besides `paths.lockfiles`: generated files, documents. */
 	exclude: optional(array(nonEmpty$2), () => [])
 }), check((x) => x.changed_lines !== void 0 || x.changed_files !== void 0, "require_human_above: set changed_lines or changed_files"));
+/**
+* Whose pull requests triage and the model reviewers work on (ADR 0031). Any other pull
+* request keeps the level of the path rules and always waits for a maintainer. Off by
+* default: the models are used for everyone.
+*/
+const modelUseSchema = strictObject({
+	/** Logins of pull request authors, bots with their `[bot]` suffix. */
+	authors: pipe(array(nonEmpty$2), minLength(1)),
+	/** Further logins whose commits those pull requests may contain, such as a coding agent's. */
+	commit_authors: optional(array(nonEmpty$2), () => [])
+});
 const policyObject = strictObject({
 	version: literal(1),
 	mode: optional(picklist(["shadow", "enforce"]), "shadow"),
@@ -87216,6 +87247,7 @@ const policyObject = strictObject({
 	rules: optional(array(ruleSchema), () => []),
 	strategies: record(level, strategySchema),
 	require_human_above: optional(requireHumanAboveSchema),
+	model_use: optional(modelUseSchema),
 	triage: optional(triageConfig),
 	model_input: optional(modelInputSchema, () => ({ exclude: [] })),
 	reviewers: optional(record(string(), reviewerSchema), () => ({})),
@@ -88335,9 +88367,10 @@ async function decide(opts) {
 	const now = opts.now ?? (() => /* @__PURE__ */ new Date());
 	const log = opts.log ?? (() => {});
 	let rule = evaluateRules(ctx, policy);
+	const noLlm = opts.noLlm === true || opts.modelsWithheld !== void 0;
 	let client = null;
 	let clientError = null;
-	if (policy.triage && !opts.noLlm) try {
+	if (policy.triage && !noLlm) try {
 		client = (opts.llmFactory ?? ((c) => createLlmClient(c, env)))(policy.triage);
 	} catch (e) {
 		clientError = e.message;
@@ -88355,12 +88388,12 @@ async function decide(opts) {
 		reasons: [],
 		error: clientError
 	} : runTriage(client, ctx, rule, maxPatchChars, guidance, exclude);
-	const decisionModel = opts.noLlm ? void 0 : policy.triage?.decision_model;
+	const decisionModel = noLlm ? void 0 : policy.triage?.decision_model;
 	const connectDecisionModel = opts.decisionClientFactory ?? ((c) => new GeminiDecisionClient(c, env));
 	const triage = decisionModel ? await triageWithDecisionModel(decisionModel.stage, () => askDecisionModel(() => connectDecisionModel(decisionModel), decisionModel, ctx, rule, maxPatchChars, guidance, exclude), askLlm) : await askLlm();
 	if (triage.decisionModel?.error) log(`triage decision model failed: ${triage.decisionModel.error}`);
 	if (!policy.triage?.require_human) delete triage.requiresMaintainer;
-	if (opts.noLlm && policy.triage) triage.error = TRIAGE_SKIPPED_ERROR;
+	if (noLlm && policy.triage) triage.error = opts.modelsWithheld ? MODELS_WITHHELD_ERROR : TRIAGE_SKIPPED_ERROR;
 	const checkers = runCheckers(ctx, policy);
 	let commits = null;
 	if (waiverCandidate(policy, rule)) try {
@@ -88422,6 +88455,7 @@ async function decide(opts) {
 		checkers,
 		...humanWaiver ? { humanWaiver } : {},
 		...size ? { size } : {},
+		...opts.modelsWithheld ? { modelsWithheld: opts.modelsWithheld } : {},
 		resolution,
 		strategyLevel: resolution.finalLevel,
 		levelMeaning: policy.triage?.prompt?.levels?.[resolution.finalLevel] ?? DEFAULT_LEVEL_GUIDE[resolution.finalLevel],
@@ -88438,6 +88472,29 @@ async function decide(opts) {
 		decidedAt: at,
 		updatedAt: at
 	};
+}
+
+// src/engine/model-access.ts
+/**
+* Why the models are not used for this pull request, or undefined when they are
+* (`model_use`, ADR 0031). A pull request qualifies when its author is listed and every
+* commit is by a listed author. What cannot be checked does not qualify.
+*/
+async function modelsWithheld(gh, repo, ctx, policy, log = () => {}) {
+	const use = policy.model_use;
+	if (!use) return void 0;
+	const authors = new Set(use.authors.map((l) => l.toLowerCase()));
+	if (!authors.has(ctx.author.login.toLowerCase())) return { reason: "author" };
+	const committers = /* @__PURE__ */ new Set([...authors, ...use.commit_authors.map((l) => l.toLowerCase())]);
+	try {
+		const { commits, truncated } = await gh.listCommits(repo, ctx.number);
+		if (commits.some((c) => !committers.has(c.authorLogin?.toLowerCase() ?? ""))) return { reason: "commits" };
+		if (truncated || !commits.some((c) => c.sha === ctx.headSha)) return { reason: "unknown" };
+		return;
+	} catch (e) {
+		log(`could not list commits for model_use: ${e.message}`);
+		return { reason: "unknown" };
+	}
 }
 
 // src/engine/policy-drift.ts
@@ -88505,6 +88562,7 @@ function maintainerWhy(i) {
 	if (i.sources.strategy) parts.push(`${i.sources.strategy} strategy`);
 	if (i.sources.triage) parts.push("triage");
 	if (i.sources.levelNotJudged) parts.push("review level not judged");
+	if (i.sources.withheld) parts.push("not reviewed by a model");
 	if (i.sources.size) parts.push(`large change: ${i.sources.size}`);
 	return parts;
 }
@@ -88668,6 +88726,14 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 			if (toTrigger.length === 0) break;
 			for (const i of toTrigger) {
 				const s = steps[i];
+				if (decision.modelsWithheld && MODEL_ADAPTERS.has(run.policy.reviewers[s.reviewer]?.adapter ?? "")) {
+					steps[i] = {
+						...s,
+						state: "skipped",
+						note: "models are not used for this pull request"
+					};
+					continue;
+				}
 				const adapter = adapters.get(s.reviewer);
 				if (!adapter && leaveUnstarted.has(s.reviewer)) {
 					steps[i] = {
@@ -88738,7 +88804,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 		missing ? void 0 : unreviewedHead(strategy, steps, atMerge),
 		partlyReadHead(strategy, steps, decision.strategyLevel, atMerge)
 	].filter(Boolean).join("; ") || void 0;
-	const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage, decision.size);
+	const requirement = maintainerRequirement(run.policy, decision.rule, strategy, decision.triage, decision.size, decision.modelsWithheld);
 	const humanRequired = requirement.required || blockReason !== void 0 || missing !== void 0;
 	const human = humanRequired && methods.some((m) => m !== "merge") ? await evaluateHumanApproval({
 		gh: run.gh,
@@ -88768,6 +88834,7 @@ async function progress(decision, run, adapters, leaveUnstarted = /* @__PURE__ *
 	if (run.ctx.draft) gate.reasons.unshift("draft pull request: reviewers are not started until it is ready");
 	if (requirement.byTriage && blockReason === void 0 && !human.approved) gate.reasons.push(TRIAGE_MAINTAINER_REASON);
 	if (levelNotJudged(run.policy, strategy, decision.triage) && !human.approved) gate.reasons.push(LEVEL_NOT_JUDGED_REASON);
+	if (decision.modelsWithheld && !human.approved) gate.reasons.push(withheldReason(decision.modelsWithheld));
 	if (decision.size?.above && !human.approved) gate.reasons.push(`large change: ${decision.size.above}`);
 	gate.headline = gateHeadline({
 		gate,
@@ -88842,18 +88909,12 @@ var NoPolicyError = class extends Error {
 		this.name = "NoPolicyError";
 	}
 };
-const LLM_ADAPTERS = /* @__PURE__ */ new Set([
-	"anthropic",
-	"openai-compatible",
-	"bedrock",
-	"claude-code"
-]);
 /**
 * A decision recorded before LLM reviews returned a verdict (ADR 0016) has completed LLM
 * steps without one; reusing it would let the gate pass without the verdict now required.
 */
 function hasLlmReviewWithoutVerdict(d, policy) {
-	return d.steps.some((s) => s.state === "completed" && s.verdict === void 0 && LLM_ADAPTERS.has(policy.reviewers[s.reviewer]?.adapter ?? ""));
+	return d.steps.some((s) => s.state === "completed" && s.verdict === void 0 && MODEL_ADAPTERS.has(policy.reviewers[s.reviewer]?.adapter ?? ""));
 }
 /** How often an awaited reviewer is looked at; each look costs a few API requests. */
 const AWAIT_POLL_MS = 6e4;
@@ -88902,7 +88963,7 @@ async function findCarryable(gh, repo, number, headSha, key, loaded, log) {
 		const heads = (await gh.listEarlierHeads(repo, number, 6)).filter((h) => h !== headSha).slice(0, MAX_EARLIER_HEADS);
 		for (const h of heads) {
 			const d = extractDecision((await gh.findCheckRun(repo, h, CHECK_NAME))?.summary);
-			if (d !== null && d.pr === number && d.headSha === h && d.patchKey === key && d.policyHash === loaded.hash && d.steps.some((s) => s.state === "completed") && !hasLlmReviewWithoutVerdict(d, loaded.policy) && d.humanWaiver === void 0) return d;
+			if (d !== null && d.pr === number && d.headSha === h && d.patchKey === key && d.policyHash === loaded.hash && d.steps.some((s) => s.state === "completed") && !hasLlmReviewWithoutVerdict(d, loaded.policy) && d.humanWaiver === void 0 && d.modelsWithheld === void 0) return d;
 		}
 	} catch (e) {
 		log(`could not look for an earlier review of the same change: ${e.message}`);
@@ -88995,7 +89056,8 @@ async function handlePullRequest(opts) {
 	}
 	async function decideAndPublish() {
 		const key = patchKey(ctx.files, ctx.filesTruncated);
-		const earlier = !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== void 0 ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log) : null;
+		const withheld = reuse ? void 0 : await modelsWithheld(gh, repo, ctx, loaded.policy, log);
+		const earlier = !reuse && !withheld && !opts.fresh && !opts.dryRun && previous === null && key !== void 0 ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log) : null;
 		const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
 		const decision = reuse ? previous : carried ?? await decide({
 			gh,
@@ -89004,6 +89066,7 @@ async function handlePullRequest(opts) {
 			loaded,
 			env: opts.env,
 			noLlm: opts.noLlm ?? false,
+			...withheld ? { modelsWithheld: withheld } : {},
 			...triageInstructions !== void 0 ? { triageInstructions } : {},
 			...opts.llmFactory ? { llmFactory: opts.llmFactory } : {},
 			...opts.decisionClientFactory ? { decisionClientFactory: opts.decisionClientFactory } : {},
@@ -89036,7 +89099,7 @@ async function handlePullRequest(opts) {
 			buttonsAvailable: opts.buttonsAvailable ?? false
 		};
 		const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log, reviewerInstructions);
-		const needsCredentials = opts.existingOnly ? new Set(Object.entries(loaded.policy.reviewers).filter(([name, cfg]) => LLM_ADAPTERS.has(cfg.adapter) && !adapters.has(name)).map(([name]) => name)) : void 0;
+		const needsCredentials = opts.existingOnly ? new Set(Object.entries(loaded.policy.reviewers).filter(([name, cfg]) => MODEL_ADAPTERS.has(cfg.adapter) && !adapters.has(name)).map(([name]) => name)) : void 0;
 		const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters, needsCredentials);
 		const drift = opts.policyText === void 0 ? await newerDefaultBranchPolicy({
 			gh,

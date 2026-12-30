@@ -172,6 +172,12 @@ export interface Resolution {
   downgrade: DowngradeOutcome;
 }
 
+/** Why `model_use` keeps the models from a pull request (ADR 0031). */
+export interface ModelsWithheld {
+  /** `unknown`: the commits could not be checked. */
+  reason: "author" | "commits" | "unknown";
+}
+
 /** Why a rule's `waive_human` did or did not lift the maintainer requirement. */
 export type HumanWaiverReason =
   | "applied"
@@ -349,6 +355,8 @@ export interface Decision {
   humanWaiver?: HumanWaiver;
   /** Set when the policy has `require_human_above`. */
   size?: ChangeSize;
+  /** Set when `model_use` keeps the models from this pull request. */
+  modelsWithheld?: ModelsWithheld;
   resolution: Resolution;
   strategyLevel: Level;
   /** Meaning of the final level as the policy described it (`triage.prompt.levels`, else the built-in guide); display only. */

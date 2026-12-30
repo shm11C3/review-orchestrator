@@ -1,6 +1,6 @@
 import type { Policy, StrategyConfig } from "../policy/schema.js";
 import type { Level } from "./levels.js";
-import type { ChangeSize, HumanWaiver, RuleResult, TriageResult } from "./types.js";
+import type { ChangeSize, HumanWaiver, ModelsWithheld, RuleResult, TriageResult } from "./types.js";
 
 /** Gate reason when only triage asked for a maintainer. */
 export const TRIAGE_MAINTAINER_REASON = "maintainer required by triage";
@@ -9,6 +9,17 @@ export const TRIAGE_MAINTAINER_NOTE = "Maintainer required by triage.";
 
 /** `triage.error` of a run that left triage out on purpose (`--no-llm`). */
 export const TRIAGE_SKIPPED_ERROR = "triage skipped (--no-llm)";
+/** `triage.error` when `model_use` keeps the models from the pull request. */
+export const MODELS_WITHHELD_ERROR = "triage not run (model_use)";
+const WITHHELD_BECAUSE: Record<ModelsWithheld["reason"], string> = {
+  author: "its author is not listed in model_use",
+  commits: "it has commits by someone not listed in model_use",
+  unknown: "the authors of its commits could not be checked for model_use",
+};
+/** Why no model judged or reviewed the pull request. Holds no author text. */
+export function withheldReason(w: ModelsWithheld): string {
+  return `no model judged or reviewed this pull request: ${WITHHELD_BECAUSE[w.reason]}`;
+}
 /** Gate reason when triage failed at a level without a reviewer. */
 export const LEVEL_NOT_JUDGED_REASON =
   "triage failed, so nobody checked whether this change needs a review";
@@ -27,12 +38,13 @@ export function levelNotJudged(
     policy.triage !== undefined &&
     strategy.type === "skip" &&
     !triage.ok &&
-    triage.error !== TRIAGE_SKIPPED_ERROR
+    triage.error !== TRIAGE_SKIPPED_ERROR &&
+    triage.error !== MODELS_WITHHELD_ERROR
   );
 }
 
 export interface MaintainerRequirement {
-  /** A maintainer must approve this change (rule, strategy, triage, or size). */
+  /** A maintainer must approve this change (rule, strategy, triage, size or author). */
   required: boolean;
   /** Only triage's own answer asked for it, nothing else requires one. */
   byTriage: boolean;
@@ -52,8 +64,8 @@ export function triageAsksForMaintainer(
 /**
  * The one place that decides whether a maintainer must approve: a rule's `require_human`,
  * the strategy's `require_human`, triage with `triage.require_human` on, a failed triage at a
- * level without a reviewer, or the size of the change (`require_human_above`). Each source
- * can only add the requirement.
+ * level without a reviewer, the size of the change (`require_human_above`), or an author the
+ * models are not used for (`model_use`). Each source can only add the requirement.
  */
 export function maintainerRequirement(
   policy: Pick<Policy, "triage">,
@@ -61,12 +73,14 @@ export function maintainerRequirement(
   strategy: StrategyConfig,
   triage: Pick<TriageResult, "ok" | "requiresMaintainer" | "error">,
   size?: ChangeSize,
+  withheld?: ModelsWithheld,
 ): MaintainerRequirement {
   const fromConfig =
     rule.requireHuman ||
     ("require_human" in strategy && strategy.require_human) ||
     levelNotJudged(policy, strategy, triage) ||
-    size?.above !== undefined;
+    size?.above !== undefined ||
+    withheld !== undefined;
   const fromTriage = triageAsksForMaintainer(policy, triage);
   return { required: fromConfig || fromTriage, byTriage: fromTriage && !fromConfig };
 }
@@ -83,6 +97,8 @@ export interface MaintainerSources {
   levelNotJudged?: true;
   /** What of the change is above `require_human_above`. */
   size?: string;
+  /** Why the models were not used (`model_use`). */
+  withheld?: ModelsWithheld;
 }
 
 export function maintainerSources(
@@ -93,6 +109,7 @@ export function maintainerSources(
     triage: TriageResult;
     humanWaiver?: HumanWaiver;
     size?: ChangeSize;
+    modelsWithheld?: ModelsWithheld;
   },
 ): MaintainerSources {
   const waived = new Set(d.humanWaiver?.applied ? d.humanWaiver.rules : []);
@@ -106,5 +123,6 @@ export function maintainerSources(
     triage: triageAsksForMaintainer(policy, d.triage),
     ...(strategy && levelNotJudged(policy, strategy, d.triage) ? { levelNotJudged: true } : {}),
     ...(d.size?.above ? { size: d.size.above } : {}),
+    ...(d.modelsWithheld ? { withheld: d.modelsWithheld } : {}),
   };
 }

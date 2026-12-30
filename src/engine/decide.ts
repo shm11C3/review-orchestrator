@@ -1,11 +1,11 @@
 import { runCheckers } from "../checkers/index.js";
 import { changeSize } from "../core/change-size.js";
-import { TRIAGE_SKIPPED_ERROR } from "../core/maintainer.js";
+import { MODELS_WITHHELD_ERROR, TRIAGE_SKIPPED_ERROR } from "../core/maintainer.js";
 import { patchKey } from "../core/patch-key.js";
 import { auditLevel, resolveLevel } from "../core/resolve.js";
 import { evaluateRules } from "../core/rules.js";
 import { planSteps, sampleFor } from "../core/strategy.js";
-import type { Decision, PullRequestContext, TriageResult } from "../core/types.js";
+import type { Decision, ModelsWithheld, PullRequestContext, TriageResult } from "../core/types.js";
 import { evaluateHumanWaiver, waiverCandidate } from "../core/waiver.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
@@ -26,6 +26,8 @@ export interface DecideOptions {
   triageInstructions?: string;
   /** Skip the triage LLM call (replay without spending tokens). */
   noLlm?: boolean;
+  /** `model_use` keeps the models from this pull request: triage is not asked. */
+  modelsWithheld?: ModelsWithheld;
   llmFactory?: (c: LlmConfig) => LlmClient;
   decisionClientFactory?: DecisionClientFactory;
   now?: () => Date;
@@ -70,9 +72,10 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
 
   let rule = evaluateRules(ctx, policy);
 
+  const noLlm = opts.noLlm === true || opts.modelsWithheld !== undefined;
   let client: LlmClient | null = null;
   let clientError: string | null = null;
-  if (policy.triage && !opts.noLlm) {
+  if (policy.triage && !noLlm) {
     try {
       client = (opts.llmFactory ?? ((c) => createLlmClient(c, env)))(policy.triage);
     } catch (e) {
@@ -92,7 +95,7 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
     clientError
       ? { ok: false, proposedLevel: rule.level, reasons: [], error: clientError }
       : runTriage(client, ctx, rule, maxPatchChars, guidance, exclude);
-  const decisionModel = opts.noLlm ? undefined : policy.triage?.decision_model;
+  const decisionModel = noLlm ? undefined : policy.triage?.decision_model;
   const connectDecisionModel =
     opts.decisionClientFactory ?? ((c: DecisionModelConfig) => new GeminiDecisionClient(c, env));
   const triage = decisionModel
@@ -116,7 +119,9 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
   }
   // The flag is the policy's to grant: without `triage.require_human` a stray answer is dropped.
   if (!policy.triage?.require_human) delete triage.requiresMaintainer;
-  if (opts.noLlm && policy.triage) triage.error = TRIAGE_SKIPPED_ERROR;
+  if (noLlm && policy.triage) {
+    triage.error = opts.modelsWithheld ? MODELS_WITHHELD_ERROR : TRIAGE_SKIPPED_ERROR;
+  }
 
   const checkers = runCheckers(ctx, policy);
   let commits = null;
@@ -166,6 +171,7 @@ export async function decide(opts: DecideOptions): Promise<Decision> {
     checkers,
     ...(humanWaiver ? { humanWaiver } : {}),
     ...(size ? { size } : {}),
+    ...(opts.modelsWithheld ? { modelsWithheld: opts.modelsWithheld } : {}),
     resolution,
     strategyLevel: resolution.finalLevel,
     levelMeaning:

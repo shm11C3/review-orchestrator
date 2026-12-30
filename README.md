@@ -349,6 +349,22 @@ require_human_above:
 `paths.lockfiles` never count. The level and the reviewers stay as they are. An approval covers one
 commit, so a new push needs a new one.
 
+### Using the models only for your own pull requests
+
+A reviewer that runs on your personal Claude plan (`claude-code`) should not work on other
+people's contributions. `model_use` limits triage and the model reviewers to listed authors
+([ADR 0031](docs/adr/0031-models-only-for-listed-authors.md)); without it they run for everyone:
+
+```yaml
+model_use:
+  authors: [your-login] # who opened the pull request; bots with their [bot] suffix
+  commit_authors: [claude] # whose commits those pull requests may also contain
+```
+
+Any other pull request, and one of yours with a commit by someone else, keeps the level of the
+path rules and waits for a maintainer whatever that level is. CodeRabbit is still asked, but its
+review alone does not pass the gate. Dependabot and other bots count as others unless listed.
+
 ### Holding the gate on serious findings
 
 By default `review-gate` passes once the required reviews are done, whatever they found. Add `block_on` to a `review` or `cascade` strategy to change that: the gate passes when the required reviews are done and none of them reported a finding at or above `min_severity` (default `high`), and a maintainer's approval clears a blocking finding. Without approval the gate is `action_required` (neutral in shadow mode), so `approval.bot: when_gate_passes` does not approve the PR either. A new commit gets a fresh LLM review, which can clear the block too. CodeRabbit is not asked again once it has reviewed: its change request carries to later commits until it posts a newer review or a maintainer comments `@coderabbitai approve`. Reviewers that report a severity (the `self` LLM reviewers) block on `min_severity`. CodeRabbit's result is not parsed for severity, but a CodeRabbit review in the `CHANGES_REQUESTED` state blocks too (`block_on: { change_requests: false }` turns that off); its other findings never block. `block_on` is independent of `escalate_on`.

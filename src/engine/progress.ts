@@ -7,6 +7,7 @@ import {
   maintainerRequirement,
   maintainerSources,
   TRIAGE_MAINTAINER_REASON,
+  withheldReason,
 } from "../core/maintainer.js";
 import { requestReason } from "../core/request-reason.js";
 import {
@@ -20,7 +21,7 @@ import {
   unreviewedHead,
 } from "../core/strategy.js";
 import type { Decision, ReviewStep } from "../core/types.js";
-import type { StrategyConfig } from "../policy/schema.js";
+import { MODEL_ADAPTERS, type StrategyConfig } from "../policy/schema.js";
 
 const MAX_ROUNDS = 10;
 
@@ -107,6 +108,14 @@ export async function progress(
 
       for (const i of toTrigger) {
         const s = steps[i] as ReviewStep;
+        if (
+          decision.modelsWithheld &&
+          MODEL_ADAPTERS.has(run.policy.reviewers[s.reviewer]?.adapter ?? "")
+        ) {
+          // Not unavailable: nothing stands in for it but the maintainer the gate waits for.
+          steps[i] = { ...s, state: "skipped", note: "models are not used for this pull request" };
+          continue;
+        }
         const adapter = adapters.get(s.reviewer);
         if (!adapter && leaveUnstarted.has(s.reviewer)) {
           // Not unavailable: no fallback starts and no quota is spent on its behalf. The
@@ -194,6 +203,7 @@ export async function progress(
     strategy,
     decision.triage,
     decision.size,
+    decision.modelsWithheld,
   );
   const humanRequired = requirement.required || blockReason !== undefined || missing !== undefined;
   // `merge` alone has nothing to look up; combined with other methods an explicit approval
@@ -234,6 +244,9 @@ export async function progress(
   }
   if (levelNotJudged(run.policy, strategy, decision.triage) && !human.approved) {
     gate.reasons.push(LEVEL_NOT_JUDGED_REASON);
+  }
+  if (decision.modelsWithheld && !human.approved) {
+    gate.reasons.push(withheldReason(decision.modelsWithheld));
   }
   if (decision.size?.above && !human.approved) {
     gate.reasons.push(`large change: ${decision.size.above}`);

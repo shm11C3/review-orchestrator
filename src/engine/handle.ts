@@ -17,9 +17,10 @@ import {
   PolicyError,
   policyHash,
 } from "../policy/load.js";
-import type { LlmConfig } from "../policy/schema.js";
+import { type LlmConfig, MODEL_ADAPTERS } from "../policy/schema.js";
 import { BUILTIN_POLICY } from "../setup/starter.js";
 import { decide } from "./decide.js";
+import { modelsWithheld } from "./model-access.js";
 import { newerDefaultBranchPolicy } from "./policy-drift.js";
 import { progress } from "./progress.js";
 import { CHECK_NAME, FAILED_STATUS, REVIEWING_STATUS, writeGate } from "./gate-write.js";
@@ -88,8 +89,6 @@ export class NoPolicyError extends Error {
   }
 }
 
-const LLM_ADAPTERS = new Set(["anthropic", "openai-compatible", "bedrock", "claude-code"]);
-
 /**
  * A decision recorded before LLM reviews returned a verdict (ADR 0016) has completed LLM
  * steps without one; reusing it would let the gate pass without the verdict now required.
@@ -99,7 +98,7 @@ export function hasLlmReviewWithoutVerdict(d: Decision, policy: LoadedPolicy["po
     (s) =>
       s.state === "completed" &&
       s.verdict === undefined &&
-      LLM_ADAPTERS.has(policy.reviewers[s.reviewer]?.adapter ?? ""),
+      MODEL_ADAPTERS.has(policy.reviewers[s.reviewer]?.adapter ?? ""),
   );
 }
 
@@ -174,7 +173,8 @@ async function findCarryable(
         !hasLlmReviewWithoutVerdict(d, loaded.policy) &&
         // A waiver depends on this head's commits (author and signature), which carrying
         // over would not check again.
-        d.humanWaiver === undefined
+        d.humanWaiver === undefined &&
+        d.modelsWithheld === undefined
       ) {
         return d;
       }
@@ -358,8 +358,10 @@ export async function handlePullRequest(
 
   async function decideAndPublish(): Promise<HandleResult> {
     const key = patchKey(ctx.files, ctx.filesTruncated);
+    // Depends on this head's commits, so it is never carried over from an earlier one.
+    const withheld = reuse ? undefined : await modelsWithheld(gh, repo, ctx, loaded.policy, log);
     const earlier =
-      !reuse && !opts.fresh && !opts.dryRun && previous === null && key !== undefined
+      !reuse && !withheld && !opts.fresh && !opts.dryRun && previous === null && key !== undefined
         ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log)
         : null;
     const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
@@ -374,6 +376,7 @@ export async function handlePullRequest(
           loaded,
           env: opts.env,
           noLlm: opts.noLlm ?? false,
+          ...(withheld ? { modelsWithheld: withheld } : {}),
           ...(triageInstructions !== undefined ? { triageInstructions } : {}),
           ...(opts.llmFactory ? { llmFactory: opts.llmFactory } : {}),
           ...(opts.decisionClientFactory
@@ -432,7 +435,7 @@ export async function handlePullRequest(
     const needsCredentials = opts.existingOnly
       ? new Set(
           Object.entries(loaded.policy.reviewers)
-            .filter(([name, cfg]) => LLM_ADAPTERS.has(cfg.adapter) && !adapters.has(name))
+            .filter(([name, cfg]) => MODEL_ADAPTERS.has(cfg.adapter) && !adapters.has(name))
             .map(([name]) => name),
         )
       : undefined;

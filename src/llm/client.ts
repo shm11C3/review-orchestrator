@@ -1,6 +1,7 @@
 import { toJsonSchema } from "@valibot/to-json-schema";
 import type * as v from "valibot";
 import type { TokenUsage } from "../core/types.js";
+import type { WorkRef } from "./own-work.js";
 import type { LlmConfig } from "../policy/schema.js";
 
 export interface JsonRequest<T> {
@@ -53,6 +54,11 @@ export interface ToolLoopBudget {
 export interface LlmClient {
   readonly id: string;
   readonly model: string;
+  /**
+   * Throws when this client must not work on that pull request. Called before anything of the
+   * pull request is sent; a client without it may work on any.
+   */
+  assertMayWorkOn?(work: WorkRef): void;
   generateJson<T>(req: JsonRequest<T>): Promise<T>;
   /**
    * Like generateJson, but the model may call `tools` first (a tool loop). Optional: a

@@ -41,7 +41,9 @@ npm run cli -- eval-review --cases eval/hardware-visualizer-later-pushes.jsonl -
   --policy eval/policy.yaml --reviewer claude-code --limit 3 --concurrency 1 --out eval-results.jsonl
 ```
 
-The judge runs through Claude Code too. API keys in the environment are not used. Set
+Claude Code reviews only your own pull requests, so this also needs a GitHub token of yours
+(`GITHUB_TOKEN`, or `gh auth login`). A case that is not yours, or whose commit is no longer in its
+pull request, is recorded as an error. The judge runs through Claude Code too. API keys in the environment are not used. Set
 `CLAUDE_CODE_COMMAND` to the program's path when `claude` is not found.
 
 ## Reading the result

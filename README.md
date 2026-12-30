@@ -258,7 +258,8 @@ message and leaves the rest of the diff to that tool; the default is `max_patch_
 On a machine of your own, `adapter: claude-code` runs the reviewer or the triage through the
 Claude Code program signed in there, so it counts toward that Claude plan's usage limits instead
 of API billing. It gets no built-in tools, settings or credentials, only the review's own
-read-only tools. When the plan's limit is used up the step is unavailable; it never falls back to
+read-only tools. It works only on pull requests of the person whose GitHub token the machine has
+([ADR 0033](docs/adr/0033-claude-code-requires-proof-of-own-work.md)). When the plan's limit is used up the step is unavailable; it never falls back to
 an API key. GitHub-hosted runners have no such sign-in. See
 [ADR 0030](docs/adr/0030-claude-code-as-a-model-client.md).
 

@@ -370,6 +370,12 @@ export class FakeGitHub implements GitHubPort {
   /** When set, createReview rejects with it (e.g. a 422 for a comment outside the diff). */
   createReviewError: Error | null = null;
   dismissed: number[] = [];
+  /** Whose token it is; null: an installation token, which is nobody's. */
+  viewer: { login: string; type: string } | null = { login: "alice", type: "User" };
+  async getViewer() {
+    if (!this.viewer) throw new Error("Resource not accessible by integration");
+    return this.viewer;
+  }
   async getPermission(_r: RepoRef, login: string) {
     return this.permissions.get(login) ?? "write";
   }

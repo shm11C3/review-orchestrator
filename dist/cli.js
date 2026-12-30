@@ -76032,6 +76032,54 @@ var BedrockClient = class {
 	}
 };
 
+// src/llm/own-work.ts
+/** The pull request is not, or not only, the work of the person whose plan would be used. */
+var NotOwnWork = class extends Error {
+	constructor(why) {
+		super(`Claude Code works only on its owner's own pull requests: ${why}`);
+		this.name = "NotOwnWork";
+	}
+};
+/** Login of the commits that Claude Code itself makes for the owner. */
+const OWN_AGENT = "claude";
+const nameOf = ({ repo, number, headSha }) => `${repo.owner}/${repo.repo}#${number}@${headSha}`.toLowerCase();
+/**
+* Proof that a pull request is the owner's own work. A personal Claude plan is for its
+* owner's use, so `ClaudeCodeClient` cannot be made without one (ADR 0033).
+*
+* `verify` is the only way to get one, and it reads everything it relies on from GitHub by
+* itself: no caller, policy or job can vouch for a pull request. The owner is whoever the
+* GitHub token of this machine belongs to, which must be the person signed in to Claude Code.
+*/
+var OwnWork = class OwnWork {
+	#work;
+	constructor(work) {
+		this.#work = nameOf(work);
+	}
+	/** Throws `NotOwnWork` when it is someone else's, and GitHub's error when it cannot tell. */
+	static async verify(gh, work) {
+		const viewer = await gh.getViewer();
+		if (viewer.type !== "User") throw new NotOwnWork(`the GitHub token is that of ${viewer.login}, not of a person`);
+		const owner = viewer.login.toLowerCase();
+		const pull = await gh.getPull(work.repo, work.number);
+		if (pull.authorType !== "User" || pull.authorLogin.toLowerCase() !== owner) throw new NotOwnWork("someone else opened this one");
+		const { commits, truncated } = await gh.listCommits(work.repo, work.number);
+		const own = (login) => login !== null && [owner, OWN_AGENT].includes(login.toLowerCase());
+		if (!commits.every((c) => own(c.authorLogin))) throw new NotOwnWork("this one has commits by someone else");
+		if (truncated || !commits.some((c) => c.sha === work.headSha)) throw new NotOwnWork("not every commit of this one could be checked");
+		return new OwnWork(work);
+	}
+	/** The proof is for one commit of one pull request. Fails for a forged proof too. */
+	static assertCovers(proof, work) {
+		OwnWork.assertProof(proof);
+		if (proof.#work !== nameOf(work)) throw new NotOwnWork("the proof is for another one");
+	}
+	/** Types do not exist at run time: this also stops a cast. */
+	static assertProof(proof) {
+		if (typeof proof !== "object" || proof === null || !(#work in proof)) throw new NotOwnWork("nothing shows whose this one is");
+	}
+};
+
 // src/llm/tool-server.ts
 /** Largest request accepted; a tool call's arguments are a few hundred bytes. */
 const MAX_BODY = 1048576;
@@ -76253,18 +76301,27 @@ function parseResult(run) {
 * user's own Claude plan. The program gets none of its own tools, settings, hooks or MCP
 * servers and an empty working directory: the text of a pull request is untrusted, and all
 * the model can do with it is call the review's read-only tools and answer.
+*
+* Precondition: the pull request is the plan owner's own work. The constructor takes the
+* proof, so there is no way to reach the plan without it (ADR 0033).
 */
 var ClaudeCodeClient = class {
+	own;
 	id = "claude-code";
 	model;
 	effort;
 	env;
 	run;
-	constructor(config, env, run = runWith(env.CLAUDE_CODE_COMMAND || "claude")) {
+	constructor(own, config, env, run = runWith(env.CLAUDE_CODE_COMMAND || "claude")) {
+		this.own = own;
+		OwnWork.assertProof(own);
 		this.model = config.model;
 		this.effort = config.effort;
 		this.env = claudeCodeEnv(env);
 		this.run = run;
+	}
+	assertMayWorkOn(work) {
+		OwnWork.assertCovers(this.own, work);
 	}
 	generateJson(req) {
 		return this.inDirectory((dir) => this.ask(req, dir, []));
@@ -76461,12 +76518,14 @@ var OpenAiCompatibleClient = class {
 };
 
 // src/llm/index.ts
-function createLlmClient(config, env = process.env) {
+function createLlmClient(config, env = process.env, own) {
 	switch (config.adapter) {
 		case "anthropic": return new AnthropicClient(config, env);
 		case "openai-compatible": return new OpenAiCompatibleClient(config, env);
 		case "bedrock": return new BedrockClient(config, env);
-		case "claude-code": return new ClaudeCodeClient(config, env);
+		case "claude-code":
+			if (!own) throw new NotOwnWork("nothing shows whose this one is");
+			return new ClaudeCodeClient(own, config, env);
 	}
 }
 
@@ -79556,6 +79615,14 @@ async function runTriage(client, ctx, rule, maxPatchChars, guidance = {}, exclud
 	const withheldInfo = withheld > 0 ? { withheldFiles: withheld } : {};
 	const inputHash = `sha256:${createHash("sha256").update(system).update(user).digest("hex")}`;
 	try {
+		client.assertMayWorkOn?.({
+			repo: {
+				owner: ctx.repo.owner,
+				repo: ctx.repo.name
+			},
+			number: ctx.number,
+			headSha: ctx.headSha
+		});
 		const out = await client.generateJson({
 			system,
 			user,
@@ -81054,6 +81121,11 @@ var SelfReviewer = class {
 	}
 	/** Runs the review and returns what it concluded. Posts nothing; throws when the model fails. */
 	async analyze(run, usage = new UsageCollector()) {
+		this.client.assertMayWorkOn?.({
+			repo: run.repo,
+			number: run.ctx.number,
+			headSha: run.ctx.headSha
+		});
 		const withheldPaths = this.withheldPaths(run);
 		const repoTools = this.repositoryTools(run);
 		const earlier = await this.earlierReviews(run);
@@ -103877,6 +103949,22 @@ async function handlePullRequest(opts) {
 		if (placeholderId !== void 0) await failPlaceholder(gh, repo, ctx.headSha, placeholderId, e, log);
 		throw e;
 	}
+	/** Claude Code on this machine takes a proof that the pull request is its owner's. */
+	async function ownedFactory() {
+		const { triage, reviewers } = loaded.policy;
+		const here = [triage, ...Object.values(reviewers)].some((c) => c?.adapter === "claude-code" && c.via !== "queue");
+		let own;
+		if (here) try {
+			own = await OwnWork.verify(gh, {
+				repo,
+				number: ctx.number,
+				headSha: ctx.headSha
+			});
+		} catch (e) {
+			log(`claude-code is not used: ${e.message}`);
+		}
+		return (c) => createLlmClient(c, opts.env, own);
+	}
 	async function decideAndPublish() {
 		const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
 		const queue = loaded.policy.queue;
@@ -103885,6 +103973,7 @@ async function handlePullRequest(opts) {
 		const withheld = reuse ? void 0 : await modelsWithheld(gh, repo, ctx, loaded.policy, log);
 		const earlier = !reuse && !withheld && !opts.fresh && !opts.dryRun && previous === null && key !== void 0 ? await findCarryable(gh, repo, ctx.number, ctx.headSha, key, loaded, log) : null;
 		const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
+		const llmFactory = opts.llmFactory ?? await ownedFactory();
 		const decision = reuse ? previous : carried ?? await decide({
 			gh,
 			repo,
@@ -103908,7 +103997,7 @@ async function handlePullRequest(opts) {
 				sleep
 			}) } : {},
 			...triageInstructions !== void 0 ? { triageInstructions } : {},
-			...opts.llmFactory ? { llmFactory: opts.llmFactory } : {},
+			llmFactory,
 			...opts.decisionClientFactory ? { decisionClientFactory: opts.decisionClientFactory } : {},
 			now,
 			log
@@ -103939,7 +104028,7 @@ async function handlePullRequest(opts) {
 			clicks: opts.clicks ?? [],
 			buttonsAvailable: opts.buttonsAvailable ?? false
 		};
-		const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, opts.llmFactory ?? void 0, log, reviewerInstructions, board);
+		const adapters = opts.adapters ?? buildAdapters(loaded.policy, opts.env, llmFactory, log, reviewerInstructions, board);
 		const needsCredentials = opts.existingOnly ? new Set(Object.entries(loaded.policy.reviewers).filter(([name, cfg]) => MODEL_ADAPTERS.has(cfg.adapter) && !adapters.has(name)).map(([name]) => name)) : void 0;
 		const { policyDrift: _stale, ...rest } = await progress(decision, run, adapters, needsCredentials);
 		const drift = opts.policyText === void 0 ? await newerDefaultBranchPolicy({
@@ -104292,12 +104381,14 @@ async function runEvaluation(o) {
 		};
 		let files;
 		const getFiles = () => files ??= o.source.compareFiles(repo, c.base, c.head);
-		return Array.from({ length: o.runs }, (_, run) => [...o.reviewers].map(([name2, reviewer]) => ({
+		let models;
+		const getModels = () => models ??= o.modelsFor(c);
+		return Array.from({ length: o.runs }, (_, run) => o.reviewers.map((reviewer) => ({
 			case: c,
 			repo,
 			run: run + 1,
-			name: name2,
-			reviewer,
+			name: reviewer,
+			getModels,
 			getFiles
 		}))).flat();
 	});
@@ -104315,9 +104406,12 @@ async function runEvaluation(o) {
 			return total ? { usage: total } : {};
 		};
 		try {
+			const models = await job.getModels();
+			const reviewer = models.reviewers.get(job.name);
+			if (!reviewer) throw new Error(`no reviewer ${job.name}`);
 			const { files, truncated } = await job.getFiles();
-			const earlier = await earlierReview(o.source, job.repo, c, job.reviewer.id);
-			const a = await job.reviewer.analyze({
+			const earlier = await earlierReview(o.source, job.repo, c, reviewer.id);
+			const a = await reviewer.analyze({
 				gh: readOnlyPort(o.source, c, earlier),
 				botLogin: BOT,
 				repo: job.repo,
@@ -104354,7 +104448,7 @@ async function runEvaluation(o) {
 				...head,
 				...a.verdict === null ? {} : { verdict: a.verdict },
 				findings: a.findings,
-				expected: await judge(o.judge, c.expected, a.findings),
+				expected: await judge(models.judge, c.expected, a.findings),
 				notes: a.verdict === null ? [a.reason, ...a.notes] : a.notes,
 				...withUsage()
 			};
@@ -107690,6 +107784,13 @@ var OctokitPort = class {
 			...status.targetUrl ? { target_url: status.targetUrl } : {}
 		});
 	}
+	async getViewer() {
+		const { data } = await this.octokit.users.getAuthenticated();
+		return {
+			login: data.login,
+			type: data.type
+		};
+	}
 	async getPermission(r, login) {
 		try {
 			const { data } = await this.octokit.repos.getCollaboratorPermissionLevel({
@@ -107788,6 +107889,7 @@ async function work(job, deps) {
 	if (loaded.hash !== job.policyHash) throw new JobRejected("the policy changed");
 	const { policy } = loaded;
 	if (await modelsWithheld(gh, job.repo, ctx, policy, deps.log)) throw new JobRejected("model_use does not cover this pull request");
+	const own = (job.kind === "triage" ? policy.triage : policy.reviewers[job.reviewer])?.adapter === "claude-code" ? await proof() : void 0;
 	let paused;
 	const watch = async (call) => {
 		try {
@@ -107798,11 +107900,12 @@ async function work(job, deps) {
 		}
 	};
 	const watched = (config) => {
-		const client = deps.llm(config);
+		const client = deps.llm(config, own);
 		const withTools = client.generateJsonWithTools?.bind(client);
 		return {
 			id: client.id,
 			model: client.model,
+			...client.assertMayWorkOn ? { assertMayWorkOn: client.assertMayWorkOn.bind(client) } : {},
 			generateJson: (req) => watch(client.generateJson(req)),
 			...withTools ? { generateJsonWithTools: (req, tools, handlers, budget) => watch(withTools(req, tools, handlers, budget)) } : {}
 		};
@@ -107811,6 +107914,17 @@ async function work(job, deps) {
 		return await (job.kind === "triage" ? triage() : review(job.reviewer, job.botLogin));
 	} catch (e) {
 		throw paused ? new ModelPaused(paused) : e;
+	}
+	async function proof() {
+		try {
+			return await OwnWork.verify(gh, {
+				repo: job.repo,
+				number: job.pr,
+				headSha: job.headSha
+			});
+		} catch (e) {
+			throw e instanceof NotOwnWork ? new JobRejected(e.message) : e;
+		}
 	}
 	async function triage() {
 		const config = policy.triage;
@@ -127132,7 +127246,7 @@ async function main(argv) {
 					gh,
 					env: process.env,
 					repos,
-					llm: (c) => createLlmClient(c, process.env),
+					llm: (c, own) => createLlmClient(c, process.env, own),
 					log: timestamped
 				}),
 				signal: stop.signal,
@@ -127153,24 +127267,43 @@ async function main(argv) {
 			}
 			const identity = await provideAnthropicIdentityToken(process.env);
 			try {
-				const adapters = buildAdapters(policy, process.env, void 0, log, instructions);
-				const reviewers = /* @__PURE__ */ new Map();
-				for (const name of values.reviewer) {
-					const adapter = adapters.get(name);
-					if (!(adapter instanceof SelfReviewer)) throw new Error(`${name} is not a usable LLM reviewer of this policy`);
-					reviewers.set(name, adapter);
-				}
+				const names = values.reviewer;
 				const judgeName = values.judge ?? values.reviewer[0] ?? "";
 				const judgeConfig = policy.reviewers[judgeName];
 				if (!judgeConfig || !("model" in judgeConfig)) throw new Error(`${judgeName} is not an LLM reviewer of this policy`);
+				const adaptersFor = (own) => {
+					const llm = (c) => createLlmClient(c, process.env, own);
+					const adapters = buildAdapters(policy, process.env, llm, log, instructions);
+					const reviewers = /* @__PURE__ */ new Map();
+					for (const name of names) {
+						const adapter = adapters.get(name);
+						if (!(adapter instanceof SelfReviewer)) throw new Error(`${name} is not a usable LLM reviewer of this policy`);
+						reviewers.set(name, adapter);
+					}
+					return {
+						reviewers,
+						judge: llm(judgeConfig)
+					};
+				};
+				const needsProof = [...names, judgeName].some((n) => policy.reviewers[n]?.adapter === "claude-code");
+				const shared = needsProof ? void 0 : adaptersFor();
+				const gh = needsProof ? new OctokitPort(token()) : void 0;
 				const cases = parseCases(readFileSync(values.cases, "utf8"));
 				if (new Set(cases.map((c) => c.repo)).size > 1) throw new Error("the cases must all be from the repository of --clone");
 				const out = values.out;
 				if (out) writeFileSync(out, "");
 				const records = await runEvaluation({
 					cases: cases.slice(0, intArg(values.limit, cases.length)),
-					reviewers,
-					judge: createLlmClient(judgeConfig, process.env),
+					reviewers: names,
+					modelsFor: async (c) => {
+						if (!gh) return shared ?? adaptersFor();
+						const pull = {
+							repo: repoArg(c.repo),
+							number: c.pr,
+							headSha: c.head
+						};
+						return adaptersFor(await OwnWork.verify(gh, pull));
+					},
 					policy,
 					source: new CloneSource(values.clone),
 					runs: intArg(values.runs, 1),

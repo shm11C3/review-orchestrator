@@ -17,7 +17,9 @@ import { runEvaluation } from "../../eval/run.js";
 import { OctokitPort } from "../../github/octokit.js";
 import type { RepoRef } from "../../github/port.js";
 import { createLlmClient } from "../../llm/index.js";
+import { OwnWork } from "../../llm/own-work.js";
 import { loadPolicy, referencedEnv } from "../../policy/load.js";
+import type { LlmConfig } from "../../policy/schema.js";
 import { AwsQueue } from "../../queue/aws.js";
 import { work } from "../../queue/work.js";
 import { runWorker } from "../../queue/worker.js";
@@ -599,7 +601,7 @@ async function main(argv: string[]): Promise<void> {
             gh,
             env: process.env,
             repos,
-            llm: (c) => createLlmClient(c, process.env),
+            llm: (c, own) => createLlmClient(c, process.env, own),
             log: timestamped,
           }),
         signal: stop.signal,
@@ -624,20 +626,32 @@ async function main(argv: string[]): Promise<void> {
       // clients look for a credential when they are built, so this comes first.
       const identity = await provideAnthropicIdentityToken(process.env);
       try {
-        const adapters = buildAdapters(policy, process.env, undefined, log, instructions);
-        const reviewers = new Map<string, SelfReviewer>();
-        for (const name of values.reviewer) {
-          const adapter = adapters.get(name);
-          if (!(adapter instanceof SelfReviewer)) {
-            throw new Error(`${name} is not a usable LLM reviewer of this policy`);
-          }
-          reviewers.set(name, adapter);
-        }
+        const names = values.reviewer;
         const judgeName = values.judge ?? values.reviewer[0] ?? "";
         const judgeConfig = policy.reviewers[judgeName];
         if (!judgeConfig || !("model" in judgeConfig)) {
           throw new Error(`${judgeName} is not an LLM reviewer of this policy`);
         }
+        const adaptersFor = (own?: OwnWork) => {
+          const llm = (c: LlmConfig) => createLlmClient(c, process.env, own);
+          const adapters = buildAdapters(policy, process.env, llm, log, instructions);
+          const reviewers = new Map<string, SelfReviewer>();
+          for (const name of names) {
+            const adapter = adapters.get(name);
+            if (!(adapter instanceof SelfReviewer)) {
+              throw new Error(`${name} is not a usable LLM reviewer of this policy`);
+            }
+            reviewers.set(name, adapter);
+          }
+          return { reviewers, judge: llm(judgeConfig) };
+        };
+        // Claude Code takes a proof per pull request; other setups are checked before the
+        // first case.
+        const needsProof = [...names, judgeName].some(
+          (n) => policy.reviewers[n]?.adapter === "claude-code",
+        );
+        const shared = needsProof ? undefined : adaptersFor();
+        const gh = needsProof ? new OctokitPort(token()) : undefined;
         const cases = parseCases(readFileSync(values.cases, "utf8"));
         if (new Set(cases.map((c) => c.repo)).size > 1) {
           throw new Error("the cases must all be from the repository of --clone");
@@ -646,8 +660,12 @@ async function main(argv: string[]): Promise<void> {
         if (out) writeFileSync(out, "");
         const records = await runEvaluation({
           cases: cases.slice(0, intArg(values.limit, cases.length)),
-          reviewers,
-          judge: createLlmClient(judgeConfig, process.env),
+          reviewers: names,
+          modelsFor: async (c) => {
+            if (!gh) return shared ?? adaptersFor();
+            const pull = { repo: repoArg(c.repo), number: c.pr, headSha: c.head };
+            return adaptersFor(await OwnWork.verify(gh, pull));
+          },
           policy,
           source: new CloneSource(values.clone),
           runs: intArg(values.runs, 1),

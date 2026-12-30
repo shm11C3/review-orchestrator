@@ -167,7 +167,8 @@ reviewers:
 
 自分のマシンでは、`adapter: claude-code` で、ログイン済みのClaude Codeにレビューやトリアージをさせられます。
 APIの課金ではなく、そのClaudeのプランの利用枠を使います。標準のツール、設定、認証情報は渡さず、レビュー用の
-読み取りツールだけを使わせます。利用枠を使い切るとステップは unavailable になり、APIキーには切り替えません
+読み取りツールだけを使わせます。動かせるのは、そのマシンのGitHubトークンの持ち主本人のPRだけです
+（[ADR 0033](docs/adr/0033-claude-code-requires-proof-of-own-work.md)）。利用枠を使い切るとステップは unavailable になり、APIキーには切り替えません
 （[ADR 0030](docs/adr/0030-claude-code-as-a-model-client.md)）。
 
 `via: queue` を付けると、処理はGitHub Actionsに残したまま、モデルの呼び出しだけをSQSのキューを通して自分のマシンに

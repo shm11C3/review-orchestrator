@@ -10,6 +10,7 @@ import { withInstructionFiles } from "../engine/pull-policy.js";
 import { collectContext } from "../github/context.js";
 import type { GitHubPort } from "../github/port.js";
 import { type LlmClient, LlmError } from "../llm/client.js";
+import { NotOwnWork, OwnWork } from "../llm/own-work.js";
 import type { LlmConfig } from "../policy/schema.js";
 import { runTriage } from "../triage/index.js";
 import type { Job, JobResult } from "./job.js";
@@ -29,7 +30,8 @@ export interface WorkDeps {
   env: Record<string, string | undefined>;
   /** Repositories this worker works for, as "owner/name". */
   repos: readonly string[];
-  llm: (config: LlmConfig) => LlmClient;
+  /** `own`: the proof that `claude-code` needs. */
+  llm: (config: LlmConfig, own?: OwnWork) => LlmClient;
   log: (m: string) => void;
 }
 
@@ -76,6 +78,9 @@ export async function work(job: Job, deps: WorkDeps): Promise<JobResult> {
     throw new JobRejected("model_use does not cover this pull request");
   }
 
+  const asked = job.kind === "triage" ? policy.triage : policy.reviewers[job.reviewer];
+  const own = asked?.adapter === "claude-code" ? await proof() : undefined;
+
   // A model that fails says so only in its error, and the callers turn that into a result.
   let paused: string | undefined;
   const watch = async <T>(call: Promise<T>): Promise<T> => {
@@ -89,11 +94,12 @@ export async function work(job: Job, deps: WorkDeps): Promise<JobResult> {
     }
   };
   const watched = (config: LlmConfig): LlmClient => {
-    const client = deps.llm(config);
+    const client = deps.llm(config, own);
     const withTools = client.generateJsonWithTools?.bind(client);
     return {
       id: client.id,
       model: client.model,
+      ...(client.assertMayWorkOn ? { assertMayWorkOn: client.assertMayWorkOn.bind(client) } : {}),
       generateJson: (req) => watch(client.generateJson(req)),
       ...(withTools
         ? {
@@ -107,6 +113,14 @@ export async function work(job: Job, deps: WorkDeps): Promise<JobResult> {
     return await (job.kind === "triage" ? triage() : review(job.reviewer, job.botLogin));
   } catch (e) {
     throw paused ? new ModelPaused(paused) : e;
+  }
+
+  async function proof(): Promise<OwnWork> {
+    try {
+      return await OwnWork.verify(gh, { repo: job.repo, number: job.pr, headSha: job.headSha });
+    } catch (e) {
+      throw e instanceof NotOwnWork ? new JobRejected(e.message) : e;
+    }
   }
 
   async function triage(): Promise<JobResult> {

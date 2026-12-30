@@ -649,6 +649,11 @@ export class OctokitPort implements GitHubPort {
     });
   }
 
+  async getViewer(): Promise<{ login: string; type: string }> {
+    const { data } = await this.octokit.users.getAuthenticated();
+    return { login: data.login, type: data.type };
+  }
+
   async getPermission(r: RepoRef, login: string): Promise<string> {
     try {
       const { data } = await this.octokit.repos.getCollaboratorPermissionLevel({

@@ -193,7 +193,7 @@ reviewers:
 - `adapter: claude-code`（ADR 0030）: 自分のPCなどでログイン済みのClaude Codeを `claude -p` で呼ぶ。Claudeのプランの利用枠を使い、APIキーは使わない。GitHubのホストするランナーでは使えない。トリアージにも指定できる。
 - `claude-code` は、PRが本人のものだという証明（`OwnWork`、ADR 0033）がないと起動できない。証明はGitHubに問い合わせて作り、ポリシーでは変えられない。ほかのアダプタには要らない。
 - `via: queue`（ADR 0032、既定はなし）: モデルの呼び出しを、`queue`（SQSとDynamoDB）を通して自分のPCのワーカーに任せる。トリアージにも指定できる。`claude-code` で使うときは `model_use` が必須。ワーカーが動いていなければ待たず、結果は定期実行（`schedule`）が拾う。待っている間は、メンテナの承認でも解除できる。
-- `tools`（ADR 0017）: `repository`（既定 `true`）と `max_calls`（既定 20）。`anthropic` / `bedrock` / `claude-code` のレビュアーは、レビュー中にリポジトリを読み取り専用で調べられる。`openai-compatible` にはツールのループがないので、`tools` は無視される。詳細は下の「検証済みの指摘とリポジトリツール」。
+- `tools`（ADR 0017）: `repository`（既定 `true`）と `max_calls`（既定 20）。`anthropic` / `bedrock` / `claude-code` のレビュアーは、レビュー中にリポジトリを読み取り専用で調べられる。`openai-compatible` のレビュアーは、`tool_calls: true` のときだけ使える（ADR 0034）。詳細は下の「検証済みの指摘とリポジトリツール」。
 
 - `passes`（ADR 0020）: `single`（既定）か `two_stage`。`two_stage` は、疑わしい点を広く挙げる呼び出しと、それを確かめる完全なレビューの2回に分ける。投稿するのは2回目の指摘だけ。1回目が失敗したら1回のレビューとして続け、`note` に残す。
 - `context.guidelines`（ADR 0020、既定は無効）: 変更したファイルに関係する `AGENTS.md`（`agents_md`、既定 `true`）と、`files`（`path` と、対象の `paths`）を、ベースコミットから読んで `<repository-rules>` で区切って渡す。合計60,000文字まで。`model_input.exclude` に一致するものとシンボリックリンクは読まない。ポリシーのハッシュには含めない。

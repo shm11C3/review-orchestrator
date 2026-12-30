@@ -262,6 +262,7 @@ describe("usage reporting", () => {
       model: "m",
       api_key_secret: "K",
       base_url: "https://x.test/v1",
+      tool_calls: false,
       max_patch_chars: 1000,
     };
     const { seen, onUsage } = sumOf();

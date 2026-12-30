@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
-import { createServer } from "node:http";
+import { createServer, request as request$1 } from "node:http";
 import * as crypto$1 from "node:crypto";
-import { createHash, createHmac, createPrivateKey, createSecretKey, getRandomValues, randomBytes, subtle as subtle$1, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, createSecretKey, getRandomValues, randomBytes, randomUUID, subtle as subtle$1, timingSafeEqual } from "node:crypto";
 import * as fs$3 from "node:fs";
 import { ReadStream, createReadStream, fstatSync, lstatSync } from "node:fs";
 import * as os from "node:os";
@@ -19,6 +19,7 @@ import * as child_process from "node:child_process";
 import { spawn } from "node:child_process";
 import * as util from "node:util";
 import * as zlib from "node:zlib";
+import { request as request$2 } from "node:https";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 
@@ -1095,10 +1096,10 @@ function toTimestamp(apiTimeInMs, expirationInSeconds) {
 	return new Date(apiTimeInMs + expirationInSeconds * 1e3).toISOString();
 }
 async function createDeviceCode(options) {
-	const request$5 = options.request || request;
+	const request$7 = options.request || request;
 	const parameters = { client_id: options.clientId };
 	if ("scopes" in options && Array.isArray(options.scopes)) parameters.scope = options.scopes.join(" ");
-	return oauthRequest(request$5, "POST /login/device/code", parameters);
+	return oauthRequest(request$7, "POST /login/device/code", parameters);
 }
 async function exchangeDeviceCode(options) {
 	const response = await oauthRequest(options.request || request, "POST /login/oauth/access_token", {
@@ -1283,15 +1284,15 @@ async function hook$4(state, request, route, parameters) {
 var VERSION$12 = "0.0.0-development";
 function createOAuthDeviceAuth(options) {
 	const requestWithDefaults = options.request || request.defaults({ headers: { "user-agent": `octokit-auth-oauth-device.js/${VERSION$12} ${getUserAgent()}` } });
-	const { request: request$3 = requestWithDefaults, ...otherOptions } = options;
+	const { request: request$5 = requestWithDefaults, ...otherOptions } = options;
 	const state = options.clientType === "github-app" ? {
 		...otherOptions,
 		clientType: "github-app",
-		request: request$3
+		request: request$5
 	} : {
 		...otherOptions,
 		clientType: "oauth-app",
-		request: request$3,
+		request: request$5,
 		scopes: options.scopes || []
 	};
 	if (!options.clientId) throw new Error("[@octokit/auth-oauth-device] \"clientId\" option must be set (https://github.com/octokit/auth-oauth-device.js#usage)");
@@ -1432,14 +1433,14 @@ async function hook$3(state, request, route, parameters = {}) {
 	endpoint.headers.authorization = "token " + token;
 	return request(endpoint);
 }
-function createOAuthUserAuth({ clientId, clientSecret, clientType = "oauth-app", request: request$2 = request.defaults({ headers: { "user-agent": `octokit-auth-oauth-app.js/${VERSION$11} ${getUserAgent()}` } }), onTokenCreated, ...strategyOptions }) {
+function createOAuthUserAuth({ clientId, clientSecret, clientType = "oauth-app", request: request$4 = request.defaults({ headers: { "user-agent": `octokit-auth-oauth-app.js/${VERSION$11} ${getUserAgent()}` } }), onTokenCreated, ...strategyOptions }) {
 	const state = Object.assign({
 		clientType,
 		clientId,
 		clientSecret,
 		onTokenCreated,
 		strategyOptions,
-		request: request$2
+		request: request$4
 	});
 	return Object.assign(auth$3.bind(null, state), { hook: hook$3.bind(null, state) });
 }
@@ -2024,9 +2025,9 @@ function createAppAuth(options) {
 	if ("installationId" in options && !options.installationId) throw new Error("[@octokit/auth-app] installationId is set to a falsy value");
 	const log = options.log || {};
 	if (typeof log.warn !== "function") log.warn = console.warn.bind(console);
-	const request$1 = options.request || request.defaults({ headers: { "user-agent": `octokit-auth-app.js/${VERSION$9} ${getUserAgent()}` } });
+	const request$3 = options.request || request.defaults({ headers: { "user-agent": `octokit-auth-app.js/${VERSION$9} ${getUserAgent()}` } });
 	const state = Object.assign({
-		request: request$1,
+		request: request$3,
 		cache: getCache()
 	}, options, options.installationId ? { installationId: Number(options.installationId) } : {}, {
 		log,
@@ -2034,7 +2035,7 @@ function createAppAuth(options) {
 			clientType: "github-app",
 			clientId: options.clientId || "",
 			clientSecret: options.clientSecret || "",
-			request: request$1
+			request: request$3
 		})
 	});
 	return Object.assign(auth$1.bind(null, state), { hook: hook$1.bind(null, state) });
@@ -39753,6 +39754,71 @@ function literal(literal_, message$1) {
 		"~run"(dataset, config$1) {
 			if (/* @__PURE__ */ _isSameValueZero(dataset.value, this.literal)) dataset.typed = true;
 			else _addIssue(this, "type", dataset, config$1);
+			return dataset;
+		}
+	});
+}
+/* @__NO_SIDE_EFFECTS__ */
+function looseObject(entries$1, message$1) {
+	return _standardSchema({
+		kind: "schema",
+		type: "loose_object",
+		reference: looseObject,
+		expects: "Object",
+		async: false,
+		entries: entries$1,
+		message: message$1,
+		"~run"(dataset, config$1) {
+			const input = dataset.value;
+			if (input && typeof input === "object") {
+				dataset.typed = true;
+				dataset.value = {};
+				for (const key in this.entries) {
+					const valueSchema = this.entries[key];
+					if (key in input || (valueSchema.type === "exact_optional" || valueSchema.type === "optional" || valueSchema.type === "nullish") && valueSchema.default !== void 0) {
+						const value$1 = key in input ? input[key] : /* @__PURE__ */ getDefault(valueSchema);
+						const valueDataset = valueSchema["~run"]({ value: value$1 }, config$1);
+						if (valueDataset.issues) {
+							const pathItem = {
+								type: "object",
+								origin: "value",
+								input,
+								key,
+								value: value$1
+							};
+							for (const issue of valueDataset.issues) {
+								if (issue.path) issue.path.unshift(pathItem);
+								else issue.path = [pathItem];
+								dataset.issues?.push(issue);
+							}
+							if (!dataset.issues) dataset.issues = valueDataset.issues;
+							if (config$1.abortEarly) {
+								dataset.typed = false;
+								break;
+							}
+						}
+						if (!valueDataset.typed) dataset.typed = false;
+						dataset.value[key] = valueDataset.value;
+					} else if (valueSchema.fallback !== void 0) dataset.value[key] = /* @__PURE__ */ getFallback(valueSchema);
+					else if (valueSchema.type !== "exact_optional" && valueSchema.type !== "optional" && valueSchema.type !== "nullish") {
+						_addIssue(this, "key", dataset, config$1, {
+							input: void 0,
+							expected: `"${key}"`,
+							path: [{
+								type: "object",
+								origin: "key",
+								input,
+								key,
+								value: input[key]
+							}]
+						});
+						if (config$1.abortEarly) break;
+					}
+				}
+				if (!dataset.issues || !config$1.abortEarly) {
+					for (const key in input) if (/* @__PURE__ */ _isValidObjectKey(input, key) && !Object.prototype.hasOwnProperty.call(this.entries, key)) dataset.value[key] = input[key];
+				}
+			} else _addIssue(this, "type", dataset, config$1);
 			return dataset;
 		}
 	});
@@ -82513,9 +82579,29 @@ var ClaudeCodeClient = class {
 };
 
 // src/llm/openai-compatible.ts
+const DEFAULT_TIMEOUT_SECONDS = 120;
+const DEFAULT_OUTPUT_TOKENS = 4096;
+/** A turn that calls tools also holds the model's reasoning. */
+const DEFAULT_TOOL_TURN_TOKENS = 16e3;
+/** Source code has about 3 to 4 characters per token; the low end keeps a margin. */
+const CHARS_PER_TOKEN = 3;
+/** No real text has this many: the server has dropped part of the prompt. */
+const CUT_CHARS_PER_TOKEN = 10;
+/** The longest result of a review tool. It is known only after the call, which counts as a read. */
+const MAX_RESULT_TOKENS = 6e4 / CHARS_PER_TOKEN;
+const toolCallSchema = looseObject({
+	id: nullish(string()),
+	function: looseObject({
+		name: string(),
+		arguments: optional(unknown())
+	})
+});
 const responseSchema$1 = object({
 	choices: pipe(array(object({
-		message: object({ content: nullable(string()) }),
+		message: looseObject({
+			content: nullish(string()),
+			tool_calls: nullish(array(toolCallSchema))
+		}),
 		finish_reason: nullish(string())
 	})), minLength(1)),
 	usage: nullish(object({
@@ -82525,49 +82611,175 @@ const responseSchema$1 = object({
 	}))
 });
 /**
+* A POST without the limit of `fetch` in Node, which gives up when the response has not
+* begun after five minutes: a model on one's own machine may take longer for one answer.
+*/
+const patientFetch = ((url, init) => new Promise((resolve, reject) => {
+	const send = url.startsWith("https:") ? request$2 : request$1;
+	const body = Buffer.from(init.body);
+	const req = send(url, {
+		method: init.method,
+		headers: {
+			...init.headers,
+			"content-length": body.length
+		},
+		...init.signal ? { signal: init.signal } : {}
+	}, (res) => {
+		const chunks = [];
+		res.on("data", (d) => chunks.push(d));
+		res.on("error", reject);
+		res.on("end", () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode ?? 500 })));
+	});
+	req.on("error", reject);
+	req.end(body);
+}));
+/**
 * Any endpoint that speaks the OpenAI chat completions format (Cloudflare Workers AI,
 * OpenAI, local servers). Used for non-Claude providers; Claude goes through the
 * official SDK in anthropic.ts.
 */
 var OpenAiCompatibleClient = class {
-	fetchImpl;
+	config;
 	id = "openai-compatible";
 	model;
+	/** Only with `tool_calls: true`: not every server and model can do it (ADR 0034). */
+	generateJsonWithTools;
 	baseUrl;
 	apiKey;
-	constructor(config, env, fetchImpl = fetch) {
-		this.fetchImpl = fetchImpl;
-		const apiKey = env[config.api_key_secret];
-		if (!apiKey) throw new LlmError(`environment variable ${config.api_key_secret} is not set`, "config");
-		this.apiKey = apiKey;
+	fetchImpl;
+	constructor(config, env, fetchImpl) {
+		this.config = config;
+		if (config.api_key_secret) {
+			this.apiKey = env[config.api_key_secret];
+			if (!this.apiKey) throw new LlmError(`environment variable ${config.api_key_secret} is not set`, "config");
+		}
 		this.model = config.model;
 		this.baseUrl = config.base_url.replace(/\/+$/, "");
+		this.fetchImpl = fetchImpl ?? (config.timeout_seconds ? patientFetch : fetch);
+		if (config.tool_calls) this.generateJsonWithTools = (...args) => this.withTools(...args);
 	}
 	async generateJson(req) {
+		const { message } = await this.complete(req, this.opening(req), { response_format: { type: "json_object" } }, req.maxTokens ?? DEFAULT_OUTPUT_TOKENS);
+		return parseAnswer(req, message.content);
+	}
+	/**
+	* The turns that may call tools do not ask for JSON output: many servers then force the
+	* whole answer into the schema, and the model silently stops calling tools. An answer that
+	* is not valid JSON is asked for once more, with JSON output and without tools.
+	*/
+	async withTools(req, tools, handlers, budget) {
+		const history = this.opening(req);
+		const toolParams = tools.map((t) => ({
+			type: "function",
+			function: {
+				name: t.name,
+				description: t.description,
+				parameters: t.inputSchema
+			}
+		}));
+		const maxTokens = req.maxTokens ?? DEFAULT_TOOL_TURN_TOKENS;
+		const limit = this.config.context_tokens;
+		const headers = this.baseUrl.startsWith("https://api.cloudflare.com/") ? { "x-session-affinity": randomUUID() } : {};
+		let problem = "";
+		for (let turn = 0; turn < budget.maxTurns - 1; turn++) {
+			const { message, used } = await this.complete(req, history, {
+				tools: toolParams,
+				tool_choice: "auto"
+			}, maxTokens, headers);
+			const calls = message.tool_calls ?? [];
+			if (calls.length > 0) {
+				const named = calls.map((c, i) => ({
+					...c,
+					id: c.id || `call_${turn}_${i}`,
+					type: "function",
+					function: {
+						...c.function,
+						arguments: argumentText(c.function.arguments)
+					}
+				}));
+				history.push({
+					...message,
+					role: "assistant",
+					tool_calls: named
+				});
+				let room = limit ? limit - used - this.outputTokens(maxTokens) : Number.POSITIVE_INFINITY;
+				for (const c of named) {
+					const text = room < MAX_RESULT_TOKENS ? "The context is full, so this was not read. Give your final answer now." : await callTool(handlers, c.function);
+					room -= text.length / CHARS_PER_TOKEN;
+					history.push({
+						role: "tool",
+						tool_call_id: c.id,
+						content: text
+					});
+				}
+				continue;
+			}
+			const followUp = (!limit || used + this.outputTokens(maxTokens) + MAX_RESULT_TOKENS < limit) && turn < budget.maxTurns - 2 && message.content ? budget.onAnswer?.() : void 0;
+			history.push({
+				role: "assistant",
+				content: message.content ?? ""
+			});
+			if (followUp !== void 0) {
+				history.push({
+					role: "user",
+					content: followUp
+				});
+				continue;
+			}
+			try {
+				return parseAnswer(req, message.content);
+			} catch (e) {
+				problem = `That answer cannot be used: ${e.message}\n`;
+				break;
+			}
+		}
+		history.push({
+			role: "user",
+			content: `${problem}Give your final answer now, as the single JSON object described above.`
+		});
+		const { message } = await this.complete(req, history, {
+			tools: toolParams,
+			tool_choice: "none",
+			response_format: { type: "json_object" }
+		}, maxTokens, headers);
+		return parseAnswer(req, message.content);
+	}
+	opening(req) {
+		return [{
+			role: "system",
+			content: `${req.system}\n\nRespond with a single JSON object matching this JSON Schema:\n${JSON.stringify(outputJsonSchema(req.schema))}`
+		}, {
+			role: "user",
+			content: req.user
+		}];
+	}
+	outputTokens(asked) {
+		return this.config.max_output_tokens ?? asked;
+	}
+	async complete(req, messages, options, maxTokens, headers = {}) {
+		const chars = JSON.stringify(messages).length;
+		const output = this.outputTokens(maxTokens);
 		let res;
 		try {
 			res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
 				method: "POST",
 				headers: {
 					"content-type": "application/json",
-					authorization: `Bearer ${this.apiKey}`
+					...headers,
+					...this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}
 				},
 				body: JSON.stringify({
 					model: this.model,
-					max_tokens: req.maxTokens ?? 4096,
-					response_format: { type: "json_object" },
-					messages: [{
-						role: "system",
-						content: `${req.system}\n\nRespond with a single JSON object matching this JSON Schema:\n${JSON.stringify(outputJsonSchema(req.schema))}`
-					}, {
-						role: "user",
-						content: req.user
-					}]
+					max_tokens: output,
+					...this.config.reasoning_effort ? { reasoning_effort: this.config.reasoning_effort } : {},
+					...options,
+					messages
 				}),
-				signal: AbortSignal.timeout(12e4)
+				signal: AbortSignal.timeout((this.config.timeout_seconds ?? DEFAULT_TIMEOUT_SECONDS) * 1e3)
 			});
 		} catch (e) {
-			throw new LlmError(`request failed: ${e.message}`, "unavailable");
+			const cause = e.cause?.code;
+			throw new LlmError(`request failed: ${e.message}${cause ? ` (${cause})` : ""}`, "unavailable");
 		}
 		if (!res.ok) {
 			const kind = res.status === 401 || res.status === 403 || res.status === 400 ? "config" : "unavailable";
@@ -82586,13 +82798,37 @@ var OpenAiCompatibleClient = class {
 				calls: 1
 			});
 		}
+		const prompt = usage?.prompt_tokens ?? void 0;
+		if (this.config.context_tokens && prompt && prompt * CUT_CHARS_PER_TOKEN < chars) throw new LlmError(`the server read only ${prompt} tokens of ${chars} characters: start it with a context of ${this.config.context_tokens} tokens`, "config");
 		const choice = body.output.choices[0];
-		if (choice?.finish_reason === "length") throw new LlmError("model output was cut off", "invalid_output");
-		const parsed = safeParse(req.schema, extractJson(choice?.message.content ?? ""));
-		if (!parsed.success) throw new LlmError(`model output failed schema validation: ${summarize(parsed.issues)}`, "invalid_output");
-		return parsed.output;
+		if (!choice || choice.finish_reason === "length") throw new LlmError("model output was cut off", "invalid_output");
+		return {
+			message: choice.message,
+			used: (prompt ?? chars / CHARS_PER_TOKEN) + (usage?.completion_tokens ?? 0)
+		};
 	}
 };
+const argumentText = (args) => typeof args === "string" ? args : JSON.stringify(args ?? {});
+async function callTool(handlers, call) {
+	const handler = Object.hasOwn(handlers, call.name) ? handlers[call.name] : void 0;
+	if (!handler) return `Unknown tool "${call.name}".`;
+	let input;
+	try {
+		input = JSON.parse(call.arguments || "{}");
+	} catch {
+		return "The arguments are not valid JSON.";
+	}
+	try {
+		return (await handler(input)).text;
+	} catch (e) {
+		return `Tool failed: ${e.message}`;
+	}
+}
+function parseAnswer(req, content) {
+	const parsed = safeParse(req.schema, extractJson(content ?? ""));
+	if (!parsed.success) throw new LlmError(`model output failed schema validation: ${summarize(parsed.issues)}`, "invalid_output");
+	return parsed.output;
+}
 
 // src/llm/index.ts
 function createLlmClient(config, env = process.env, own) {
@@ -87287,7 +87523,21 @@ const openAiCompatibleConfig = strictObject({
 	adapter: literal("openai-compatible"),
 	base_url: pipe(string(), url()),
 	model: nonEmpty$1,
-	api_key_secret: nonEmpty$1,
+	/** Without it no key is sent, as for a server on one's own machine. */
+	api_key_secret: optional(nonEmpty$1),
+	/** Sent as it is; which values exist depends on the model. */
+	reasoning_effort: optional(nonEmpty$1),
+	/**
+	* The server and the model can call tools, so a reviewer may read the repository
+	* (ADR 0034). Off by default: a model that cannot would fail or ignore them.
+	*/
+	tool_calls: optional(boolean(), false),
+	/** The context the server runs the model with. A review stops reading before it is full. */
+	context_tokens: optional(positiveInt),
+	/** Most tokens of one answer, reasoning included. */
+	max_output_tokens: optional(positiveInt),
+	/** Longest wait for one answer. Default: 120. */
+	timeout_seconds: optional(pipe(positiveInt, maxValue(3600))),
 	max_patch_chars: optional(positiveInt, 6e4)
 });
 const anthropicConfig = strictObject({
@@ -87398,8 +87648,8 @@ const reviewerContextSchema = strictObject({
 });
 /**
 * Read-only repository tools during an LLM review (list_files, read_file, search at the
-* head commit). On by default for the Claude adapters (anthropic, bedrock); an
-* openai-compatible reviewer has no tool loop and ignores it.
+* head commit). On by default; an openai-compatible reviewer uses them only with
+* `tool_calls: true`.
 */
 const reviewerToolsSchema = strictObject({
 	repository: optional(boolean(), true),
@@ -87637,7 +87887,7 @@ function crossFieldIssues(p) {
 	for (const r of p.rules) if (r.waive_human && !r.require_human) issues.push(`rules.${r.name}: waive_human needs require_human: true`);
 	const queued = [p.triage, ...Object.values(p.reviewers)].filter((c) => c !== void 0 && "via" in c && c.via === "queue");
 	if (queued.length > 0 && !p.queue) issues.push("queue: missing, but `via: queue` is used");
-	if (queued.some((c) => c?.adapter === "claude-code") && !p.model_use) issues.push("model_use: required when a claude-code model is used `via: queue`");
+	if (queued.length > 0 && !p.model_use) issues.push("model_use: required when a model is used `via: queue`");
 	const names = /* @__PURE__ */ new Set();
 	for (const c of p.downgrade?.classes ?? []) {
 		if (names.has(c.name)) issues.push(`downgrade.classes: duplicate class "${c.name}"`);

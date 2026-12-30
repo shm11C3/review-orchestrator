@@ -267,6 +267,13 @@ With `via: queue` the runs stay on GitHub Actions and only the model calls go to
 an SQS queue. Any model adapter can use it, also a local model behind `openai-compatible`. See
 [docs/queue-worker.md](docs/queue-worker.md).
 
+For a model that can call tools, set `tool_calls: true` on an `openai-compatible` reviewer, so it can
+read the repository like the Claude reviewers. `context_tokens` is the context the server runs the
+model with: the review stops reading before it is full, and what was not read waits for a
+maintainer. `reasoning_effort`, `max_output_tokens` and `timeout_seconds` (default 120 per answer)
+are optional, and so is `api_key_secret` for a server without a key. See
+[ADR 0034](docs/adr/0034-repository-tools-for-openai-compatible-models.md).
+
 The `self` reviewer posts only findings it has verified (precision over recall). Each finding
 quotes the exact lines it is about, and a deterministic filter drops findings whose quote is not
 in the diff (or in a file the reviewer read), that ask the author to "confirm" or "verify"
@@ -275,7 +282,7 @@ model's and is not recomputed from what survives. Claude reviewers (`anthropic`,
 also read the repository read-only at the PR head (`list_files`, `read_file`, `search`) before
 claiming something is missing outside the diff, within 20 tool calls and 200 KB per review
 (`tools: { repository: false }` turns it off, `tools: { max_calls: N }` changes the budget; an
-`openai-compatible` reviewer has no tool loop and ignores `tools`). Paths matching
+`openai-compatible` reviewer has them only with `tool_calls: true`, see below). Paths matching
 `model_input.exclude` are invisible to the tools. `search` covers every file up to 1 MB: the head
 is downloaded once as an archive and read in memory, never unpacked or run. When GitHub does not
 return code the reviewer asked for (for example at the API rate limit), its approval does not

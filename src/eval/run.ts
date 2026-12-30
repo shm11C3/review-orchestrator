@@ -35,6 +35,8 @@ export interface EvalRecord {
   expected: { id: string; cause: string; finding: number | null }[];
   notes: string[];
   usage?: TokenUsage;
+  /** How long the review took, without the judging. */
+  seconds?: number;
 }
 
 const judgeSchema = v.object({
@@ -192,6 +194,7 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
       const { files, truncated } = await job.getFiles();
       // Here, not in the port: the reviewer would go on without it and send the whole diff.
       const earlier = await earlierReview(o.source, job.repo, c, reviewer.id);
+      const started = performance.now();
       const a = await reviewer.analyze(
         {
           gh: readOnlyPort(o.source, c, earlier),
@@ -221,8 +224,10 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
         },
         usage,
       );
+      const seconds = Math.round((performance.now() - started) / 1000);
       return {
         ...head,
+        seconds,
         ...(a.verdict === null ? {} : { verdict: a.verdict }),
         findings: a.findings,
         expected: await judge(models.judge, about, c.expected, a.findings),

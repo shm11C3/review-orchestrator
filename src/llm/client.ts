@@ -62,7 +62,7 @@ export interface LlmClient {
   generateJson<T>(req: JsonRequest<T>): Promise<T>;
   /**
    * Like generateJson, but the model may call `tools` first (a tool loop). Optional: a
-   * client without it (openai-compatible) is used without tools.
+   * client without it (openai-compatible, unless `tool_calls` is set) is used without tools.
    */
   generateJsonWithTools?<T>(
     req: JsonRequest<T>,

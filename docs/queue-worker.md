@@ -12,12 +12,13 @@ reasons.
 | Your machine   | AWS keys for this queue only; a read-only GitHub token; your models   |
 | AWS            | The queue, and a table with the jobs and results (deleted in 30 days) |
 
-Your Claude plan is for your own work, so a `claude-code` model with `via: queue` requires
-[`model_use`](adr/0031-models-only-for-listed-authors.md): other people's pull requests wait for a
+Your Claude plan is for your own work, and the machine is yours, so `via: queue` requires
+[`model_use`](adr/0031-models-only-for-listed-authors.md) with any model: other people's pull requests wait for a
 maintainer instead. That setting only decides who is asked for. The code itself cannot start Claude
 Code for a pull request unless GitHub confirms that the owner of `GITHUB_TOKEN` opened it and that
 every commit is by that person or by Claude Code
-([ADR 0033](adr/0033-claude-code-requires-proof-of-own-work.md)). Local models have no such limit.
+([ADR 0033](adr/0033-claude-code-requires-proof-of-own-work.md)). For a local model, `model_use`
+alone decides.
 
 ## 1. Create the queue
 
@@ -147,16 +148,47 @@ If `claude` is not found, set `CLAUDE_CODE_COMMAND` in `worker.env` to the full 
 
 The worker does one job at a time. Ctrl+C stops it after the job in progress.
 
+### With a local model
+
+Any server that speaks the OpenAI chat completions format works. Give it a context of at least
+64,000 tokens for one request, and a model that can call tools. With
+[llama.cpp](https://github.com/ggml-org/llama.cpp):
+
+```bash
+llama-server -m <model>.gguf --jinja -c 65536 -np 1 --port 8080
+```
+
+Ollama starts with a much smaller context on most graphics cards and silently drops what does not
+fit; set `OLLAMA_CONTEXT_LENGTH=65536` before it starts. In the policy:
+
+```yaml
+reviewers:
+  local:
+    adapter: openai-compatible
+    base_url: http://127.0.0.1:8080/v1
+    model: <the name the server uses>
+    tool_calls: true
+    context_tokens: 65536 # what the server was started with
+    timeout_seconds: 1800 # for one answer
+    max_patch_chars: 120000
+    context: { inline_patch_chars: 60000 } # the rest is read with a tool
+    via: queue
+```
+
+A pull request that does not fit is reviewed as far as it was read, and then waits for a maintainer.
+Compare models on past commits first: [eval/README.md](../eval/README.md).
+
 ## What happens when
 
-| Situation                   | Result                                                                                                                                            |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The machine is off          | Runs do not wait. The gate asks for a maintainer until the machine is back and a scheduled run has posted the review                              |
-| The plan's limit is used up | The job goes back, and the worker tries again every 15 minutes. An API key is never used instead; usage credits are, unless they are off (step 3) |
-| Claude Code is signed out   | The same; the worker's log and the table say why                                                                                                  |
-| A job fails three times     | The reviewer counts as unavailable, so a fallback or a maintainer takes over                                                                      |
-| A new commit arrives        | The worker rejects jobs for the old one; a review already running is not posted                                                                   |
-| Someone else's pull request | No job is made. The worker proves whose it is before it starts Claude Code                                                                        |
+| Situation                             | Result                                                                                                                                            |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The machine is off                    | Runs do not wait. The gate asks for a maintainer until the machine is back and a scheduled run has posted the review                              |
+| The plan's limit is used up           | The job goes back, and the worker tries again every 15 minutes. An API key is never used instead; usage credits are, unless they are off (step 3) |
+| Claude Code is signed out             | The same; the worker's log and the table say why                                                                                                  |
+| The local model server is not running | The same                                                                                                                                          |
+| A job fails three times               | The reviewer counts as unavailable, so a fallback or a maintainer takes over                                                                      |
+| A new commit arrives                  | The worker rejects jobs for the old one; a review already running is not posted                                                                   |
+| Someone else's pull request           | No job is made. The worker proves whose it is before it starts Claude Code                                                                        |
 
 SQS keeps a job for 14 days. Jobs that made the worker stop six times go to the `DeadJobs` queue.
 

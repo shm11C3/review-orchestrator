@@ -48,6 +48,11 @@ export function renderEvaluation(records: readonly EvalRecord[]): string {
     row("No verdict (code could not be read)", (rs) =>
       String(rs.filter((r) => r.verdict === undefined).length),
     ),
+    // Such a review waits for a maintainer whatever its verdict (ADR 0026).
+    row("Diff not read in full", (rs) =>
+      String(rs.filter((r) => r.notes.some((n) => /not read in full/.test(n))).length),
+    ),
+    row("Seconds per run", (rs) => avg(sum(rs.map((r) => r.seconds ?? 0)), rs.length)),
     row("Output tokens per run", (rs) =>
       avg(sum(rs.map((r) => r.usage?.outputTokens ?? 0)), rs.length),
     ),

@@ -12,7 +12,8 @@ reports, and what else it reports. It never writes to GitHub.
   itself reported there and the author fixed (cause `found-by-claude`). On the other 7, no reviewer
   reported anything.
 - `policy.yaml`: `baseline` (the setup those reviews ran with), `rules`, `intent`,
-  `changed-files`, `two-stage`, `both`, and `claude-code` (`baseline` through Claude Code).
+  `changed-files`, `two-stage`, `both`, `claude-code` (`baseline` through Claude Code), `local`
+  (a model on this machine), and `cloudflare` (DeepSeek on Workers AI).
 
 ```bash
 export ANTHROPIC_API_KEY=...
@@ -45,6 +46,30 @@ Claude Code reviews only your own pull requests, so this also needs a GitHub tok
 (`GITHUB_TOKEN`, or `gh auth login`). A case that is not yours, or whose commit is no longer in its
 pull request, is recorded as an error. The judge runs through Claude Code too. API keys in the environment are not used. Set
 `CLAUDE_CODE_COMMAND` to the program's path when `claude` is not found.
+
+### Other models
+
+`local` expects a server at `http://127.0.0.1:8080/v1` with a context of 65,536 tokens
+([how to start one](../docs/queue-worker.md#with-a-local-model)); change `model` in `policy.yaml` for a
+server that needs the name. `cloudflare` needs `CLOUDFLARE_ACCOUNT_ID` and
+`CLOUDFLARE_API_TOKEN` (a token with only the Workers AI permissions) and is billed per token.
+
+```bash
+npm run cli -- eval-review --cases eval/hardware-visualizer-later-pushes.jsonl --clone /tmp/hwv \
+  --policy eval/policy.yaml --reviewer local --judge claude-code \
+  --concurrency 1 --out eval-local.jsonl
+```
+
+To compare models fairly:
+
+- Use the same cases, `--runs` and `--judge` for each. Without `--judge`, the first reviewer judges its
+  own findings.
+- Run a local model with `--concurrency 1`, or the seconds per run mean nothing.
+- Start with `--limit 3`. Runs that fail there usually mean that the server and the model do not
+  handle tools together.
+- Look at **Diff not read in full** next to the rates: that diff did not fit the context, or the model did
+  not read it all. In production such a pull request waits for a maintainer. 43 of the 52 cases have at most 60,000 characters
+  of diff, and the largest has about 117,000.
 
 ## Reading the result
 

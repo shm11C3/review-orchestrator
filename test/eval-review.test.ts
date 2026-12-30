@@ -212,7 +212,13 @@ describe("renderEvaluation", () => {
   // Protects: an approval without the code it asked for is not a clean result (ADR 0021).
   it("counts a run without a verdict apart from approvals", () => {
     const run = { case: "c", reviewer: "one", run: 1, findings: [], expected: [], notes: [] };
-    const text = renderEvaluation([run, { ...run, verdict: "request_changes" }]);
+    const partly = "the diff of 1 file(s) was not read in full: `a`";
+    const text = renderEvaluation([
+      { ...run, seconds: 10 },
+      { ...run, verdict: "request_changes", notes: [partly], seconds: 20 },
+    ]);
+    expect(text).toContain("| Diff not read in full | 1 |");
+    expect(text).toContain("| Seconds per run | 15.0 |");
     expect(text).toContain("| No verdict (code could not be read) | 1 |");
     expect(text).toContain("| Request changes, cases without | 100% |");
   });

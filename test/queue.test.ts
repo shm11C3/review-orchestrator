@@ -276,7 +276,7 @@ describe("work", () => {
   });
 
   // Protects: a used-up plan pauses the worker; it is not a verdict and not a failure.
-  it("tells a used-up plan from other failures", async () => {
+  it("tells a used-up plan and a stopped model server from other failures", async () => {
     const t = setup();
     const job = await jobOf(t, "review");
     const failing = (message: string) => ({
@@ -285,6 +285,9 @@ describe("work", () => {
     });
     await expect(
       work(job, failing("Claude Code failed: You've hit your limit · resets 3pm")),
+    ).rejects.toThrow(ModelPaused);
+    await expect(
+      work(job, failing("request failed: connect ECONNREFUSED 127.0.0.1:8080")),
     ).rejects.toThrow(ModelPaused);
     const other = work(job, failing("Claude Code exited with 1: crashed"));
     await expect(other).rejects.toThrow(/crashed/);
@@ -375,8 +378,11 @@ describe("claude-code without the queue", () => {
 
 describe("the policy", () => {
   // Protects: a personal plan is never put to work for everyone by leaving out a setting.
-  it("requires model_use for claude-code through the queue", () => {
-    expect(() => loadPolicy(YAML.replace(/^model_use.*$/m, ""), {})).toThrow(/model_use: required/);
+  it("requires model_use for any model through the queue", () => {
+    const open = YAML.replace(/^model_use.*$/m, "");
+    expect(() => loadPolicy(open, {})).toThrow(/model_use: required/);
+    const other = open.replaceAll("adapter: claude-code", "adapter: anthropic");
+    expect(() => loadPolicy(other, {})).toThrow(/model_use: required/);
   });
   it("requires the queue that `via: queue` needs", () => {
     expect(() => loadPolicy(YAML.replace(/^queue:.*$/m, ""), {})).toThrow(/queue: missing/);

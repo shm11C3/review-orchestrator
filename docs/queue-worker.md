@@ -14,7 +14,10 @@ reasons.
 
 Your Claude plan is for your own work, so a `claude-code` model with `via: queue` requires
 [`model_use`](adr/0031-models-only-for-listed-authors.md): other people's pull requests wait for a
-maintainer instead.
+maintainer instead. That setting only decides who is asked for. The code itself cannot start Claude
+Code for a pull request unless GitHub confirms that the owner of `GITHUB_TOKEN` opened it and that
+every commit is by that person or by Claude Code
+([ADR 0033](adr/0033-claude-code-requires-proof-of-own-work.md)). Local models have no such limit.
 
 ## 1. Create the queue
 
@@ -108,7 +111,8 @@ AWS_SECRET_ACCESS_KEY=...
 GITHUB_TOKEN=github_pat_...
 ```
 
-`GITHUB_TOKEN` is a fine-grained token that can only read: "Public repositories" for a public
+`GITHUB_TOKEN` must belong to the person who is signed in to Claude Code: it says whose pull
+requests the plan may work on. Make it a fine-grained token that can only read: "Public repositories" for a public
 repository, or that repository with read access to contents, issues and pull requests. Add the
 variables that the policy refers to, such as the address of a local model. Keep the file out of
 git, and readable only by you.
@@ -142,7 +146,7 @@ The worker does one job at a time. Ctrl+C stops it after the job in progress.
 | Claude Code is signed out   | The same; the worker's log and the table say why                                                                     |
 | A job fails three times     | The reviewer counts as unavailable, so a fallback or a maintainer takes over                                         |
 | A new commit arrives        | The worker rejects jobs for the old one; a review already running is not posted                                      |
-| Someone else's pull request | No job is made. The worker checks again before it calls a model                                                      |
+| Someone else's pull request | No job is made. The worker proves whose it is before it starts Claude Code                                           |
 
 SQS keeps a job for 14 days. Jobs that made the worker stop six times go to the `DeadJobs` queue.
 

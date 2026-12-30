@@ -128,11 +128,20 @@ function readOnlyPort(source: EvalSource, c: EvalCase, earlier: readonly ReviewI
   }) as GitHubPort;
 }
 
-export interface EvalOptions {
-  cases: readonly EvalCase[];
-  /** Reviewers to compare, by name. */
+export interface EvalModels {
   reviewers: ReadonlyMap<string, SelfReviewer>;
   judge: LlmClient;
+}
+
+export interface EvalOptions {
+  cases: readonly EvalCase[];
+  /** Names of the reviewers to compare. */
+  reviewers: readonly string[];
+  /**
+   * The models for one case, called once per case: `claude-code` is tied to one pull request.
+   * When it fails, every run of the case is recorded with the error.
+   */
+  modelsFor: (c: EvalCase) => Promise<EvalModels>;
   policy: Policy;
   source: EvalSource;
   runs: number;
@@ -149,13 +158,15 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
     // One comparison per case, shared by every reviewer and run.
     let files: ReturnType<EvalSource["compareFiles"]> | undefined;
     const getFiles = () => (files ??= o.source.compareFiles(repo, c.base, c.head));
+    let models: Promise<EvalModels> | undefined;
+    const getModels = () => (models ??= o.modelsFor(c));
     return Array.from({ length: o.runs }, (_, run) =>
-      [...o.reviewers].map(([name2, reviewer]) => ({
+      o.reviewers.map((reviewer) => ({
         case: c,
         repo,
         run: run + 1,
-        name: name2,
-        reviewer,
+        name: reviewer,
+        getModels,
         getFiles,
       })),
     ).flat();
@@ -171,10 +182,13 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
       return total ? { usage: total } : {};
     };
     try {
+      const models = await job.getModels();
+      const reviewer = models.reviewers.get(job.name);
+      if (!reviewer) throw new Error(`no reviewer ${job.name}`);
       const { files, truncated } = await job.getFiles();
       // Here, not in the port: the reviewer would go on without it and send the whole diff.
-      const earlier = await earlierReview(o.source, job.repo, c, job.reviewer.id);
-      const a = await job.reviewer.analyze(
+      const earlier = await earlierReview(o.source, job.repo, c, reviewer.id);
+      const a = await reviewer.analyze(
         {
           gh: readOnlyPort(o.source, c, earlier),
           botLogin: BOT,
@@ -207,7 +221,7 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
         ...head,
         ...(a.verdict === null ? {} : { verdict: a.verdict }),
         findings: a.findings,
-        expected: await judge(o.judge, c.expected, a.findings),
+        expected: await judge(models.judge, c.expected, a.findings),
         notes: a.verdict === null ? [a.reason, ...a.notes] : a.notes,
         ...withUsage(),
       };

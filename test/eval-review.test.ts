@@ -73,8 +73,11 @@ function evaluate(
   const llm = new FakeLlm({ review });
   return runEvaluation({
     cases,
-    reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000, [], options)]]),
-    judge,
+    reviewers: ["one"],
+    modelsFor: async () => ({
+      reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000, [], options)]]),
+      judge,
+    }),
     policy: fixturePolicy().policy,
     source: recording,
     runs,
@@ -117,8 +120,11 @@ describe("runEvaluation", () => {
     const options = { changedFilesOnly: true, tools: { repository: true } };
     const [record] = await runEvaluation({
       cases: [{ ...CLEAN, previous: SHA("c") }],
-      reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000, [], options)]]),
-      judge: new FakeLlm({}),
+      reviewers: ["one"],
+      modelsFor: async () => ({
+        reviewers: new Map([["one", new SelfReviewer("one", llm, 10_000, [], options)]]),
+        judge: new FakeLlm({}),
+      }),
       policy: fixturePolicy().policy,
       source: {
         ...source,
@@ -137,10 +143,13 @@ describe("runEvaluation", () => {
   it("records an error when the previous head cannot be read", async () => {
     const [record] = await runEvaluation({
       cases: [{ ...CLEAN, previous: SHA("c") }],
-      reviewers: new Map([
-        ["one", new SelfReviewer("one", new FakeLlm({ review: answer() }), 100)],
-      ]),
-      judge: new FakeLlm({}),
+      reviewers: ["one"],
+      modelsFor: async () => ({
+        reviewers: new Map([
+          ["one", new SelfReviewer("one", new FakeLlm({ review: answer() }), 100)],
+        ]),
+        judge: new FakeLlm({}),
+      }),
       policy: fixturePolicy().policy,
       source: {
         ...source,

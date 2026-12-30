@@ -209,6 +209,29 @@ describe("work", () => {
     expect(t.llm.calls).toHaveLength(0);
   });
 
+  // Protects: the policy cannot let someone else in. `model_use` decides who is asked for; the
+  // worker proves whose the pull request is, whatever the policy lists.
+  it("rejects a pull request that the policy lists but the plan's owner did not write", async () => {
+    const t = setup();
+    const job = await jobOf(t, "review");
+    t.gh.viewer = { login: "bob", type: "User" };
+    await expect(work(job, t.deps)).rejects.toThrow(/its owner's own pull requests/);
+    await expect(work(job, t.deps)).rejects.toThrow(JobRejected);
+    expect(t.llm.calls).toHaveLength(0);
+  });
+
+  // Protects: only a personal plan is tied to a person; a local model is not.
+  it("needs no proof for a model that is not claude-code", async () => {
+    const local =
+      '{ adapter: openai-compatible, base_url: "http://l/v1", model: big, api_key_secret: K, via: queue }';
+    const t = setup({
+      yaml: YAML.replace("{ adapter: claude-code, model: big, via: queue }", local),
+    });
+    const job = await jobOf(t, "review");
+    t.gh.viewer = null;
+    await expect(work(job, t.deps)).resolves.toMatchObject({ verdict: "approve" });
+  });
+
   // Protects: a used-up plan pauses the worker; it is not a verdict and not a failure.
   it("tells a used-up plan from other failures", async () => {
     const t = setup();
@@ -291,6 +314,19 @@ describe("runWorker", () => {
       sleep: async () => {},
     });
     expect(called).toBe(false);
+  });
+});
+
+describe("claude-code without the queue", () => {
+  // Protects: a run on one's own machine keeps the contract, and nothing passes unread.
+  it("is not used for someone else's pull request, which waits for a maintainer", async () => {
+    const yaml = YAML.replaceAll(", via: queue", "").replace(/^(model_use|queue):.*$/gm, "");
+    const t = setup({ yaml });
+    t.gh.viewer = { login: "bob", type: "User" };
+    const d = await t.run();
+    expect(d.triage.ok).toBe(false);
+    expect(d.steps[0]).toMatchObject({ reviewer: "claude", state: "unavailable" });
+    expect(d.gate).toMatchObject({ conclusion: "action_required", awaitingMaintainer: true });
   });
 });
 

@@ -188,6 +188,8 @@ export interface CheckRunWrite {
  * runs and with an in-memory fake for tests and dry runs.
  */
 export interface GitHubPort {
+  /** Whose token this is. Fails for a token that is nobody's, such as an installation's. */
+  getViewer(): Promise<{ login: string; type: string }>;
   getPull(r: RepoRef, number: number): Promise<PullInfo>;
   listFiles(r: RepoRef, number: number): Promise<{ files: ChangedFile[]; truncated: boolean }>;
   getFileText(r: RepoRef, path: string, ref: string): Promise<string | null>;

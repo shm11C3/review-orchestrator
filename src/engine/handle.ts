@@ -10,6 +10,8 @@ import { collectContext } from "../github/context.js";
 import type { GitHubPort, RepoRef } from "../github/port.js";
 import type { DecisionClientFactory } from "../llm/decision.js";
 import type { LlmClient } from "../llm/client.js";
+import { createLlmClient } from "../llm/index.js";
+import { OwnWork } from "../llm/own-work.js";
 import type { LoadedPolicy } from "../policy/load.js";
 import { type LlmConfig, MODEL_ADAPTERS } from "../policy/schema.js";
 import { AwsQueue } from "../queue/aws.js";
@@ -341,6 +343,24 @@ export async function handlePullRequest(
     throw e;
   }
 
+  /** Claude Code on this machine takes a proof that the pull request is its owner's. */
+  async function ownedFactory(): Promise<(c: LlmConfig) => LlmClient> {
+    const { triage, reviewers } = loaded.policy;
+    const here = [triage, ...Object.values(reviewers)].some(
+      (c) => c?.adapter === "claude-code" && c.via !== "queue",
+    );
+    let own: OwnWork | undefined;
+    if (here) {
+      try {
+        own = await OwnWork.verify(gh, { repo, number: ctx.number, headSha: ctx.headSha });
+      } catch (e) {
+        // Without a proof the models are unavailable, and a maintainer decides.
+        log(`claude-code is not used: ${(e as Error).message}`);
+      }
+    }
+    return (c) => createLlmClient(c, opts.env, own);
+  }
+
   async function decideAndPublish(): Promise<HandleResult> {
     const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const queue = loaded.policy.queue;
@@ -355,6 +375,7 @@ export async function handlePullRequest(
         : null;
     const carried = earlier ? carryOver(earlier, ctx, now().toISOString()) : null;
 
+    const llmFactory = opts.llmFactory ?? (await ownedFactory());
     const decision = reuse
       ? (previous as Decision)
       : (carried ??
@@ -386,7 +407,7 @@ export async function handlePullRequest(
               }
             : {}),
           ...(triageInstructions !== undefined ? { triageInstructions } : {}),
-          ...(opts.llmFactory ? { llmFactory: opts.llmFactory } : {}),
+          llmFactory,
           ...(opts.decisionClientFactory
             ? { decisionClientFactory: opts.decisionClientFactory }
             : {}),
@@ -432,14 +453,7 @@ export async function handlePullRequest(
     };
     const adapters =
       opts.adapters ??
-      buildAdapters(
-        loaded.policy,
-        opts.env,
-        opts.llmFactory ?? undefined,
-        log,
-        reviewerInstructions,
-        board,
-      );
+      buildAdapters(loaded.policy, opts.env, llmFactory, log, reviewerInstructions, board);
     // A run without the credentials an LLM reviewer needs does not start it, and does not
     // call it unavailable either: the run with credentials starts it.
     const needsCredentials = opts.existingOnly

@@ -13,6 +13,7 @@ import {
   type ToolHandlers,
   type ToolLoopBudget,
 } from "./client.js";
+import { OwnWork, type WorkRef } from "./own-work.js";
 import { serveTools } from "./tool-server.js";
 
 type ClaudeCodeConfig = Extract<LlmConfig, { adapter: "claude-code" }>;
@@ -140,6 +141,9 @@ function parseResult(run: CommandResult): ClaudeResult {
  * user's own Claude plan. The program gets none of its own tools, settings, hooks or MCP
  * servers and an empty working directory: the text of a pull request is untrusted, and all
  * the model can do with it is call the review's read-only tools and answer.
+ *
+ * Precondition: the pull request is the plan owner's own work. The constructor takes the
+ * proof, so there is no way to reach the plan without it (ADR 0033).
  */
 export class ClaudeCodeClient implements LlmClient {
   readonly id = "claude-code";
@@ -149,14 +153,20 @@ export class ClaudeCodeClient implements LlmClient {
   private readonly run: RunCommand;
 
   constructor(
+    private readonly own: OwnWork,
     config: ClaudeCodeConfig,
     env: Record<string, string | undefined>,
     run: RunCommand = runWith(env.CLAUDE_CODE_COMMAND || "claude"),
   ) {
+    OwnWork.assertProof(own);
     this.model = config.model;
     this.effort = config.effort;
     this.env = claudeCodeEnv(env);
     this.run = run;
+  }
+
+  assertMayWorkOn(work: WorkRef): void {
+    OwnWork.assertCovers(this.own, work);
   }
 
   generateJson<T>(req: JsonRequest<T>): Promise<T> {

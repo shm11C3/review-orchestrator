@@ -1,4 +1,6 @@
-# review-orchestrator reviewing its own pull requests. The policy is .review-policy.yaml.
+# review-orchestrator reviewing its own pull requests. The policy is .review-policy.yaml,
+# which leaves the review to CodeRabbit and calls no model. Claude reviews a pull request only
+# when a maintainer runs this by hand with `with-claude` (.review-policy.claude.yaml).
 #
 # Pinned to a commit already on main, never `./`: pull_request_review runs from the pull
 # request's merge ref, so a local reference would run the pull request's own action code
@@ -24,6 +26,10 @@ on:
       pr-number:
         description: Pull request to re-evaluate (not needed with check-claude-auth)
         required: false
+      with-claude:
+        description: Have Claude review the pull request (calls the Claude API)
+        type: boolean
+        default: false
       check-claude-auth:
         description: Verify the Claude credential and log the OIDC claims, instead of handling a pull request
         type: boolean
@@ -48,4 +54,5 @@ jobs:
       id-token: write
     with:
       environment: review-orchestrator
+      policy-path: ${{ inputs.with-claude && '.review-policy.claude.yaml' || '.review-policy.yaml' }}
       check-claude-auth: ${{ inputs.check-claude-auth || false }}

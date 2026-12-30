@@ -99,7 +99,6 @@ export async function work(job: Job, deps: WorkDeps): Promise<JobResult> {
     return {
       id: client.id,
       model: client.model,
-      ...(client.assertMayWorkOn ? { assertMayWorkOn: client.assertMayWorkOn.bind(client) } : {}),
       generateJson: (req) => watch(client.generateJson(req)),
       ...(withTools
         ? {

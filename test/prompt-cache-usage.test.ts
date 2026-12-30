@@ -16,11 +16,11 @@ import {
 import { BedrockClient } from "../src/llm/bedrock.js";
 import { OpenAiCompatibleClient } from "../src/llm/openai-compatible.js";
 import { runTriage, triageOutputSchema } from "../src/triage/index.js";
-import { FakeGitHub, FakeLlm, file, prContext, REPO } from "./fakes.js";
+import { ABOUT, FakeGitHub, FakeLlm, file, prContext, REPO } from "./fakes.js";
 import { fixturePolicy } from "./policy-fixture.js";
 
 const schema = v.object({ answer: v.string() });
-const baseReq = { system: "sys", user: "go", schema, schemaName: "x" };
+const baseReq = { about: ABOUT, system: "sys", user: "go", schema, schemaName: "x" };
 const opts = { model: "m", effort: "high" as const, provider: "Anthropic", promptCache: true };
 const tools = [
   { name: "read_file", description: "d", inputSchema: { type: "object", properties: {} } },
@@ -194,7 +194,13 @@ describe("Bedrock prompt caching", () => {
       fetchImpl,
     );
     const { seen, onUsage } = sumOf();
-    const req = { system: "s", user: "u", schema: triageOutputSchema, schemaName: "triage" };
+    const req = {
+      about: ABOUT,
+      system: "s",
+      user: "u",
+      schema: triageOutputSchema,
+      schemaName: "triage",
+    };
     await client.generateJson({ ...req, onUsage });
     await client.generateJsonWithTools({ ...req, onUsage }, tools, {}, { maxTurns: 2 });
     expect(bodies).toHaveLength(2);

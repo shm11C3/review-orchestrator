@@ -93,6 +93,8 @@ function setup({ path = "src/a.ts", yaml = YAML } = {}) {
   return { gh, pr, queue, llm, deps, run, runWithWorker, workOff, approve, ours, alive };
 }
 
+const refuse = () => Promise.reject(new Error("502"));
+
 describe("reviews through the queue", () => {
   // Protects: with the worker on, one run judges the level, gets the review and posts it, and
   // no model is called by the run itself.
@@ -134,6 +136,7 @@ describe("reviews through the queue", () => {
         handle: async () => {
           const d = await t.run();
           expect(d.gate.conclusion).toBe("success");
+          return d;
         },
         log: (m) => {
           throw new Error(m);
@@ -143,6 +146,46 @@ describe("reviews through the queue", () => {
     expect(t.ours()).toHaveLength(1);
     expect((await collect()).handled).toEqual([]);
     expect(t.ours()).toHaveLength(1);
+  });
+
+  // Protects: a review that GitHub refused, or that a stopped run had claimed, is not lost.
+  it("collects a result again until it is posted", async () => {
+    const t = setup();
+    await t.run();
+    await t.workOff();
+    const { createReview, createIssueComment } = t.gh;
+    Object.assign(t.gh, { createReview: refuse, createIssueComment: refuse });
+    const logs: string[] = [];
+    const collect = () =>
+      collectResults({
+        board: t.queue,
+        gh: t.gh,
+        repo: REPO,
+        handle: () => t.run(),
+        log: (m) => logs.push(m),
+      });
+    expect((await collect()).handled).toEqual([1]);
+    expect(logs.join()).toContain("not posted yet");
+    Object.assign(t.gh, { createReview, createIssueComment });
+    // The claim of the run that failed still holds.
+    expect((await collect()).handled).toEqual([1]);
+    expect(t.ours()).toHaveLength(0);
+    for (const r of t.queue.records.values()) delete r.claimed;
+    expect((await collect()).handled).toEqual([1]);
+    expect(t.ours()).toHaveLength(1);
+    expect((await collect()).handled).toEqual([]);
+  });
+
+  // Protects: a worker that was taken over cannot pass the gate by claiming that its review
+  // was posted.
+  it("does not believe a job record that says it was posted", async () => {
+    const t = setup();
+    await t.run();
+    const review = [...t.queue.records.values()].find((r) => r.job.kind === "review");
+    Object.assign(review ?? {}, { posted: { state: "completed", verdict: "approve" } });
+    const d = await t.run();
+    expect(d.steps[0]).toMatchObject({ state: "triggered" });
+    expect(d.gate.conclusion).toBe("action_required");
   });
 
   // Protects: a triage that came late still raises the level of a change that has no review.

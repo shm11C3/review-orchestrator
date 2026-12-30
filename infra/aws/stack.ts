@@ -95,7 +95,18 @@ export class ReviewQueueStack extends Stack {
       // To put a job back while the plan's limit is used up.
       "sqs:SendMessage",
     );
-    table.grant(worker, "dynamodb:GetItem", "dynamodb:UpdateItem");
+    // Only the jobs and its own sign of life (the keys are in src/queue/aws.ts). What the
+    // runs note about posting a review counts as true, so the worker must not write it.
+    worker.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["dynamodb:GetItem", "dynamodb:UpdateItem"],
+        resources: [table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["worker", "job#*"] },
+          Null: { "dynamodb:LeadingKeys": "false" },
+        },
+      }),
+    );
 
     new CfnOutput(this, "QueueUrl", { value: jobs.queueUrl });
     new CfnOutput(this, "TableName", { value: table.tableName });

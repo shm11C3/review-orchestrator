@@ -24,7 +24,7 @@ function ownPull() {
 const own = await OwnWork.verify(ownPull(), WORK);
 
 const schema = v.object({ answer: v.string() });
-const req = { system: "sys", user: "go", schema, schemaName: "x" };
+const req = { about: WORK, system: "sys", user: "go", schema, schemaName: "x" };
 const config = { adapter: "claude-code" as const, model: "m", max_patch_chars: 1 };
 const tools: LlmTool[] = [
   { name: "read_file", description: "d", inputSchema: { type: "object", properties: {} } },
@@ -236,12 +236,28 @@ describe("OwnWork", () => {
     }
   });
 
-  // Protects: a proof for one pull request is not used for another, or for a later push.
-  it("covers one commit of one pull request", () => {
-    const client = new ClaudeCodeClient(own, config, {});
-    expect(() => client.assertMayWorkOn(WORK)).not.toThrow();
-    expect(() => client.assertMayWorkOn({ ...WORK, number: 2 })).toThrow(NotOwnWork);
-    expect(() => client.assertMayWorkOn({ ...WORK, headSha: "b".repeat(40) })).toThrow(NotOwnWork);
+  // Protects: a proof for one pull request is not used for another, or for a later push. The
+  // client itself refuses, so a caller that forgets to check cannot start the program.
+  it("sends nothing about another pull request or commit", async () => {
+    let started = 0;
+    const run = async () => {
+      started++;
+      throw new Error("started");
+    };
+    const client = new ClaudeCodeClient(own, config, {}, run);
+    for (const about of [
+      { ...WORK, number: 2 },
+      { ...WORK, headSha: "b".repeat(40) },
+      { ...WORK, repo: { owner: "acme", repo: "other" } },
+    ]) {
+      const other = { ...req, about };
+      await expect(client.generateJson(other)).rejects.toThrow(NotOwnWork);
+      await expect(client.generateJsonWithTools(other, tools, {}, { maxTurns: 1 })).rejects.toThrow(
+        NotOwnWork,
+      );
+    }
+    expect(started).toBe(0);
+    await expect(client.generateJson(req)).rejects.toThrow(/started/);
   });
 });
 

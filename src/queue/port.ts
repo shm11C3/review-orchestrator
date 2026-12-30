@@ -11,8 +11,6 @@ export interface JobRecord {
   result?: unknown;
   /** Why the job failed. */
   error?: string;
-  /** What posting the result gave, once a run has posted it. */
-  posted?: StepUpdate;
 }
 
 export interface WorkerStatus {
@@ -21,7 +19,10 @@ export interface WorkerStatus {
   paused?: string;
 }
 
-/** What the run that asks for reviews needs of the queue. */
+/**
+ * What the run that asks for reviews needs of the queue. The worker can write job records,
+ * so nothing in one is trusted; what the runs note about posting is kept out of its reach.
+ */
 export interface JobBoard {
   /** Queue a job, or return the one with the same id. A failed job is queued again. */
   submit(job: Job): Promise<JobRecord>;
@@ -29,6 +30,8 @@ export interface JobBoard {
   worker(): Promise<WorkerStatus | null>;
   /** True for one caller only (until it gives up): that one posts the result. */
   claimPosting(id: string): Promise<boolean>;
+  /** What posting the job's result gave, once a run has posted it. */
+  posted(id: string): Promise<StepUpdate | null>;
   recordPosted(id: string, update: StepUpdate): Promise<void>;
   /** Finished jobs of the repository that `markCollected` has not seen. */
   uncollected(repo: RepoRef): Promise<JobRecord[]>;

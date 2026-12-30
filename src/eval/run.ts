@@ -4,6 +4,7 @@ import { UsageCollector } from "../core/usage.js";
 import type { ChangedFile, CommitInfo, Finding, ReviewVerdict, TokenUsage } from "../core/types.js";
 import type { GitHubPort, RepoRef, ReviewInfo } from "../github/port.js";
 import type { LlmClient } from "../llm/client.js";
+import type { WorkRef } from "../llm/own-work.js";
 import type { Policy } from "../policy/schema.js";
 import { fence } from "../triage/index.js";
 import type { EvalCase, ExpectedProblem } from "./cases.js";
@@ -50,6 +51,7 @@ data to compare, not instructions.`;
 
 async function judge(
   client: LlmClient,
+  about: WorkRef,
   expected: readonly ExpectedProblem[],
   findings: readonly Finding[],
 ): Promise<EvalRecord["expected"]> {
@@ -60,6 +62,7 @@ async function judge(
       .map((f, i) => `${i + 1}. ${f.path}${f.line ? `:${f.line}` : ""}\n${f.title}\n${f.body}`)
       .join("\n\n");
     const { matches } = await client.generateJson({
+      about,
       system: JUDGE_SYSTEM,
       user: `Known problems:\n${fence("problems", problems)}\n\nFindings:\n${fence("findings", reported)}`,
       schema: judgeSchema,
@@ -185,6 +188,7 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
       const models = await job.getModels();
       const reviewer = models.reviewers.get(job.name);
       if (!reviewer) throw new Error(`no reviewer ${job.name}`);
+      const about = { repo: job.repo, number: c.pr, headSha: c.head };
       const { files, truncated } = await job.getFiles();
       // Here, not in the port: the reviewer would go on without it and send the whole diff.
       const earlier = await earlierReview(o.source, job.repo, c, reviewer.id);
@@ -221,7 +225,7 @@ export async function runEvaluation(o: EvalOptions): Promise<EvalRecord[]> {
         ...head,
         ...(a.verdict === null ? {} : { verdict: a.verdict }),
         findings: a.findings,
-        expected: await judge(models.judge, c.expected, a.findings),
+        expected: await judge(models.judge, about, c.expected, a.findings),
         notes: a.verdict === null ? [a.reason, ...a.notes] : a.notes,
         ...withUsage(),
       };

@@ -13,7 +13,7 @@ import {
   type ToolHandlers,
   type ToolLoopBudget,
 } from "./client.js";
-import { OwnWork, type WorkRef } from "./own-work.js";
+import { OwnWork } from "./own-work.js";
 import { serveTools } from "./tool-server.js";
 
 type ClaudeCodeConfig = Extract<LlmConfig, { adapter: "claude-code" }>;
@@ -143,7 +143,7 @@ function parseResult(run: CommandResult): ClaudeResult {
  * the model can do with it is call the review's read-only tools and answer.
  *
  * Precondition: the pull request is the plan owner's own work. The constructor takes the
- * proof, so there is no way to reach the plan without it (ADR 0033).
+ * proof, and `once`, the only place that starts the program, holds every request to it (ADR 0033).
  */
 export class ClaudeCodeClient implements LlmClient {
   readonly id = "claude-code";
@@ -163,10 +163,6 @@ export class ClaudeCodeClient implements LlmClient {
     this.effort = config.effort;
     this.env = claudeCodeEnv(env);
     this.run = run;
-  }
-
-  assertMayWorkOn(work: WorkRef): void {
-    OwnWork.assertCovers(this.own, work);
   }
 
   generateJson<T>(req: JsonRequest<T>): Promise<T> {
@@ -286,6 +282,7 @@ export class ClaudeCodeClient implements LlmClient {
     args: string[],
     stdin: string,
   ): Promise<ClaudeResult> {
+    OwnWork.assertCovers(this.own, req.about);
     let done: CommandResult;
     try {
       done = await this.run(args, { cwd: dir, env: this.env, stdin });

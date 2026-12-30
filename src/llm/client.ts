@@ -5,6 +5,11 @@ import type { WorkRef } from "./own-work.js";
 import type { LlmConfig } from "../policy/schema.js";
 
 export interface JsonRequest<T> {
+  /**
+   * The pull request that the texts below are from. A client that may not work on every pull
+   * request checks this right before it sends them.
+   */
+  about: WorkRef;
   system: string;
   user: string;
   schema: v.GenericSchema<unknown, T>;
@@ -54,11 +59,6 @@ export interface ToolLoopBudget {
 export interface LlmClient {
   readonly id: string;
   readonly model: string;
-  /**
-   * Throws when this client must not work on that pull request. Called before anything of the
-   * pull request is sent; a client without it may work on any.
-   */
-  assertMayWorkOn?(work: WorkRef): void;
   generateJson<T>(req: JsonRequest<T>): Promise<T>;
   /**
    * Like generateJson, but the model may call `tools` first (a tool loop). Optional: a

@@ -21,8 +21,8 @@
   "scripts": {
     "build": "node scripts/build.mts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "vitest run --dir test",
+    "test:watch": "vitest --dir test",
     "lint": "oxlint --deny-warnings",
     "format": "oxfmt",
     "cli": "tsx src/apps/cli/main.ts",
